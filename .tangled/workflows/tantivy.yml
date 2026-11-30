@@ -50,7 +50,7 @@ steps:
       set -eu
       scripts/ci-zig.sh "$PWD/.zig"
       export PATH="$PWD/.zig:$PATH"
-      test "$(zig version)" = "0.17.0"
+      test "$(zig version)" = "0.17.1"
       # Zig dependencies come from the tarballs vendored in the repository,
       # as in the slot image, so a failing archive download cannot fail the run.
       export ZIG_GLOBAL_CACHE_DIR="$PWD/.zig-global-cache"

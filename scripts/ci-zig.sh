@@ -8,9 +8,9 @@
 # To move compilers: change ZIG_VERSION and ZIG_SHA256 together.
 set -eu
 
-ZIG_VERSION="${ZIG_VERSION:-0.17.0}"
+ZIG_VERSION="${ZIG_VERSION:-0.17.1}"
 ZIG_TARGET="${ZIG_TARGET:-x86_64-linux}"
-ZIG_SHA256="${ZIG_SHA256:-1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026}"
+ZIG_SHA256="${ZIG_SHA256:-3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a}"
 ZIG_SOURCES="${ZIG_SOURCES:-https://ziglang.org/builds https://pkg.hexops.org/zig https://zigmirror.com https://zig.squirl.dev}"
 
 dest="${1:-.zig}"

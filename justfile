@@ -78,7 +78,7 @@ test-services:
 test-tantivy:
     #!/usr/bin/env bash
     set -euo pipefail
-    test "$(zig version)" = "0.17.0"
+    test "$(zig version)" = "0.17.1"
     ta_verify_root=$(mktemp -d "${TMPDIR:-/tmp}/typeahead-tantivy-check.XXXXXX")
     trap 'rm -rf "$ta_verify_root"' EXIT
     mkdir -p "$ta_verify_root/normalizer" "$ta_verify_root/tmp"
@@ -122,7 +122,7 @@ test-tantivy:
 test-bridge:
     #!/usr/bin/env bash
     set -euo pipefail
-    test "$(zig version)" = "0.17.0"
+    test "$(zig version)" = "0.17.1"
     ta_bridge_root=$(mktemp -d "${TMPDIR:-/tmp}/typeahead-bridge-check.XXXXXX")
     trap 'rm -rf "$ta_bridge_root"' EXIT
     mkdir -p "$ta_bridge_root/normalizer"

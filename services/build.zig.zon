@@ -2,7 +2,7 @@
     .name = .typeahead_store,
     .version = "0.0.1",
     .fingerprint = 0xf74483bd17ea701c,
-    .minimum_zig_version = "0.17.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .zat = .{
             .url = "https://tangled.org/zat.dev/zat/archive/v0.7.0-alpha.4.tar.gz",

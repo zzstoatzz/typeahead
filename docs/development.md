@@ -60,7 +60,7 @@ for a store with a single owning module.
 ## The slot's programs
 
 A slot runs a store process written in Zig (`services/src/`) and a search
-engine written in Rust on Tantivy (`services/tantivy/`). They need Zig 0.17.0,
+engine written in Rust on Tantivy (`services/tantivy/`). They need Zig 0.17.1,
 Rust with Cargo, a C compiler and Python.
 
 ```sh

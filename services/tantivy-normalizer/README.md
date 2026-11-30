@@ -15,7 +15,7 @@ index metadata and checked by the serving reader.
 
 ## Build and ABI
 
-Requires Zig0.17.0. From the repository root:
+Requires Zig0.17.1. From the repository root:
 
 ```sh
 python3 services/tantivy-normalizer/build.py

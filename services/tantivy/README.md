@@ -12,7 +12,7 @@ From the repository root:
 just --no-dotenv test-tantivy
 ```
 
-Requires Zig 0.17.0, Rust/Cargo, a C compiler, Python 3, Bash and Just. The recipe
+Requires Zig 0.17.1, Rust/Cargo, a C compiler, Python 3, Bash and Just. The recipe
 builds the canonical host normalizer, runs locked release-profile Rust tests and
 actual local HTTP/source/policy/expiry/admission suites, and exercises both
 retrieval strategies. Cargo jobs and test threads are bounded at two; no debug
