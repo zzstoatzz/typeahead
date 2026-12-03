@@ -720,15 +720,16 @@ override that has no display name, description, avatar or banner, no posts,
 follows or followers, and was last stamped active inside a window. A removed
 account is forgotten, not tombstoned: the next thing it does creates it again.
 
-The window is unix seconds. For the 2026 rewrite it is 1795996800
-(2026-11-30 00:00 UTC) to 1796332800 (2026-12-03 21:20 UTC, after both slots
-took the fix). It also matches older accounts that are empty and were stamped
+The window is unix seconds. For the 2026 rewrite it is 1795975200
+(2026-11-29 18:00 UTC; the PLC directory shows the rewrite beginning between
+18:06 and 22:00 that evening) to 1796332800 (2026-12-03 21:20 UTC, after both
+slots took the fix). It also matches older accounts that are empty and were stamped
 by the rewrite; they return the same way.
 
 Run it on the standby, counting first:
 
 ```sh
-fly deploy . --config deploy/slot/fly.toml -a <standby app> -e DORMANT_SWEEP_FROM=1795996800 -e DORMANT_SWEEP_TO=1796332800
+fly deploy . --config deploy/slot/fly.toml -a <standby app> -e DORMANT_SWEEP_FROM=1795975200 -e DORMANT_SWEEP_TO=1796332800
 fly logs -a <standby app> --no-tail | grep 'dormant sweep'
 fly ssh console -a <standby app> -C "curl -s localhost:8082/health"
 ```
