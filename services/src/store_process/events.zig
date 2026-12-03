@@ -10,8 +10,8 @@
 //! | other profile record with any field     | `profile` adding them, discovery queued if new |
 //! | other profile record with no field we keep | `observe`, discovery queued if new          |
 //! | any other wanted record, not a delete   | `observe`, discovery queued if new             |
-//! | `#identity`                             | `observe`, `identity_enqueue` (identity)       |
-//! | indexing request (`control.zig`)        | the same as `#identity`                        |
+//! | `#identity`                             | `identity_enqueue` (identity) for a known actor; nothing for an unknown one |
+//! | indexing request (`control.zig`)        | `observe`, `identity_enqueue` (identity)       |
 //! | `#account`, inactive                    | `gone` (deleted, or deactivated for the rest)  |
 //! | `#account`, throttled or desynchronized | nothing: the relay's trouble, not the account's |
 //! | `#account`, active                      | `reactivated`, `observe`, `identity_enqueue` (account) |
@@ -20,8 +20,10 @@
 //! | PLC export page                         | `identity_enqueue` (plc) per distinct DID      |
 //! | label frame                             | `label` per adopted, well-formed label         |
 //!
-//! `observe` is what stamps an actor's hourly activity, so it accompanies
-//! every signal about an actor that may already be known.
+//! `observe` is what stamps an actor's hourly activity and creates one the
+//! store does not hold, so it accompanies every signal that shows the account
+//! doing something. `#identity` is not one: it only says a DID document
+//! changed.
 
 const std = @import("std");
 const zat = @import("zat");
@@ -67,25 +69,20 @@ pub const Changes = struct {
                     if (ingest.wantedCollection(one.collection)) try self.record(did, one);
                 }
             },
-            .identity => |id| try self.identity(try self.arena.dupe(u8, id.did)),
+            .identity => |id| try self.add(.{ .identity_enqueue = .{ .did = try self.arena.dupe(u8, id.did), .reason = .identity, .known_only = true } }),
             .account => |acct| try self.account(try self.arena.dupe(u8, acct.did), acct.active, acct.status),
             .sync, .info => {},
         }
     }
 
-    fn identity(self: *Changes, did: []const u8) !void {
-        try self.observe(did, false);
-        try self.add(.{ .identity_enqueue = .{ .did = did, .reason = .identity } });
-    }
-
-    /// An indexing request from the Worker's control record, as the
-    /// `#identity` event it stands in for: the actor is created if unknown
-    /// and its identity resolved again, and a gone account stays gone.
-    /// `did` must outlive the batch.
+    /// An indexing request from the Worker's control record: the actor is
+    /// created if unknown and its identity resolved again, and a gone
+    /// account stays gone. `did` must outlive the batch.
     pub fn indexRequest(self: *Changes, did: []const u8) !void {
         const before = self.list.items.len;
         errdefer self.list.shrinkRetainingCapacity(before);
-        try self.identity(did);
+        try self.observe(did, false);
+        try self.add(.{ .identity_enqueue = .{ .did = did, .reason = .identity } });
     }
 
     fn record(self: *Changes, did: []const u8, one: zat.firehose.RepoOp) !void {

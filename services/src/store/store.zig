@@ -942,7 +942,7 @@ pub const Batch = struct {
 
     fn identityEnqueue(self: *Batch, c: change.IdentityEnqueue) !Outcome {
         const old = try self.load(c.did);
-        if (old == null and c.reason == .plc) return .{};
+        if (old == null and (c.known_only or c.reason == .plc)) return .{};
         if (old != null and c.reason == .discovered) return .{};
         var new = old orelse try self.fresh(c.did);
         if (!new.live()) return .{};

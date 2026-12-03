@@ -258,6 +258,7 @@ test "an owner that stops turning, or a silent relay, is a wedge" {
 test "leased identity work is resolved against the store's own queue" {
     const f = try Fixture.create(.{ .idle_wait_ms = 1 });
     defer f.destroy();
+    _ = try f.commit(&.{ .{ .observe = .{ .did = alice } }, .{ .observe = .{ .did = bob } } }, null);
     var intake: Intake = .{ .gpa = testing.allocator, .owner = f.owner, .options = .{ .max_age_seconds = 0 } };
     defer intake.deinit();
     var running = try Running.start(f);

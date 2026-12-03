@@ -896,7 +896,7 @@ test "a store holding policy with no stored revision converges to the Worker's p
     try testing.expectEqual(@as(u64, 1), rig.?.loop.report().snapshots_applied);
 }
 
-test "an indexing request creates the actor and queues its identity, as an #identity event does" {
+test "an indexing request creates the actor and queues its identity" {
     var rig = try Rig.create();
     defer rig.destroy();
     try rig.seed(bob, "bob.test");
@@ -920,9 +920,10 @@ test "an indexing request creates the actor and queues its identity, as an #iden
     try testing.expectEqualStrings(origin ++ "/slot/control/index-requests?generation=1&after=0&limit=3", rig.worker.seen.items[1].url);
     try testing.expectEqualStrings(bearer, rig.worker.seen.items[1].authorization);
 
-    // The same as the relay's #identity for the same account.
+    // The same work the relay's #identity queues for an account already held.
     var twin = try Rig.create();
     defer twin.destroy();
+    _ = try twin.f.commit(&.{.{ .observe = .{ .did = alice } }}, null);
     var changes = twin.f.changes();
     try changes.firehose(.{ .identity = .{ .seq = 0, .did = alice, .time = "2026-11-12T00:00:00.000Z" } });
     _ = try twin.f.commit(changes.items(), null);
@@ -975,6 +976,7 @@ test "no request is taken while the identity queue is behind, so requests cannot
     }
     // Four accounts the relay announced are waiting for identity resolution.
     var relayed = rig.f.changes();
+    for ([_][]const u8{ alice, bob, carol, dave }) |did| _ = try rig.f.commit(&.{.{ .observe = .{ .did = did } }}, null);
     for ([_][]const u8{ alice, bob, carol, dave }) |did| try relayed.firehose(.{ .identity = .{ .seq = 0, .did = did, .time = "2026-11-12T00:00:00.000Z" } });
     _ = try rig.f.commit(relayed.items(), null);
 

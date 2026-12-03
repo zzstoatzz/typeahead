@@ -136,6 +136,11 @@ pub const Enrichment = struct {
 pub const IdentityEnqueue = struct {
     did: []const u8,
     reason: record.IdentityReason,
+    /// Queue the work only for an actor the store already holds. A relay
+    /// `#identity` event sets it: a PDS that rewrites every DID document it
+    /// hosts announces each one this way, and an account heard of only so
+    /// has never been seen to do anything.
+    known_only: bool = false,
 };
 
 pub const IdentityLease = struct {

@@ -195,7 +195,7 @@ const Gen = struct {
                 .next_refresh = if (self.chance(30)) null else self.now + self.random.uintLessThan(u64, 5000),
                 .lease = if (self.chance(70)) null else self.now - 300 + self.random.uintLessThan(u64, 3000),
             } },
-            69...74 => .{ .identity_enqueue = .{ .did = subject, .reason = self.pick(record.IdentityReason, std.enums.values(record.IdentityReason)) } },
+            69...74 => .{ .identity_enqueue = .{ .did = subject, .reason = self.pick(record.IdentityReason, std.enums.values(record.IdentityReason)), .known_only = self.chance(30) } },
             75...77 => .{ .identity_lease = .{ .limit = 1 + self.random.uintLessThan(usize, 6), .lease_seconds = 300 } },
             78...84 => .{ .identity_complete = .{
                 .did = subject,

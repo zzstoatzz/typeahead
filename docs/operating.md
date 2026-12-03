@@ -405,9 +405,10 @@ nothing, and each slot keeps the policy it has.
 
 `POST /request-indexing` is the homepage's "index this account" button. The
 Worker resolves and verifies the identity, then appends the DID to the control
-database. Each slot takes new requests on its next poll and treats each one as
-it treats an identity event from the relay: it creates the account if it is
-new, resolves its handle and hosting server itself, and fetches its profile.
+database. Each slot takes new requests on its next poll: it creates the
+account if it is new, resolves its handle and hosting server itself, and
+fetches its profile. This is the only way to add an account that has done
+nothing on the relay; an identity event alone does not create one.
 
 - A repeat for the same account within five minutes adds nothing.
 - A slot takes at most 20 requests a poll, and none while 100 identity

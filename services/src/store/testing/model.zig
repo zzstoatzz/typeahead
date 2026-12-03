@@ -401,7 +401,7 @@ pub const Model = struct {
             },
             .identity_enqueue => |c| {
                 const known = self.actors.get(c.did);
-                if (known == null and c.reason == .plc) return 0;
+                if (known == null and (c.known_only or c.reason == .plc)) return 0;
                 if (known != null and c.reason == .discovered) return 0;
                 var actor = known orelse self.fresh(c.did);
                 if (actor.status != .live) return 0;
