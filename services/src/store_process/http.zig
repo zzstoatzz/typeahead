@@ -153,6 +153,10 @@ pub const HealthBody = struct {
     /// the version every stored score follows (1 before any pass), the one
     /// this build computes, and progress since this process started.
     rescore: struct { score_version: u64, target_version: u64, running: bool, examined: u64, changed: u64 },
+    /// The sweep that removes accounts with no sign of activity
+    /// (`owner.Dormant`), since this process started. `state` is `off`
+    /// when no rule is set.
+    dormant: struct { state: []const u8, examined: u64, matched: u64, removed: u64 },
     identity: struct { leased: u64, lease_failed: u64, verified: u64, unverified: u64, no_handle: u64, did_failed: u64, retried: u64, commit_failed: u64 },
     plc: struct { pages: u64, operations: u64, failed: u64 },
     labels: struct { frames: u64, adopted: u64, malformed: u64, ignored: u64, commits: u64, commit_failed: u64, cursor: i64, newest_cts: i64 },
@@ -539,6 +543,12 @@ pub fn healthBody(ctx: *const Context, arena: Allocator) !HealthBody {
             .running = health.rescore_running,
             .examined = load(&c.rescore_examined),
             .changed = load(&c.rescore_changed),
+        },
+        .dormant = .{
+            .state = @tagName(health.dormant),
+            .examined = load(&c.dormant_examined),
+            .matched = load(&c.dormant_matched),
+            .removed = load(&c.dormant_removed),
         },
         .housekeeping = .{
             .hidden_refreshed = load(&c.hidden_refreshed),

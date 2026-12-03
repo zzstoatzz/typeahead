@@ -710,6 +710,41 @@ accounts that need it. In `/health` on port 8082, each walk under
 `enrichment` reports `restarted`, `catching_up` while it is short of that
 point, and `skipped`, the accounts passed over since the process started.
 
+## Remove accounts that never did anything
+
+Until 2026-12-03 a slot created an account from an `#identity` event alone.
+When Bluesky rewrote every DID document it hosts, starting 2026-11-30, that
+added about 50,000 dormant accounts an hour. The dormant sweep removes them.
+It walks every actor once and matches a live account with no operator
+override that has no display name, description, avatar or banner, no posts,
+follows or followers, and was last stamped active inside a window. A removed
+account is forgotten, not tombstoned: the next thing it does creates it again.
+
+The window is unix seconds. For the 2026 rewrite it is 1795996800
+(2026-11-30 00:00 UTC) to 1796332800 (2026-12-03 21:20 UTC, after both slots
+took the fix). It also matches older accounts that are empty and were stamped
+by the rewrite; they return the same way.
+
+Run it on the standby, counting first:
+
+```sh
+fly deploy . --config deploy/slot/fly.toml -a <standby app> -e DORMANT_SWEEP_FROM=1795996800 -e DORMANT_SWEEP_TO=1796332800
+fly logs -a <standby app> --no-tail | grep 'dormant sweep'
+fly ssh console -a <standby app> -C "curl -s localhost:8082/health"
+```
+
+`dormant` in `/health` reports `state` (`off`, `running`, `done`),
+`examined`, `matched` and `removed`. A counting sweep removes nothing. If
+`matched` is what you expect, deploy again with `-e DORMANT_SWEEP_APPLY=1`
+added. A removing sweep waits whenever the index bridge is 200,000 changes
+behind, so it runs at the speed the index takes the removals. When it reports
+`done` and the index has caught up, check the standby as in
+[upgrade the slots](#upgrade-the-slots), flip, and run it on the other slot.
+
+The sweep keeps no position. A restart while it runs starts the walk again,
+past what is already gone. A deploy without the variables turns it off, so
+finish with one on each slot.
+
 ## Edge configuration
 
 `/xrpc/` requests have to work for API clients that are not browsers. Keep the

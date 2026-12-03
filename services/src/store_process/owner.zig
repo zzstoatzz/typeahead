@@ -76,6 +76,30 @@ pub const Maintenance = struct {
 
 pub const Stage = enum { commit, housekeeping };
 
+pub const DormantState = enum { off, running, done };
+
+/// The dormant sweep's rule: a live account with no override that shows no
+/// sign of ever doing anything (no profile field, no posts, follows or
+/// followers) and was last stamped active within `[from, to]`, in seconds.
+/// The store created such accounts from `#identity` events alone until
+/// 2026-12-03; `from` and `to` bound when that happened. With `apply` false
+/// the sweep only counts.
+pub const Dormant = struct {
+    from: u64,
+    to: u64,
+    apply: bool = false,
+    /// Actor records one step examines, and how far the index bridge may
+    /// fall behind before a removing sweep waits for it.
+    scan: usize = 2000,
+    max_lag: u64 = 200_000,
+
+    pub fn matches(self: Dormant, actor: store_mod.Actor) bool {
+        return actor.live() and actor.override == .none and !actor.holdsProfile() and
+            actor.posts_count == 0 and actor.follows_count == 0 and actor.followers_count == 0 and
+            actor.last_activity_at >= self.from and actor.last_activity_at <= self.to;
+    }
+};
+
 /// Called around every commit and housekeeping pass, for tests that need to
 /// know what a process was doing when it died.
 pub const Trace = struct {
@@ -102,6 +126,8 @@ pub const Options = struct {
     idle_wait_ms: u64 = 200,
     max_consecutive_failures: u32 = 5,
 
+    /// Run the dormant sweep with this rule. Null is off.
+    dormant: ?Dormant = null,
     /// Tombstones older than this are pruned; the Worker's cron keeps 7 days.
     tombstone_retention_seconds: u64 = 7 * 86_400,
     prune_seconds: u64 = 60,
@@ -195,6 +221,11 @@ pub const Counters = struct {
     /// Actors the rescore pass examined, and those whose score it changed.
     rescore_examined: std.atomic.Value(u64) = .init(0),
     rescore_changed: std.atomic.Value(u64) = .init(0),
+    /// Actors the dormant sweep examined, those its rule matched and those
+    /// it removed.
+    dormant_examined: std.atomic.Value(u64) = .init(0),
+    dormant_matched: std.atomic.Value(u64) = .init(0),
+    dormant_removed: std.atomic.Value(u64) = .init(0),
     expiry_passes: std.atomic.Value(u64) = .init(0),
     domain_sweeps: std.atomic.Value(u64) = .init(0),
     changes_trimmed: std.atomic.Value(u64) = .init(0),
@@ -235,6 +266,7 @@ pub const Health = struct {
     /// A rescore pass is under way; `cursors.score_version` is the version
     /// every stored score follows.
     rescore_running: bool = false,
+    dormant: DormantState = .off,
     tombstones: ?u64 = null,
     /// Legacy field; observational queue enumeration is disabled.
     counts_capped: bool = false,
@@ -309,6 +341,9 @@ pub const Owner = struct {
     /// score version, then running until it reaches the end of the actors.
     rescore: enum { unknown, running, done } = .unknown,
     rescore_position: scan.Position = .{},
+    dormant: DormantState = .off,
+    dormant_position: scan.Position = .{},
+    dormant_logged: u64 = 0,
     next_prune: u64 = 0,
     next_expiry: u64 = 0,
     next_trim: u64 = 0,
@@ -356,6 +391,7 @@ pub const Owner = struct {
         self.noted_domains.deinit(self.gpa);
         self.expiry.deinit(self.gpa);
         self.rescore_position.deinit(self.gpa);
+        self.dormant_position.deinit(self.gpa);
         self.queue.deinit(self.gpa);
         self.group.deinit(self.gpa);
         self.scratch.deinit();
@@ -546,6 +582,7 @@ pub const Owner = struct {
         const at = self.now();
         if (self.sweeps.items.len > 0) try self.sweepStep(at);
         if (self.options.rescore and self.rescore != .done) try self.rescoreStep(at);
+        if (self.options.dormant) |rule| if (self.dormant != .done) try self.dormantStep(at, rule);
         if (at >= self.next_prune) {
             try self.prune(at);
             self.next_prune = at + self.options.prune_seconds;
@@ -875,6 +912,62 @@ pub const Owner = struct {
         }
     }
 
+    const DormantFound = struct {
+        arena: std.mem.Allocator,
+        rule: Dormant,
+        examined: u64 = 0,
+        dids: std.ArrayList([]const u8) = .empty,
+
+        pub fn entry(self: *DormantFound, key: []const u8, value: []const u8) !void {
+            self.examined += 1;
+            const actor = try store_mod.record.Actor.decode(self.arena, value);
+            if (!self.rule.matches(actor)) return;
+            try self.dids.append(self.arena, try self.arena.dupe(u8, try keys.parseActor(key)));
+        }
+    };
+
+    /// One step of the sweep that removes the accounts `rule` matches. It
+    /// walks the actor range `rule.scan` records a step and forgets each
+    /// match, so the account's next activity creates it again. Its position
+    /// is not stored: after a restart it walks from the start, past what it
+    /// already removed. A removing sweep waits while the index bridge is
+    /// `rule.max_lag` changes behind.
+    fn dormantStep(self: *Owner, at: u64, rule: Dormant) !void {
+        _ = self.scratch.reset(.retain_capacity);
+        const bounds = keys.Prefix.actor.bounds();
+        if (self.dormant == .off) {
+            try self.dormant_position.reset(self.gpa, &bounds[0]);
+            self.dormant = .running;
+            log.info("dormant sweep starts: last active {d} to {d}, {s}", .{ rule.from, rule.to, if (rule.apply) "removing" else "counting only" });
+        }
+        if (rule.apply) {
+            const cursors = try self.store.cursors(self.scratch.allocator());
+            if (cursors.bridge) |bridge| {
+                if (cursors.next_change -| bridge > rule.max_lag) return;
+            }
+        }
+        const batch = try self.store.begin(at);
+        errdefer batch.abort();
+        var found: DormantFound = .{ .arena = self.scratch.allocator(), .rule = rule };
+        _ = try scan.run(self.gpa, self.store.db(), &self.dormant_position, &bounds[1], .{ .limit = rule.scan }, &found);
+        var removed: u64 = 0;
+        if (rule.apply) {
+            for (found.dids.items) |did| removed += (try batch.apply(.{ .forgotten = did })).changed;
+            try batch.commit();
+        } else batch.abort();
+        const c = &self.counters;
+        const examined = c.dormant_examined.fetchAdd(found.examined, .monotonic) + found.examined;
+        const matched = c.dormant_matched.fetchAdd(found.dids.items.len, .monotonic) + found.dids.items.len;
+        const gone = c.dormant_removed.fetchAdd(removed, .monotonic) + removed;
+        if (self.dormant_position.done) {
+            self.dormant = .done;
+            log.info("dormant sweep done: {d} examined, {d} matched, {d} removed", .{ examined, matched, gone });
+        } else if (examined - self.dormant_logged >= 500_000) {
+            self.dormant_logged = examined;
+            log.info("dormant sweep: {d} examined, {d} matched, {d} removed", .{ examined, matched, gone });
+        }
+    }
+
     /// One step of the pass that makes a lapsed label stop hiding its actor:
     /// walk the next stretch of the label range and recompute `hidden` for
     /// every account holding an expired label. An actor whose flag is already
@@ -928,6 +1021,7 @@ pub const Owner = struct {
         fresh.cursors.plc = null;
         fresh.cursors.rescore_next = null;
         fresh.rescore_running = self.rescore == .running;
+        fresh.dormant = self.dormant;
         for (std.enums.values(change.WalkPool)) |pool| {
             const state = try store_mod.read.walkState(self.store.db(), self.scratch.allocator(), pool.cursor());
             var walk: Walk = .{

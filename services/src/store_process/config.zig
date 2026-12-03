@@ -29,6 +29,8 @@
 //! | `ENRICH_APPVIEW_URL`     | no       | the appview asked for profiles, default `https://public.api.bsky.app` |
 //! | `ENRICH_BLACKSKY_URL`    | no       | the appview asked about accounts Bluesky took down, default `https://api.blacksky.community` |
 //! | `CORPUS_SCAN_SECONDS`    | no       | retired; only `0` is accepted, no scanner exists in this role |
+//! | `DORMANT_SWEEP_FROM`, `DORMANT_SWEEP_TO` | no | unix seconds; set, the owner walks every actor once per start and counts the live accounts with no profile field, posts, follows or followers that were last active between them (`owner.Dormant`). Unset, no sweep runs |
+//! | `DORMANT_SWEEP_APPLY`    | no       | `1` makes that sweep remove what it matches; anything else only counts |
 //! | `CONTROL_URL`            | no       | the Worker's origin, `https://…`; with `SLOT_CONTROL_SECRET` it turns the control loop on: this slot pulls moderation policy and indexing requests from `/slot/control/*` there (`control.zig`). Unset, or `STORE_OFFLINE`, the loop is off and policy is whatever the store holds |
 //! | `SLOT_CONTROL_SECRET`    | no       | bearer secret for those endpoints, at least 32 bytes, the same value the Worker holds. It reads and can change nothing; never the Worker's admin secret |
 //! | `CONTROL_POLL_SECONDS`   | no       | seconds between polls, 5 to 3600, default 30; each rest is stretched by up to 20 % |
@@ -55,7 +57,11 @@ pub const Config = struct {
     /// Null when enrichment is off.
     enrich: ?enrich.Options = null,
     control: Control = .off,
+    /// Null when the dormant sweep is off.
+    dormant: ?DormantSweep = null,
 };
+
+pub const DormantSweep = struct { from: u64, to: u64, apply: bool };
 
 pub const Control = union(enum) {
     off,
@@ -79,7 +85,7 @@ pub const Index = struct {
 pub const default_admin_url = "http://127.0.0.1:8081";
 var source_id_buf: [128]u8 = undefined;
 
-pub const Error = error{ StoreDirRequired, EmptyReadSecret, IndexNotLoopback, InvalidIndexPushInterval, InvalidIndexResyncAfter, InvalidEnrichment, InvalidCorpusScan };
+pub const Error = error{ StoreDirRequired, EmptyReadSecret, IndexNotLoopback, InvalidIndexPushInterval, InvalidIndexResyncAfter, InvalidEnrichment, InvalidCorpusScan, InvalidDormantSweep };
 
 /// The bridge sends the admin secret, so the index must be on this machine.
 pub fn loopback(url: []const u8) bool {
@@ -125,6 +131,13 @@ pub fn load(getenv: Getenv) Error!Config {
         if (!std.mem.eql(u8, text, "0")) return error.InvalidCorpusScan;
     }
     if (!config.offline) config.control = controlLoop(getenv);
+    if (getenv("DORMANT_SWEEP_FROM")) |from_text| {
+        const from = std.fmt.parseInt(u64, from_text, 10) catch return error.InvalidDormantSweep;
+        const to = std.fmt.parseInt(u64, getenv("DORMANT_SWEEP_TO") orelse return error.InvalidDormantSweep, 10) catch return error.InvalidDormantSweep;
+        if (from == 0 or to < from) return error.InvalidDormantSweep;
+        const apply = if (getenv("DORMANT_SWEEP_APPLY")) |text| std.mem.eql(u8, text, "1") else false;
+        config.dormant = .{ .from = from, .to = to, .apply = apply };
+    }
     return config;
 }
 
@@ -365,4 +378,17 @@ test "enrichment settings that could not pace a loop are refused" {
         try testing.expectError(error.InvalidEnrichment, load(env.get));
     }
     try testing.expectError(error.InvalidCorpusScan, load(fakeEnv(&.{ base, .{ "CORPUS_SCAN_SECONDS", "hourly" } })));
+}
+
+test "the dormant sweep needs both ends of its window and only counts unless told to apply" {
+    const base = [2][]const u8{ "STORE_DIR", "/d" };
+    try testing.expect((try load(fakeEnv(&.{base}))).dormant == null);
+    const counting = (try load(fakeEnv(&.{ base, .{ "DORMANT_SWEEP_FROM", "100" }, .{ "DORMANT_SWEEP_TO", "200" } }))).dormant.?;
+    try testing.expectEqual(@as(u64, 100), counting.from);
+    try testing.expectEqual(@as(u64, 200), counting.to);
+    try testing.expect(!counting.apply);
+    try testing.expect((try load(fakeEnv(&.{ base, .{ "DORMANT_SWEEP_FROM", "100" }, .{ "DORMANT_SWEEP_TO", "200" }, .{ "DORMANT_SWEEP_APPLY", "1" } }))).dormant.?.apply);
+    try testing.expectError(error.InvalidDormantSweep, load(fakeEnv(&.{ base, .{ "DORMANT_SWEEP_FROM", "100" } })));
+    try testing.expectError(error.InvalidDormantSweep, load(fakeEnv(&.{ base, .{ "DORMANT_SWEEP_FROM", "200" }, .{ "DORMANT_SWEEP_TO", "100" } })));
+    try testing.expectError(error.InvalidDormantSweep, load(fakeEnv(&.{ base, .{ "DORMANT_SWEEP_FROM", "soon" }, .{ "DORMANT_SWEEP_TO", "100" } })));
 }
