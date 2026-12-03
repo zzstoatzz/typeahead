@@ -557,6 +557,7 @@ pub const Batch = struct {
             .hidden_refreshed => |did| self.hiddenRefreshed(did),
             .quality_set => |c| self.qualitySet(c),
             .tombstones_pruned => |c| self.tombstonesPruned(c),
+            .forgotten => |did| self.forgotten(did),
         };
     }
 
@@ -1132,6 +1133,26 @@ pub const Batch = struct {
     fn hiddenRefreshed(self: *Batch, did: []const u8) !Outcome {
         const old = try self.load(did) orelse return .{};
         return self.save(did, old, old, null);
+    }
+
+    /// `save` moves the actor's derived keys and queue entry to a tombstone's,
+    /// and the rest is what `tombstonesPruned` does for one.
+    fn forgotten(self: *Batch, did: []const u8) !Outcome {
+        const old = try self.load(did) orelse return .{};
+        if (!old.live() or old.override != .none) return .{};
+        var dead = old;
+        dead.status = .deactivated;
+        dead.deleted_at = self.now;
+        _ = try self.save(did, old, dead, null);
+        const engine_db = self.store.db();
+        var buf: keys.Buf = undefined;
+        for (try read.labels(engine_db, self.tmp(), did)) |row| {
+            try engine_db.del(try keys.label(&buf, did, row.source, row.value, row.subject));
+        }
+        try engine_db.del(try keys.timed(&buf, .tombstone, self.now, did));
+        try engine_db.del(try keys.actor(&buf, did));
+        try self.markChanged(did);
+        return .{ .applied = true, .changed = 1 };
     }
 
     fn tombstonesPruned(self: *Batch, c: change.TombstonesPruned) !Outcome {

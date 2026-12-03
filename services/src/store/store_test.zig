@@ -1310,3 +1310,32 @@ test "the actor walk pages every record of any status in DID order" {
     defer reader.close();
     try expectDids(&.{ "did:plc:b", "did:web:example.com" }, try reader.walk(arena, "did:plc:a", 10));
 }
+
+test "forgetting an actor leaves nothing behind, and its next sighting creates it again" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    const mem = f.arena.allocator();
+    _ = try f.apply(t0, .{ .profile = .{ .did = alice, .handle = "alice.test", .enqueue_identity = true } });
+    _ = try f.apply(t0 + 1, .{ .observe = .{ .did = bob } });
+    _ = try f.apply(t0 + 2, .{ .gone = .{ .did = bob, .status = .deactivated } });
+    _ = try f.apply(t0 + 3, .{ .observe = .{ .did = carol } });
+    _ = try f.apply(t0 + 4, .{ .override_set = .{ .did = carol, .action = .show } });
+
+    const forgotten = try f.apply(t0 + 10, .{ .forgotten = alice });
+    try testing.expectEqual(@as(usize, 1), forgotten.changed);
+    try testing.expectEqual(@as(?record.Actor, null), try f.store.actor(mem, alice));
+    try expectDids(&.{}, try f.handleDids("alice.test"));
+    try testing.expectEqual(@as(u64, 0), try f.count(.identity));
+    const log = try f.logged();
+    try testing.expectEqualStrings(alice, log[log.len - 1].did);
+
+    // a gone account, one with an override and an unknown one are left alone
+    try testing.expect(!(try f.apply(t0 + 11, .{ .forgotten = bob })).applied);
+    try testing.expect(!(try f.apply(t0 + 11, .{ .forgotten = carol })).applied);
+    try testing.expect(!(try f.apply(t0 + 11, .{ .forgotten = alice })).applied);
+    try testing.expectEqual(@as(u64, 1), try f.count(.tombstone));
+    try testing.expect((try f.actor(carol)).live());
+
+    try testing.expect((try f.apply(t0 + 20, .{ .observe = .{ .did = alice } })).created);
+    try testing.expectEqualStrings("", (try f.actor(alice)).handle);
+}

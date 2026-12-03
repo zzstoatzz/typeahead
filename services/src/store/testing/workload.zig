@@ -230,6 +230,8 @@ const Gen = struct {
                 .{ .quality_set = .{ .did = subject, .quality_score = self.pick(f32, &.{ 0, 120, 250.5, 900.19 }) } },
             else => if (self.config.keep_actors)
                 .{ .hidden_refreshed = subject }
+            else if (self.chance(40))
+                .{ .forgotten = subject }
             else
                 .{ .tombstones_pruned = .{ .before = self.now - self.random.uintLessThan(u64, 6000), .limit = 1 + self.random.uintLessThan(usize, 4) } },
         };

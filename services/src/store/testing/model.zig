@@ -501,6 +501,15 @@ pub const Model = struct {
                 actor.quality_score = c.quality_score;
                 return @intFromBool(self.put(c.did, actor));
             },
+            .forgotten => |did| {
+                const actor = self.actors.get(did) orelse return 0;
+                if (actor.status != .live or actor.override != .none) return 0;
+                self.noteChanged(did);
+                _ = self.queue.remove(did);
+                _ = self.labels.orderedRemove(did);
+                _ = self.actors.orderedRemove(did);
+                return 1;
+            },
             .tombstones_pruned => |c| {
                 var doomed: std.ArrayList([]const u8) = .empty;
                 for (self.actors.keys(), self.actors.values()) |did, actor| {

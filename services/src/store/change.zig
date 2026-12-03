@@ -256,6 +256,11 @@ pub const Change = union(enum) {
     hidden_refreshed: []const u8,
     tombstones_pruned: TombstonesPruned,
     quality_set: QualitySet,
+    /// Remove a live actor and everything kept for it, as pruning its
+    /// tombstone would, without the wait: the store then holds nothing for
+    /// the DID, so the next thing the account does creates it again. An
+    /// actor with an operator's override is kept.
+    forgotten: []const u8,
 };
 
 pub const Outcome = struct {
@@ -395,6 +400,7 @@ pub fn validate(one: Change) Invalid!void {
             if (!std.math.isFinite(c.quality_score) or c.quality_score < 0) return error.InvalidChange;
         },
         .identity_enqueue => |c| try checkDid(c.did),
+        .forgotten => |did| try checkDid(did),
         .identity_complete => |c| {
             try checkDid(c.did);
             switch (c.outcome) {
