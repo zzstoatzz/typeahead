@@ -27,6 +27,7 @@ If you're unsure whether it clears the bar, it probably does. Bias toward writin
 
 ## entries
 
+- [2026-12-03 — serving slot thrashed out of memory after four days of slow search](2026-12-03-engine-thrash-and-kem-growth.md)
 - [2026-10-26 — search timeouts, masked empty results and freshness alert RCA](2026-10-26-search-timeouts-and-freshness-alerts.md)
 
 - [2026-09-03 — ingester alive-but-dead 22 h; viral burst saturated Turso through the worker](2026-09-03-ingester-panic-hang-and-turso-saturation.md)

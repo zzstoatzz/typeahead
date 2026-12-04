@@ -86,6 +86,7 @@ date it was first committed at its earlier path. Loose receipt files are listed 
 - [retros/2026-10-26-search-timeouts-and-freshness-alerts.md](retros/2026-10-26-search-timeouts-and-freshness-alerts.md): search timeouts and misleading freshness alerts — October 26, 2026. 2026-10-26.
 - [retros/2026-10-31-search-expiry-outage.md](retros/2026-10-31-search-expiry-outage.md): search outage after snapshot coverage expired. 2026-10-31.
 - [retros/2026-11-02-tantivy-slot-expired-again.md](retros/2026-11-02-tantivy-slot-expired-again.md): Tantivy slot expired after one missed refresh. 2026-11-02.
+- [retros/2026-12-03-engine-thrash-and-kem-growth.md](retros/2026-12-03-engine-thrash-and-kem-growth.md): serving slot thrashed out of memory; search was slow for four days first. 2026-12-04.
 - [retros/README.md](retros/README.md): retros. 2026-06-14.
 
 ## evaluations
