@@ -186,7 +186,11 @@ The slot is admitted when all of these hold:
   slot's.
 - The index is at most 120 s behind its store.
 - A full round of the store into the index has completed and none is running.
-- The account count is within 2% of the serving slot's.
+- The account count is within 2% of the serving slot's. After accounts were
+  removed or added on purpose on one slot, name the count the candidate
+  should hold with `--actor-count <n>`; it must then be within 2% of that
+  instead, and the stored admission records
+  `actor_count_compared_with_serving: false`.
 - The serving slot is ready, and the candidate is not the serving slot.
 
 With `--write` the tool stores the admission at
@@ -740,7 +744,10 @@ fly ssh console -a <standby app> -C "curl -s localhost:8082/health"
 added. A removing sweep waits whenever the index bridge is 200,000 changes
 behind, so it runs at the speed the index takes the removals. When it reports
 `done` and the index has caught up, check the standby as in
-[upgrade the slots](#upgrade-the-slots), flip, and run it on the other slot.
+[upgrade the slots](#upgrade-the-slots) and flip. The swept slot holds far
+fewer accounts than the serving one, so pass `--actor-count` with the count
+its `/index/status` reports to `standby` and `cutover`. Then run the sweep on
+the other slot.
 
 The sweep keeps no position. A restart while it runs starts the walk again,
 past what is already gone. A deploy without the variables turns it off, so

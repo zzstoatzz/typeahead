@@ -454,6 +454,25 @@ class StoreToStore(unittest.TestCase):
         self.assertEqual((gates['canonical_rules_source_sha256'], gates['rules_compared_with_serving']), ('9' * 64, False))
         self.assertEqual(world.bucket.record()['current']['origin'], SLOT_B)
 
+    def test_a_changed_account_count_is_admitted_only_when_the_count_is_named(self):
+        world = self.world_on_a()
+        swept = store_b_status()['actor_count'] * 3 // 4
+        world.slots[SLOT_B] = Slot(store_b_status(actor_count=swept))
+        self.refused(world, 'on the serving slot', origin=SLOT_B)
+        self.refused(world, 'named with --actor-count', origin=SLOT_B, actor_count=swept * 2)
+        self.refused(world, 'positive whole number', origin=SLOT_B, actor_count=0)
+        edge = swept * route.ACTOR_TOLERANCE_PERCENT // 100
+        self.refused(world, 'named with --actor-count', origin=SLOT_B, actor_count=swept + edge + swept // 50)
+        report = world.cutover(origin=SLOT_B, actor_count=swept + edge)
+        gates = report['admission']['gates']
+        self.assertEqual((gates['actor_count'], gates['actor_count_compared_with_serving']), (swept, False))
+        self.assertEqual(world.bucket.record()['current']['origin'], SLOT_B)
+
+    def test_naming_an_account_count_does_not_admit_a_slot_that_holds_another(self):
+        world = self.world_on_a()
+        self.refused(world, 'named with --actor-count', origin=SLOT_B, actor_count=store_b_status()['actor_count'] // 2)
+        self.assertIs(world.cutover(origin=SLOT_B)['admission']['gates']['actor_count_compared_with_serving'], True)
+
     def test_naming_a_rules_hash_does_not_admit_unchanged_rules_under_another_name(self):
         world = self.world_on_a()
         self.refused(world, 'not the ones named', origin=SLOT_B, rules_sha256='9' * 64)
