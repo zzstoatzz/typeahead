@@ -86,7 +86,25 @@ searches took two to three times as long from Nov 30, and a note written
   516 MB: slot A reaches it at about 22:00 on Dec 5. At 11.5 hours it holds
   168 MB and is growing about 3.5 MB an hour, a third of the old rate.
 - [ ] Cold search averaged 186 ms on Dec 4 after the flip (10:00–18:00),
-  above the 126 to 168 ms of the days before the rewrite. Not explained.
+  above the 126 to 168 ms of the days before the rewrite. Partly explained,
+  from slot A at 18:30–18:50 on Dec 4:
+  - The time is disk wait. Search threads took about 15 major faults for
+    each cold search. The files a query reads are 3.2 GB (`.term` 1.38,
+    `.idx` 1.44, `.fast` 0.29, `.fieldnorm` 0.08) against 1.1 GB of page
+    cache, and the engine read 818 MB from disk in five minutes.
+  - The Worker and the route lookup are unchanged: `transport.route.validate`
+    is 83 ms against 72 to 88 before. The extra time is in
+    `transport.fly.headers` (p50 116 ms against 88 to 105).
+  - The rewrite is still running, and the store works harder than before it:
+    11.5 commits a second against 3.1, 3.5 times the compactions, 1.6 times
+    the disk writes and 2.7 times the niced CPU (Nov 27 against Dec 4,
+    12:00–16:00). Writes to the index are back to normal, 18,500 an hour
+    against 20,500.
+  - The index keeps a tombstone for each of the 4.69M removed accounts, so
+    it holds 18.7M documents for 14.0M accounts.
+  - Not separated: how much each of the last two costs, and how much is one
+    day's noise 12 hours after an engine restart. Compare the same hours on
+    Dec 5 before changing anything.
 - [ ] Report low memory on a slot and slow cold search. Needs a decision:
   recurring monitors are not started without approval.
 - [ ] Decide whether the route should move to a fit standby without a person.
