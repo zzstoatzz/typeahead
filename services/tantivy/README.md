@@ -234,6 +234,11 @@ settings against the real server: 3,000 documents, half of them replaced, settle
 into at most two segments with under a fifth deleted, across a restart, with every
 replaced handle gone from `/search` and every document answering `/admin/source-state`.
 
+A batch removes the documents it replaces with one delete for all of its DIDs.
+Tantivy holds every delete made while a merge runs until that merge ends, and a
+delete per document (`delete_term`) costs about 1.2 KB each, so a merge of the
+largest segment used to pin hundreds of MB.
+
 ### Page-cache warming
 
 A search reads the index through memory maps, so the first search to touch a page

@@ -16,7 +16,7 @@ use std::{
 use tantivy::collector::TopDocs;
 use tantivy::columnar::StrColumn;
 use tantivy::merge_policy::{LogMergePolicy, NoMergePolicy};
-use tantivy::query::{BooleanQuery, EmptyQuery, EnableScoring, Occur, Query, TermQuery};
+use tantivy::query::{BooleanQuery, EmptyQuery, EnableScoring, Occur, Query, TermQuery, TermSetQuery};
 use tantivy::schema::{
     FAST, Field, INDEXED, IndexRecordOption, STORED, STRING, Schema, Value as DocumentValue,
 };
@@ -715,10 +715,23 @@ impl Engine {
             metadata.indexed_memberships += keys as u64;
             documents.push((actor.did, doc));
         }
-        for (did, doc) in documents {
-            writer
-                .writer
-                .delete_term(Term::from_field_text(self.fields.did, &did));
+        // One delete for the whole batch. Tantivy keeps every delete until
+        // the merges running when it was made have ended, and `delete_term`
+        // costs about 1.2 KB each (a scoring table it never uses), so one per
+        // document held hundreds of MB through a long merge. The delete is
+        // stamped before the batch's documents, so it removes only older ones.
+        if !documents.is_empty() {
+            let replaced = documents
+                .iter()
+                .map(|(did, _)| Term::from_field_text(self.fields.did, did));
+            if let Err(error) = writer.writer.delete_query(Box::new(TermSetQuery::new(replaced))) {
+                if writer.writer.rollback().is_err() {
+                    self.healthy.store(false, Ordering::Release);
+                }
+                return Err(error.into());
+            }
+        }
+        for (_, doc) in documents {
             if let Err(error) = writer.writer.add_document(doc) {
                 if writer.writer.rollback().is_err() {
                     self.healthy.store(false, Ordering::Release);
