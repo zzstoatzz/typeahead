@@ -1,8 +1,8 @@
 # Engine memory and the account growth behind the Dec 3 outage (2026-12-03)
 
-Status: investigation. The only production changes were the failover and the
-slot A restart and resize listed under "what happened". Nothing here is a
-shipped fix.
+Status: the growth is stopped, the accounts it added are removed, and the
+engine's delete cost is fixed; see "what was done". The arena explanation
+under "engine memory" was the first reading and was wrong about the cause.
 
 ## What happened
 
@@ -118,28 +118,59 @@ likely reading, not a measured one.
 The second effect is visible on slot B: with the arenas holding 489 MB, only
 157 MB of a 3.4 GB warmed index set is resident, so queries read from disk.
 
-## Next
+## What was done
 
-1. **Test the arena explanation on the standby.** Set `MALLOC_ARENA_MAX=2`
-   for the engine on the standby slot and compare its anonymous memory with
-   the other slot at the same uptime. It needs no new binary, so the route
-   admission is unaffected. If anonymous memory stays near the fresh figure,
-   the cause is confirmed and the fix is that variable or an allocator that
-   returns memory (jemalloc or mimalloc; that is a new binary and goes
-   through the upgrade procedure).
-2. **Decide what to do with accounts known only from `#identity`.** The arena
-   fix returns several hundred MB. It does not make a corpus of 49M fit: the
-   warmed index set is 3.4 GB at 18M accounts. Options are more memory, or
-   holding identity-only accounts in the store without indexing them until
-   they have a profile or activity. That is a coverage decision.
-3. **Slot B is serving on 2 GB** with an engine that is 39 hours old and on
-   the path slot A took. Until 1 lands, restarting the standby and flipping
-   every few days resets it.
+- **Creation stopped** (5c83151, both slots by Dec 3 ~22:00 UTC). A bare
+  `#identity` event only re-verifies an account the store already holds. New
+  accounts went from about 52,000 an hour back to about 1,500.
+- **The added accounts removed** (4eafa1d, d5b84be). A sweep forgot every
+  account first seen between Nov 29 18:00 and Dec 3 21:20 UTC with no
+  profile, posts, follows or followers: 4.42M on slot B, 4.39M on slot A.
+  `snapshots` went from 18,276,715 (Dec 4 02:00) to 13,952,066 (03:00) and
+  hidden accounts from 62,638 to 16,458.
+  [Operating](../operating.md#remove-accounts-that-never-did-anything) has the
+  procedure.
+- **The engine's deletes made cheap** (f190ddc). See below.
+
+Both slots are on 2 GB. Slot A's 4 GB lasted from the outage until its next
+deploy.
+
+## What held the engine's memory
+
+Tantivy keeps every delete until the merges that were running when it was
+made have ended. The engine replaced a document with `delete_term`, which
+builds a term weight holding a 256-entry scoring table it never uses: about
+1.2 KB for each replaced document (`Bm25Weight::new` in tantivy 0.27.0).
+
+Slot A during its removal sweep on Dec 4, old engine, 2 GB:
+
+| UTC | removed so far | engine heap | engine anonymous |
+| --- | --- | --- | --- |
+| 03:50 | 2.25M | 321 MB | 359 MB |
+| 05:06 | 3.78M | 327 MB | 460 MB |
+| 05:32 | 4.15M | 555 MB | 892 MB |
+| 05:51 | 4.31M | 868 MB | 1,299 MB |
+
+The heap was flat for 3.7M removals, then grew about 1.5 KB for each change
+pushed once a merge of the largest segment began, until the machine had
+49 MB available. The same thing at the normal write rate is the slow growth
+in the table above: a merge of the 13M-document segment runs for an hour or
+more at niceness 19, every replaced account in that time is pinned, and glibc
+does not hand the freed heap back.
+
+A batch now issues one `TermSetQuery` delete for all of its DIDs. With that
+engine slot A's heap was 64 MB during the 81,458 removals of its last pass,
+and its anonymous memory was 133 MB once the merge of 4.2M deleted documents
+that followed had finished. Both slots have run it since Dec 4 09:45 UTC.
+
+Still true and not changed: a merge of the largest segment needs 350 to
+570 MB of its own while it runs (the "other anonymous maps" above), and the
+store holds 350 to 420 MB.
 
 ## Not known
 
-- Whether memory inside the arenas is free or live.
-- How much of the engine's memory scales with the corpus rather than uptime.
-- What the two large anonymous maps on slot A are (probably the writer's
-  budget and an in-progress merge; not checked).
+- How the new engine's memory behaves over days at the normal write rate;
+  the old one took 39 hours to reach 516 MB.
+- Whether `MALLOC_ARENA_MAX=2`, set on both slots during the sweeps, did
+  anything. It is not in `fly.toml` and neither slot has it now.
 - What `atproto_kem` is for; no announcement was read.
