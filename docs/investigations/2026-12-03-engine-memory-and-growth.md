@@ -170,7 +170,10 @@ store holds 350 to 420 MB.
 ## Not known
 
 - How the new engine's memory behaves over days at the normal write rate;
-  the old one took 39 hours to reach 516 MB.
+  the old one took 39 hours to reach 516 MB. On Dec 4 at 18:25 UTC slot A's
+  engine held 168 MB after 11.5 hours (133 MB at 2 hours) and slot B's 91 MB
+  after 8.8 hours (63 MB at half an hour): about 3.5 MB an hour, against
+  10.5 for the old engine between its 2.5 and 39 hour samples.
 - Whether `MALLOC_ARENA_MAX=2`, set on both slots during the sweeps, did
   anything. It is not in `fly.toml` and neither slot has it now.
 - What `atproto_kem` is for; no announcement was read.
