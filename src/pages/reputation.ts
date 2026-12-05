@@ -1,12 +1,14 @@
 import { FAVICON } from "../types";
 import { THEME_HEAD, THEME_CSS, THEME_SCRIPT } from "./theme";
 import { LABELERS } from "../labelers";
+import { VERIFICATION_SCRIPT } from "./verification";
 
 const rankingIcons = {
   search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
   score: '<path d="M5 19V12M12 19V5M19 19V9"/>',
   exact: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>',
   visibility: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  verification: '<path d="m9 12 2 2 4-5"/><circle cx="12" cy="12" r="9"/>',
   moderation: '<path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6Z"/>',
   data: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/>',
 };
@@ -166,6 +168,27 @@ export function reputationPage(): string {
     .bar.penalty span { background: var(--red); opacity: 0.75; }
     .bar-val { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; font-size: 0.8rem; }
 
+    .vf-row {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:1rem;padding:.7rem 0;border-bottom:1px solid var(--line);font-size:.82rem;overflow-wrap:anywhere}
+    .vf-who a {font-weight:650;color:var(--bright)}
+    .vf-row small,.vf-note {display:block;color:var(--muted);font-size:.75rem}
+    .vf-record {display:grid;justify-items:start;gap:.1rem}
+    .vf-headings {color:var(--muted);font-size:.72rem;padding-top:0}
+    .vf-headings span:last-child {display:none}
+    .vf-key {margin-top:.75rem}
+    .vf-blue {color:var(--blue)} .vf-blue .dot {background:var(--blue);color:var(--blue)}
+    @media (min-width:561px) {
+      .vf-row {grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
+      .vf-headings {grid-template-columns:minmax(0,2fr) minmax(0,1.7fr) minmax(0,1.3fr)}
+      .vf-headings span:last-child {display:block}
+      .vf-record {grid-template-columns:minmax(0,1.7fr) minmax(0,1.3fr);column-gap:1rem;align-items:baseline}
+      .vf-record small {grid-column:1 / -1}
+    }
+    .vf-record + .vf-record {margin-top:.65rem}
+    .vf-record a {font-size:.74rem;color:var(--blue);text-decoration:underline;text-underline-offset:.16em}
+    .vf-record .state {white-space:normal}
+    .vf-directory {margin-top:.75rem}
+    .vf-directory summary,.vf-button {font:inherit;font-size:.8rem;color:var(--text);cursor:pointer;align-content:center;min-height:44px}
+    .vf-button {margin-top:.65rem;padding:.3rem .75rem;background:var(--panel-2);border:1px solid var(--line-2);border-radius:6px}
     .checks { display: grid; gap: 0.55rem; }
     .check {
       display: grid; grid-template-columns: 1.2rem 1fr; gap: 0.55rem; align-items: start;
@@ -334,14 +357,21 @@ export function reputationPage(): string {
       if (stageTimer) { clearInterval(stageTimer); stageTimer = null; }
     }
 
+    ${VERIFICATION_SCRIPT}
+    let reportController;
     async function load(val) {
+      reportController?.abort();
+      stopStages();
+      reportController = new AbortController();
+      const {signal} = reportController;
       document.getElementById('ranking-guide').open = false;
       go.disabled = true;
       go.innerHTML = '<span class="btn-caret"></span>';
       startStages();
       try {
-        const res = await fetch('/debug/reputation?actor=' + encodeURIComponent(val));
+        const res = await fetch('/debug/reputation?actor=' + encodeURIComponent(val), {signal});
         const data = await res.json();
+        if (signal.aborted) return;
         stopStages();
         if (!res.ok) {
           out.innerHTML = '<div class="status err">' + esc(data.error || 'request failed') + '</div>';
@@ -349,12 +379,15 @@ export function reputationPage(): string {
         }
         actor.value = data.actor.handle || val;
         render(data);
+        attachVerification(out.querySelector('.sec-verification'), data.actor, signal);
       } catch {
-        out.innerHTML = '<div class="status err">network error.</div>';
+        if (!signal.aborted) out.innerHTML = '<div class="status err">network error.</div>';
       } finally {
-        stopStages();
-        go.disabled = false;
-        go.textContent = 'inspect';
+        if (!signal.aborted) {
+          stopStages();
+          go.disabled = false;
+          go.textContent = 'inspect';
+        }
       }
     }
 
@@ -473,6 +506,8 @@ export function reputationPage(): string {
               check(d.indexing.shouldBeInPrefixIndex, 'prefix lookup eligibility', d.indexing.shouldBeInPrefixIndex ? 'handle is present and the actor is allowed into prefix lookup.' : 'hidden actors or actors without handles are excluded from prefix lookup.') +
               check(d.indexing.exactHandleLookupFindsIt, 'exact handle lookup', d.indexing.exactHandleLookupFindsIt ? 'a direct handle lookup resolves to this DID.' : 'the handle is not currently resolvable to this DID via exact lookup.') +
             '</div>') +
+          sec('sec-verification', 'verification', 'Checking issuers…', statusBadge('na', 'Checking badge'), false,
+            '<p class="vf-note">Looking up verification records…</p>') +
           sec('sec-mod', 'moderation', appliedCount
               ? applied.map(l => '<span class="hi">' + esc(l.name) + '</span>: ' + l.labels.map(x => x.val).join(', ')).join(' · ')
               : (m.labelers.length - down.length) + ' of ' + m.labelers.length + ' services answered',
@@ -504,7 +539,7 @@ export function reputationPage(): string {
     function verdict(kind, label, value, sub) {
       return '<div class="verdict"><div class="kicker">' + esc(label) + '</div><div class="v-value"><span class="dot ' + kind + '"></span>' + esc(value) + '</div><div class="v-sub">' + esc(sub) + '</div></div>';
     }
-    const sectionIcons = ${JSON.stringify({"sec-rank": rankingIcon("score"), "sec-vis": rankingIcon("visibility"), "sec-mod": rankingIcon("moderation"), "sec-search": rankingIcon("search"), "sec-data": rankingIcon("data")})};
+    const sectionIcons = ${JSON.stringify({"sec-verification": rankingIcon("verification"), "sec-rank": rankingIcon("score"), "sec-vis": rankingIcon("visibility"), "sec-mod": rankingIcon("moderation"), "sec-search": rankingIcon("search"), "sec-data": rankingIcon("data")})};
     function sec(kind, label, line, state, open, body) {
       return '<details class="sec ' + kind + '"' + (open ? ' open' : '') + '><summary><span class="kicker">' + (sectionIcons[kind] || '') + esc(label) + '</span><span class="sec-line">' + line + '</span>' +
         '<span class="sec-end">' + state + '<span class="sec-chev">▶</span></span></summary><div class="sec-body">' + body + '</div></details>';

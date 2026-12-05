@@ -18,6 +18,10 @@ get matching accounts and their public profile details. you can also narrow a
 search to an account hosting server ([PDS](https://atproto.com/specs/account))
 with the `pds` parameter, including accounts with custom-domain handles.
 
+The [account report](https://typeahead.waow.tech/reputation) shows ranking,
+moderation, and verification. Expand verification to inspect individual issuers,
+compare the names they recorded, or browse the verifier directory.
+
 building an app? the [API docs](https://typeahead.waow.tech/docs) cover search,
 profile lookups and the Bluesky-compatible search endpoint.
 [llms.txt](https://typeahead.waow.tech/llms.txt) has a text version.

@@ -129,3 +129,16 @@ is how ZDS does it:
 That link is pinned to a commit so it keeps working if the file moves. A
 drawing would have to be inlined into the SVG when the script runs, because
 these files are shown as images and an image cannot load another file.
+
+## Account verification
+
+The reputation page reads the selected DID's verification backlinks from
+Constellation and its badge decision from Bluesky's public AppView. Either
+source can contribute issuer records. Expanding the section fetches issuer
+profiles and reads the records through Slingshot in batches. A record matches
+when its subject DID, handle and display name agree with the current Bluesky
+profile. Each date opens the underlying record. The directory pages through
+the Bluesky relay's repositories for `app.bsky.graph.verification`, including
+accounts that may since have removed their records. Missing evidence and
+unavailable services are shown separately. Verification is informational and
+has no effect on search rank.
