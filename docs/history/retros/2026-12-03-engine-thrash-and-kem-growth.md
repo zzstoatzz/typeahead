@@ -1,7 +1,7 @@
 # Serving slot thrashed out of memory; search was slow for four days first
 
-Status: both slots run the fixed engine on 2 GB, slot A serving, since Dec 4
-09:34. Times are UTC. The measurements are in the
+Status: both slots run the fixed engine on 2 GB since Dec 4 09:34; slot B
+serves since Dec 5 20:13. Times are UTC. The measurements are in the
 [investigation note](../../investigations/2026-12-03-engine-memory-and-growth.md).
 
 ## What happened
@@ -82,9 +82,10 @@ searches took two to three times as long from Nov 30, and a note written
   purpose (f038b13).
 - [x] One delete per batch (f190ddc), on both slots.
 - [x] Both slots back on 2 GB.
-- [ ] Confirm the fix at 39 hours of engine uptime, where the old engine held
-  516 MB: slot A reaches it at about 22:00 on Dec 5. At 11.5 hours it holds
-  168 MB and is growing about 3.5 MB an hour, a third of the old rate.
+- [x] Confirm the fix against the old engine's 516 MB at 39 hours of uptime.
+  Slot A's engine heap was 168 MB at 11.5 hours, 186 MB at 25.4 and 213 MB at
+  37.2 (Dec 5 20:06), about 2 MB an hour. It was measured two hours short of
+  39 because slot A was then restarted for the image below.
 - [ ] Cold search averaged 186 ms on Dec 4 after the flip (10:00–18:00),
   above the 126 to 168 ms of the days before the rewrite. Partly explained,
   from slot A at 18:30–18:50 on Dec 4:
@@ -110,11 +111,10 @@ searches took two to three times as long from Nov 30, and a note written
   Dec 5 ([operating](../../operating.md#alerts)). Replayed over Nov 22 to
   Dec 5 they match only on the incident: cold search from Nov 30, the index
   on slot A from 17:00 on Dec 3, the fallback from 17:48.
-- [ ] Report low memory on a slot. The heartbeat now carries the machine's
+- [x] Report low memory on a slot. The heartbeat carries the machine's
   available memory (534756b) and each slot has an alert for under 400 MB
-  across 30 minutes. Slot B has the image since 08:02 on Dec 5. Slot A, the
-  serving slot, gets it after the 39-hour check above; until then its alert
-  cannot match.
+  across 30 minutes. Slot B has the image since 08:02 on Dec 5 and slot A
+  since 20:15, after the route moved to slot B.
 - [ ] Decide whether the route should move to a fit standby without a person.
 - [ ] A merge starts over after a restart and runs at niceness 19. A deploy
   to the standby during a large merge costs hours.
