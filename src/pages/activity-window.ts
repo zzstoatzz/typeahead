@@ -20,6 +20,21 @@ export function activityHistory(rows: StatsData["rows"], now: number) {
   return { first: Number.isFinite(first) ? first : null, rows: [...sums.values()] };
 }
 
+export const RANGE_PARTS = `
+    function rangeParts(start, end, resolution) {
+      const parts = [];
+      let cursor = start;
+      while (cursor < end) {
+        const step = resolution(cursor).stepSec;
+        const boundary = Math.floor(end / step) * step;
+        if (cursor % step || boundary <= cursor) return { parts, step };
+        parts.push({ start: cursor, end: boundary, step });
+        cursor = boundary;
+      }
+      return { parts, step: 0 };
+    }
+`;
+
 export const WINDOW_EDITOR = String.raw`
     const plot = tseriesEl.parentElement;
     const editor = document.getElementById('range-editor');
@@ -27,7 +42,7 @@ export const WINDOW_EDITOR = String.raw`
     const band = document.getElementById('range-band');
     const fields = ['range-from', 'range-until'].map(id => document.getElementById(id));
     const message = document.getElementById('range-message');
-    const align = document.getElementById('range-align');
+    ${RANGE_PARTS}
     const apply = document.getElementById('range-apply');
     const iso = t => new Date(t * 1000).toISOString().slice(0, 16);
     const last = Math.floor(PAGE_TIME / 300) * 300 + 300;
@@ -44,6 +59,7 @@ export const WINDOW_EDITOR = String.raw`
       return range ? resolution(range[0]) : TS_RANGES[tsRange];
     }
     function frame() {
+      if (editorFrame || fixed) return editorFrame || fixed;
       if (tsView) return [tsView.t0Sec, tsView.t0Sec + tsView.stepSec * tsView.series[0].counts.length];
       return fixed || [Math.max(oldest, last - (TS_RANGES[tsRange].secs ?? last)), last];
     }
@@ -61,7 +77,7 @@ export const WINDOW_EDITOR = String.raw`
       if (a < oldest || b > Math.ceil(last / 86400) * 86400) return 'Choose a range within the recorded history.';
       const step = resolution(a).stepSec;
       if (b > Math.ceil(last / step) * step) return 'Until is beyond the latest bucket.';
-      if (a % step || b % step) return 'Available precision: ' + resolution(a).grain + '.';
+      if (rangeParts(a, b, resolution).step) return 'Time falls between recorded buckets.';
       return '';
     }
     function displayDraft(writeFields = true) {
@@ -75,20 +91,25 @@ export const WINDOW_EDITOR = String.raw`
       }
       if (writeFields) fields.forEach((f, i) => { f.value = iso(draft[i]); });
       const issue = validate(draft);
-      const step = Number.isFinite(a) ? resolution(a).stepSec : 300;
-      const enclosing = [Math.floor(a / step) * step, Math.ceil(b / step) * step];
-      suggestion = issue && !validate(enclosing) ? enclosing : null;
-      align.hidden = !suggestion;
-      if (suggestion) align.textContent = 'Use ' + fmtSec(enclosing[0], true) + ' – ' + fmtSec(enclosing[1], true) + ' UTC';
-      message.textContent = issue || (anchor !== null ? 'Tap the other endpoint.' : 'Drag across the chart or tap both endpoints.');
-      apply.disabled = Boolean(issue) || anchor !== null;
+      suggestion = null;
+      if (issue && Number.isFinite(a) && a >= oldest && b > a && b <= last) {
+        const startStep = resolution(a).stepSec;
+        const start = Math.floor(a / startStep) * startStep;
+        const endStep = rangeParts(start, b, resolution).step || 1;
+        const enclosing = [start, Math.ceil(b / endStep) * endStep];
+        if (!validate(enclosing)) suggestion = enclosing;
+      }
+      message.textContent = suggestion ? 'Applies ' + fmtSec(suggestion[0], true) + ' – ' + fmtSec(suggestion[1], true) + ' UTC.'
+        : issue || (anchor !== null ? 'Tap the other endpoint.' : '');
+      message.hidden = !message.textContent;
+      apply.disabled = (Boolean(issue) && !suggestion) || anchor !== null;
       const x = t => Math.max(0, Math.min(100, 100 * (t - lo) / Math.max(1, hi - lo)));
       band.hidden = !(b >= lo && a <= hi && b >= a);
       band.style.left = x(a) + '%';
       band.style.width = Math.max(0, x(b) - x(a)) + '%';
       const minutes = (b - a) / 60;
       document.getElementById('range-duration').textContent = minutes > 0
-        ? [Math.floor(minutes / 1440) + 'd', Math.floor(minutes % 1440 / 60) + 'h', minutes % 60 + 'm'].filter(v => !v.startsWith('0')).join(' ') : '';
+        ? 'UTC · ' + [Math.floor(minutes / 1440) + 'd', Math.floor(minutes % 1440 / 60) + 'h', minutes % 60 + 'm'].filter(v => !v.startsWith('0')).join(' ') : '';
     }
     function openEditor() {
       draft = frame(); anchor = null; editor.hidden = false;
@@ -126,11 +147,12 @@ export const WINDOW_EDITOR = String.raw`
         field.dispatchEvent(new Event('input'));
       });
     }
-    align.addEventListener('click', () => { if (suggestion) { draft = suggestion; anchor = null; displayDraft(); } });
     editor.addEventListener('submit', e => {
       e.preventDefault();
-      if (!draft || apply.disabled || validate(draft)) return;
-      fixed = draft.slice(); closeEditor();
+      if (!draft || apply.disabled) return;
+      const selected = suggestion || draft;
+      if (validate(selected)) return;
+      fixed = selected.slice(); closeEditor();
       applyActivityRange('custom'); showSeries(); syncUrl(); customButton.focus({preventScroll:true});
     });
     function cancelEditor() { closeEditor(); customButton.focus({preventScroll:true}); }
@@ -166,7 +188,7 @@ export const WINDOW_EDITOR = String.raw`
       if (anchor === null) { anchor = g.a; draft = [anchor, anchor]; }
       else { draft = [Math.min(anchor,g.a), Math.max(anchor,g.a)]; anchor = null; }
       displayDraft();
-      if (anchor !== null) message.textContent = 'Tap the other endpoint.';
+      if (anchor !== null) { message.hidden = false; message.textContent = 'Tap the other endpoint.'; }
     });
     plot.addEventListener('pointercancel', () => {
       if (gesture?.moved) {

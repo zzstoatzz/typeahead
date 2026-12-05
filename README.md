@@ -25,7 +25,8 @@ compare the names they recorded, or browse the verifier directory.
 On the [stats page](https://typeahead.waow.tech/stats), choose a preset or open
 **custom** to enter or paste UTC timestamps. Drag across the traffic plot on a
 desktop, or tap both endpoints with **custom** open on a phone. **Apply range**
-updates the chart, activity totals, and shareable link together.
+updates the chart, activity totals, and shareable link together. If an endpoint
+falls between recorded buckets, the editor shows the interval that Apply will use.
 
 building an app? the [API docs](https://typeahead.waow.tech/docs) cover search,
 profile lookups and the Bluesky-compatible search endpoint.

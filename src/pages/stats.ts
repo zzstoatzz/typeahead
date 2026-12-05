@@ -401,20 +401,20 @@ export function statsPage(d: StatsData): string {
     #range-band::before, #range-band::after { content:''; position:absolute; top:42%; height:22px; width:5px; border-radius:4px; background:var(--accent); }
     #range-band::before { left:-3px; } #range-band::after { right:-3px; }
     .tseries-plot, #tseries { touch-action:pan-y pinch-zoom; user-select:none; }
-    #range-editor { margin:.8rem 0; padding:.65rem 0; border-block:1px solid var(--line); font-size:.7rem; }
-    .range-fields, .range-actions { display:flex; gap:.55rem; align-items:center; }
-    .range-fields label { display:grid; gap:.25rem; flex:1; min-width:0; color:var(--muted); }
-    .range-fields input, .range-actions button, #range-align { background:var(--panel-2); color:var(--text); border:1px solid var(--line-2); border-radius:6px; padding:.4rem; min-height:44px; font:inherit; }
-    .range-fields input { width:100%; min-width:0; font-size:16px; }
-    .range-actions { justify-content:flex-end; margin-top:.55rem; }
-    #range-duration { margin-right:auto; color:var(--muted); }
-    #range-message { margin-bottom:.6rem; color:var(--muted); }
+    #range-editor { margin:.5rem 0; padding:.5rem 0; border-block:1px solid var(--line); font-size:.7rem; }
+    .range-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.75rem; }
+    .range-fields label { display:grid; gap:.2rem; min-width:0; color:var(--muted); }
+    .range-fields input { appearance:none; box-sizing:border-box; width:100%; max-width:100%; min-width:0; height:32px; border:0; border-bottom:1px solid var(--line-2); border-radius:0; padding:0; background:transparent; color:var(--text); font:inherit; font-size:16px; text-align:start; }
+    .range-fields input::-webkit-date-and-time-value { text-align:start; margin:0; }
+    .range-actions { display:flex; align-items:center; justify-content:flex-end; gap:.5rem; margin-top:.4rem; }
+    .range-actions button { border:0; border-radius:4px; padding:0 .6rem; height:32px; flex:none; white-space:nowrap; background:transparent; color:var(--muted); font:inherit; cursor:pointer; }
+    #range-duration { margin-right:auto; white-space:nowrap; color:var(--muted); }
+    #range-message { margin:.4rem 0 0; color:var(--muted); }
     #range-apply { background:var(--accent); color:var(--bg); } #range-apply:disabled { opacity:.45; }
-    #range-align { margin-top:.4rem; }
     #fixed-period { font-size:.72rem; color:var(--text); }
     @media(max-width:520px) {
-      .range-fields { flex-direction:column; align-items:stretch; }
-      .range-fields label { grid-template-columns:5rem 1fr; align-items:center; }
+      .range-fields { grid-template-columns:minmax(0,1fr); gap:.15rem; }
+      .range-fields label { grid-template-columns:3.1rem minmax(0,1fr); align-items:center; }
       .activity-wrap > .ranged-header:has(#custom-range) { flex-wrap:wrap; }
       #activity-range { flex:1 1 100%; }
     }
@@ -647,12 +647,11 @@ export function statsPage(d: StatsData): string {
         </div>
         <div class="tseries-axis"><span id="tseries-t0"></span><span id="tseries-t1"></span></div>
         <form id="range-editor" hidden novalidate>
-          <p id="range-message" aria-live="polite"></p>
           <div class="range-fields">
-            <label>From · UTC<input type="datetime-local" step="any" id="range-from" aria-describedby="range-message"></label>
-            <label>Until · UTC<input type="datetime-local" step="any" id="range-until" aria-describedby="range-message"></label>
+            <label>From<input aria-label="From (UTC)" type="datetime-local" step="any" id="range-from" aria-describedby="range-message"></label>
+            <label>Until<input aria-label="Until (UTC)" type="datetime-local" step="any" id="range-until" aria-describedby="range-message"></label>
           </div>
-          <button id="range-align" type="button" hidden></button>
+          <p id="range-message" aria-live="polite" hidden></p>
           <div class="range-actions"><span id="range-duration"></span><button type="button" id="range-cancel">Cancel</button><button type="submit" id="range-apply">Apply range</button></div>
         </form>
         <div id="tseries-chips" role="group" aria-label="Chart series"></div>
@@ -1149,16 +1148,30 @@ export function statsPage(d: StatsData): string {
     const PAGE_TIME = ${nowSec};
     const HISTORY = ${jsonScript(activityHistory(d.rows, nowSec))};
     ${WINDOW_EDITOR}
+    function plottedRows(domain, cfg) {
+      const interval = editorFrame || fixed;
+      if (!interval) return seriesFor(domain, cfg.stepSec);
+      const sums = new Map();
+      for (const part of rangeParts(interval[0], interval[1], resolution).parts) {
+        for (const [unit, count] of seriesFor(domain, part.step)) {
+          const time = unit * part.step;
+          if (time < part.start || time >= part.end) continue;
+          const bucket = Math.floor(time / cfg.stepSec);
+          sums.set(bucket, (sums.get(bucket) || 0) + count);
+        }
+      }
+      return [...sums.entries()].sort((a,b) => a[0] - b[0]);
+    }
     function showSeries() {
       refreshPie();
       if (!tseriesLines) return;
       const cfg = selectedConfig();
       const nowUnit = Math.floor(Date.now() / 1000 / cfg.stepSec);
       const interval = editorFrame || fixed;
-      const zoom = interval && [interval[0] / cfg.stepSec, interval[1] / cfg.stepSec - 1];
+      const zoom = interval && [interval[0] / cfg.stepSec, Math.ceil(interval[1] / cfg.stepSec) - 1];
       const minUnit = zoom ? zoom[0] : cfg.secs == null ? -Infinity : nowUnit - cfg.secs / cfg.stepSec;
       const specs = activeSpecs();
-      const raws = specs.map(s => seriesFor(s.domain, cfg.stepSec).filter(([t]) => t >= minUnit && (!zoom || t <= zoom[1])));
+      const raws = specs.map(s => plottedRows(s.domain, cfg).filter(([t]) => t >= minUnit && (!zoom || t <= zoom[1])));
       // Deliberately short: what is plotted is named by the chips, and the true
       // span is printed on the axis below. This used to append the domain, "all
       // sources", and "· last 30d" — enough text to overflow the header on a
@@ -1184,7 +1197,7 @@ export function statsPage(d: StatsData): string {
         for (let k = 0; k < nPts; k++) counts.push(byUnit.get(t0 + k) || 0);
         return { ...s, counts };
       });
-      const bands = bandsFor(specs, cfg, t0, nPts);
+      const bands = interval && interval[1] % cfg.stepSec ? null : bandsFor(specs, cfg, t0, nPts);
       const max = Math.max(1, ...series.map(s => Math.max(...s.counts)), ...(bands ? bands.map(b => b.p90) : []));
       const step = nPts > 1 ? TS_W / (nPts - 1) : 0;
       const toY = c => TS_PAD + (1 - c / max) * (TS_H - 2 * TS_PAD);
@@ -1208,7 +1221,7 @@ export function statsPage(d: StatsData): string {
       }
       const showClock = cfg.stepSec < 86400 && (zoom || cfg.secs <= 604800);
       if (tseriesT0) tseriesT0.textContent = fmtSec(t0 * cfg.stepSec, showClock);
-      if (tseriesT1) tseriesT1.textContent = fmtSec((tN + 1) * cfg.stepSec, showClock);
+      if (tseriesT1) tseriesT1.textContent = fmtSec(interval?.[1] ?? (tN + 1) * cfg.stepSec, showClock || Boolean(interval?.[1] % 86400));
       tsView = { t0Sec: t0 * cfg.stepSec, stepSec: cfg.stepSec, step, toY, series, bands };
       renderTotals();
     }
@@ -1319,7 +1332,7 @@ export function statsPage(d: StatsData): string {
       const existing = new Map([...tseriesChips.children].map(el => [el.dataset.key, el]));
       const cfg = selectedConfig();
       const since = cfg.secs == null ? -Infinity : Math.floor(Date.now() / 1000 / cfg.stepSec) - cfg.secs / cfg.stepSec;
-      const sumFor = domain => seriesFor(domain, cfg.stepSec)
+      const sumFor = domain => plottedRows(domain, cfg)
         .filter(([t]) => tsView ? t >= tsView.t0Sec / tsView.stepSec && t < tsView.t0Sec / tsView.stepSec + tsView.series[0].counts.length : t >= since)
         .reduce((sum, [, hits]) => sum + hits, 0);
       const all = sumFor(null);
