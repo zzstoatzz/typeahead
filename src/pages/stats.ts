@@ -414,6 +414,9 @@ export function statsPage(d: StatsData): string {
     #fixed-period { font-size:.72rem; color:var(--text); }
     @media(max-width:520px) {
       .range-fields { grid-template-columns:minmax(0,1fr); gap:.15rem; }
+      .range-actions { gap:.3rem; }
+      .range-actions button { padding-inline:.35rem; }
+      #range-duration { min-width:0; white-space:normal; }
       .range-fields label { grid-template-columns:3.1rem minmax(0,1fr); align-items:center; }
       .activity-wrap > .ranged-header:has(#custom-range) { flex-wrap:wrap; }
       #activity-range { flex:1 1 100%; }
