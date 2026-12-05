@@ -105,8 +105,14 @@ searches took two to three times as long from Nov 30, and a note written
   - Not separated: how much each of the last two costs, and how much is one
     day's noise 12 hours after an engine restart. Compare the same hours on
     Dec 5 before changing anything.
-- [ ] Report low memory on a slot and slow cold search. Needs a decision:
-  recurring monitors are not started without approval.
+- [x] Report slow cold search, an index that stops taking writes and search
+  falling back to Bluesky: four Logfire alerts on existing spans, added
+  Dec 5 ([operating](../../operating.md#alerts)). Replayed over Nov 22 to
+  Dec 5 they match only on the incident: cold search from Nov 30, the index
+  on slot A from 17:00 on Dec 3, the fallback from 17:48.
+- [ ] Report low memory on a slot. Nothing in telemetry carries it. The
+  heartbeat could carry the machine's available memory and the engine's RSS
+  with no new span; that needs a deploy to both slots.
 - [ ] Decide whether the route should move to a fit standby without a person.
 - [ ] A merge starts over after a restart and runs at niceness 19. A deploy
   to the standby during a large merge costs hours.
