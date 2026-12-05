@@ -1207,6 +1207,7 @@ export function statsPage(d: StatsData): string {
             try { localStorage.setItem(COLOR_KEY, JSON.stringify(Object.fromEntries(derivedColors))); } catch (_) {}
           }
         }
+        if (SOURCE_BRANDS[domain]?.preserveArtwork) { queueRepaint(); return; }
         const cut = knockoutIcon(img);
         if (!cut) { iconInfo.set(domain, { cut: null, lum: iconLuminance(img) }); queueRepaint(); return; }
         const mark = new Image();
@@ -1747,6 +1748,12 @@ export function statsPage(d: StatsData): string {
         const info = iconInfo.get(row.domain);
         if (info) icon.setAttribute('filter', 'url(#pie-halo-' + (info.lum > 0.55 ? 'dark' : 'light') + ')');
         const img = svgNode('image', {href: info?.cut ?? url, x: x - size / 2, y: y - size / 2, width: size, height: size, preserveAspectRatio: 'xMidYMid meet'});
+        if (SOURCE_BRANDS[row.domain]?.preserveArtwork) {
+          const clip = svgNode('clipPath', {id: 'pie-original-' + rootRows.indexOf(row), clipPathUnits: 'objectBoundingBox'});
+          clip.append(svgNode('rect', {width: 1, height: 1, rx: 0.2}));
+          group.append(clip);
+          img.setAttribute('clip-path', 'url(#' + clip.id + ')');
+        }
         img.addEventListener('load', () => icon.setAttribute('opacity', '1'));
         img.addEventListener('error', () => { failedLogos.add(row.domain); icon.remove(); });
         icon.append(img); group.append(icon);

@@ -11,6 +11,7 @@ export type SourceBrand = {
   /** where "Visit website" goes; omitted when the source name is already the host */
   site?: string;
   icon: string;
+  preserveArtwork?: boolean;
 };
 
 const brandIcon = (namespace: string) =>
@@ -18,7 +19,7 @@ const brandIcon = (namespace: string) =>
 
 export const SOURCE_BRANDS = {
   // client names, checked 2026-11-01 against the app's own site and Bluesky account
-  skytrace: { site: "https://skytrace.aly.town", icon: "https://skytrace.aly.town/icons/apple-touch-icon.png" },
+  skytrace: { site: "https://skytrace.aly.town", icon: "https://skytrace.aly.town/icons/apple-touch-icon.png", preserveArtwork: true },
   pckt: { site: "https://pckt.blog", icon: "https://pckt.blog/apple-touch-icon.png" },
   happyview: { site: "https://happyview.dev", icon: "https://happyview.dev/img/favicon.png" },
   "voxport-studio": { site: "https://voxport.live", icon: "https://voxport.live/icon1.png" },

@@ -35,6 +35,9 @@ describe("source brands", () => {
       if ("site" in brand) expect(brand.site, name).toStartWith("https://");
     }
   });
+  test("SkyTrace keeps the gradient behind its cloud", () => {
+    expect(SOURCE_BRANDS.skytrace.preserveArtwork).toBe(true);
+  });
   test("the page carries the brand list for client names", () => {
     expect(page(["skytrace"])).toContain("https://skytrace.aly.town/icons/apple-touch-icon.png");
   });
@@ -278,6 +281,9 @@ describe("expected range", () => {
     trafficSeries: [], trafficSeries5m: [], trafficDaily: [], requestSeries: [], requestSeries5m: [], requestDaily: [],
   });
 
+  test("SkyTrace keeps the gradient behind its cloud", () => {
+    expect(SOURCE_BRANDS.skytrace.preserveArtwork).toBe(true);
+  });
   test("the page carries the profile, or marks it missing", () => {
     expect(statsPage(base({ version: 1, as_of: "2026-11-01T00:00:00.000Z", days: 28, source: grains, requests: grains }))).toContain('"days":28');
     expect(statsPage(base(null))).toContain('const PROFILE = {"none":true}');
