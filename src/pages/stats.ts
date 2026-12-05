@@ -1,3 +1,4 @@
+import { activityHistory, WINDOW_EDITOR } from "./activity-window";
 import { FAVICON } from "../types";
 import { THEME_HEAD, THEME_CSS, THEME_SCRIPT, CARD_VERSION } from "./theme";
 import { escHtml as esc } from "../utils";
@@ -396,14 +397,27 @@ export function statsPage(d: StatsData): string {
     /* the fat transparent twin under each line is the click/tap target — a
        1.5px stroke is unhittable, especially with a finger */
     #tseries polyline.hit { stroke-width: 12; stroke: transparent; cursor: pointer; }
-    #traffic-overview { margin: 0.4rem 0 0.7rem; }
-    .overview-track { position: relative; margin: 0 12px; height: 44px; touch-action: pan-y; user-select: none; }
-    .overview-track svg, .overview-window { position: absolute; inset: 5px 0; width: 100%; height: 34px; background: var(--panel-2); }
-    .overview-track polyline { fill: none; stroke: var(--muted); vector-effect: non-scaling-stroke; }
-    .overview-window { background: color-mix(in srgb, var(--accent) 14%, transparent); border: 1px solid var(--accent); box-sizing: border-box; }
-    .overview-grip { position: absolute; top: 0; width: 44px; height: 44px; transform: translateX(-50%); padding: 0; border: 0; background: transparent; cursor: ew-resize; touch-action: pan-y; }
-    .overview-grip::after { content: 'Ⅱ'; display: inline-grid; place-items: center; width: 12px; height: 26px; border-radius: 4px; background: var(--accent); color: var(--bg); font: inherit; }
-    .overview-grip:focus-visible { outline: 1px solid var(--accent); z-index: 1; }
+    #range-band { position:absolute; inset-block:0; pointer-events:none; border-inline:2px solid var(--accent); background:color-mix(in srgb,var(--accent) 16%,transparent); min-width:2px; }
+    #range-band::before, #range-band::after { content:''; position:absolute; top:42%; height:22px; width:5px; border-radius:4px; background:var(--accent); }
+    #range-band::before { left:-3px; } #range-band::after { right:-3px; }
+    .tseries-plot, #tseries { touch-action:pan-y pinch-zoom; user-select:none; }
+    #range-editor { margin:.8rem 0; padding:.65rem 0; border-block:1px solid var(--line); font-size:.7rem; }
+    .range-fields, .range-actions { display:flex; gap:.55rem; align-items:center; }
+    .range-fields label { display:grid; gap:.25rem; flex:1; min-width:0; color:var(--muted); }
+    .range-fields input, .range-actions button, #range-align { background:var(--panel-2); color:var(--text); border:1px solid var(--line-2); border-radius:6px; padding:.4rem; min-height:44px; font:inherit; }
+    .range-fields input { width:100%; min-width:0; font-size:16px; }
+    .range-actions { justify-content:flex-end; margin-top:.55rem; }
+    #range-duration { margin-right:auto; color:var(--muted); }
+    #range-message { margin-bottom:.6rem; color:var(--muted); }
+    #range-apply { background:var(--accent); color:var(--bg); } #range-apply:disabled { opacity:.45; }
+    #range-align { margin-top:.4rem; }
+    #fixed-period { font-size:.72rem; color:var(--text); }
+    @media(max-width:520px) {
+      .range-fields { flex-direction:column; align-items:stretch; }
+      .range-fields label { grid-template-columns:5rem 1fr; align-items:center; }
+      .activity-wrap > .ranged-header:has(#custom-range) { flex-wrap:wrap; }
+      #activity-range { flex:1 1 100%; }
+    }
     #tseries polyline.baseline { stroke-dasharray: 3 3; stroke-width: 1; opacity: 0.75; }
     #tseries-guide { stroke: var(--line-2); stroke-width: 1; vector-effect: non-scaling-stroke; }
     #tseries-dots circle { fill: var(--bg); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
@@ -412,9 +426,11 @@ export function statsPage(d: StatsData): string {
     .activity-metrics small { font-size: 0.65rem; color: var(--muted); }
     #activity-period { color: var(--dim); font-size: 0.65rem; margin-left: 0.35rem; }
     .activity-wrap > .ranged-header { display: flex; flex-wrap: nowrap; gap: 0.5rem; }
-    #activity-range { display: grid; grid-template-columns: repeat(5, 1fr); }
+    #activity-range { display: grid; grid-template-columns: repeat(5, 1fr) auto; }
     #activity-range button, #tseries-dim button { min-height: 34px; padding: 0.25rem 0.45rem; font-size: 0.65rem; border-color: transparent; }
     #activity-range, #tseries-dim { gap: 0; border: 1px solid var(--line); border-radius: 7px; padding: 2px; }
+    #activity-range button { min-height:44px; }
+    #activity-range #custom-range.active { color:var(--accent); border-color:var(--accent); }
     #activity-range button.active, #tseries-dim button.active { border-color: var(--line-2); }
     .traffic-series > .ranged-header { display: flex; flex-wrap: nowrap; gap: 0.5rem; }
     #tseries-dim { display: inline-flex; }
@@ -597,8 +613,10 @@ export function statsPage(d: StatsData): string {
           <button data-range="7d" class="active">7d</button>
           <button data-range="30d">30d</button>
           <button data-range="all">all</button>
+          <button id="custom-range" aria-controls="range-editor" aria-expanded="false">custom</button>
         </span>
       </div>
+      <div id="fixed-period" hidden></div>
       <div class="activity-metrics">
         <div class="metric"><div class="label" id="searches-label" tabindex="0" data-tip="Searches answered in the selected range, including cache hits.">searches</div><div class="value" id="searches-value">${initialTotal.toLocaleString()}</div><div class="delta-slot" id="searches-delta"></div></div>
         <div class="metric"><div class="label" tabindex="0" data-tip="Mean response time of searches answered from the edge cache in the selected range.">avg cached</div><div class="value" id="cached-latency">${d.avgCacheLatency.toFixed(1)} <small>ms</small></div><div class="delta-slot" id="cached-delta"></div></div>
@@ -624,18 +642,19 @@ export function statsPage(d: StatsData): string {
             <line id="tseries-guide" y1="0" y2="135" style="display:none" />
             <g id="tseries-dots"></g>
           </svg>
+          <div id="range-band" hidden></div>
           <div id="tseries-empty" style="display:none">no traffic in this window</div>
         </div>
         <div class="tseries-axis"><span id="tseries-t0"></span><span id="tseries-t1"></span></div>
-        <div id="traffic-overview" hidden>
-          <div class="overview-track">
-            <svg viewBox="0 0 600 32" preserveAspectRatio="none" aria-hidden="true"><polyline /></svg>
-            <div class="overview-window"></div>
-            <button class="overview-grip" type="button" role="slider" aria-label="Chart range start"></button>
-            <button class="overview-grip" type="button" role="slider" aria-label="Chart range end"></button>
+        <form id="range-editor" hidden novalidate>
+          <p id="range-message" aria-live="polite"></p>
+          <div class="range-fields">
+            <label>From · UTC<input type="datetime-local" step="any" id="range-from" aria-describedby="range-message"></label>
+            <label>Until · UTC<input type="datetime-local" step="any" id="range-until" aria-describedby="range-message"></label>
           </div>
-          <div class="tseries-axis"><span id="overview-caption"></span><span>drag to zoom</span></div>
-        </div>
+          <button id="range-align" type="button" hidden></button>
+          <div class="range-actions"><span id="range-duration"></span><button type="button" id="range-cancel">Cancel</button><button type="submit" id="range-apply">Apply range</button></div>
+        </form>
         <div id="tseries-chips" role="group" aria-label="Chart series"></div>
         <div class="tseries-totals" id="tseries-totals" aria-live="polite"></div>
         <div class="tseries-foot">
@@ -1127,92 +1146,16 @@ export function statsPage(d: StatsData): string {
         + PROFILE.days + ' days. It does not follow the range selector.';
       fact.hidden = false;
     }
-    const overview = document.getElementById('traffic-overview');
-    const track = overview.querySelector('.overview-track');
-    const grips = [...track.querySelectorAll('button')];
-    let overviewKey = '', bounds = null, zoom = null;
-    function updateOverview(cfg, nowUnit) {
-      const key = [tsDim, tsRange, nowUnit].join('/');
-      if (key !== overviewKey) {
-        overviewKey = key;
-        const points = seriesFor(null, cfg.stepSec);
-        const first = cfg.secs == null ? points[0]?.[0] : nowUnit - cfg.secs / cfg.stepSec;
-        const last = Math.min(points.at(-1)?.[0] ?? -Infinity, nowUnit);
-        bounds = last > first ? [first, last] : null;
-        if (bounds) {
-          const bins = Array(Math.min(240, last - first + 1)).fill(0);
-          for (const [t, n] of points) if (t >= first && t <= last) {
-            bins[Math.floor((t - first) * bins.length / (last - first + 1))] += n;
-          }
-          const max = Math.max(1, ...bins);
-          track.querySelector('polyline').setAttribute('points', bins.map((n, i) =>
-            (i * 600 / (bins.length - 1)).toFixed(1) + ',' + (31 - 30 * n / max).toFixed(1)).join(' '));
-        }
-      }
-      overview.hidden = !bounds;
-      if (!bounds) { zoom = null; return; }
-      if (zoom && (zoom[0] < bounds[0] || zoom[1] > bounds[1])) zoom = null;
-      const range = zoom || bounds;
-      const pct = t => 100 * (t - bounds[0]) / (bounds[1] - bounds[0]);
-      const band = track.querySelector('.overview-window');
-      band.style.left = pct(range[0]) + '%';
-      band.style.width = (pct(range[1]) - pct(range[0])) + '%';
-      grips.forEach((g, i) => {
-        g.style.left = pct(range[i]) + '%';
-        g.setAttribute('aria-valuemin', i ? range[0] + 1 : bounds[0]);
-        g.setAttribute('aria-valuemax', i ? bounds[1] : range[1] - 1);
-        g.setAttribute('aria-valuenow', range[i]);
-        g.setAttribute('aria-valuetext', fmtSec((range[i] + i) * cfg.stepSec, cfg.stepSec < 86400) + ' UTC');
-      });
-      document.getElementById('overview-caption').textContent = tsRange + ' overview';
-    }
-    function setEndpoint(i, value) {
-      const range = [...(zoom || bounds)];
-      range[i] = i ? Math.max(range[0] + 1, Math.min(bounds[1], value))
-                   : Math.min(range[1] - 1, Math.max(bounds[0], value));
-      zoom = range[0] === bounds[0] && range[1] === bounds[1] ? null : range;
-    }
-    grips.forEach((g, i) => g.addEventListener('keydown', e => {
-      const range = zoom || bounds;
-      const next = {ArrowLeft: range[i] - 1, ArrowRight: range[i] + 1, Home: bounds[0], End: bounds[1]}[e.key];
-      if (next == null) return;
-      e.preventDefault(); setEndpoint(i, next); showSeries(); syncUrl();
-    }));
-    let dragging = null, previewFrame = 0;
-    function trackUnit(x) {
-      const rect = track.getBoundingClientRect();
-      return bounds[0] + Math.round((x - rect.left) / rect.width * (bounds[1] - bounds[0]));
-    }
-    track.addEventListener('pointerdown', e => {
-      if (!e.isPrimary || e.button !== 0 || !bounds) return;
-      const value = trackUnit(e.clientX), range = zoom || bounds;
-      const i = Math.abs(value - range[0]) < Math.abs(value - range[1]) ? 0 : 1;
-      dragging = {id: e.pointerId, i, original: zoom};
-      track.setPointerCapture(e.pointerId);
-      grips[i].focus({preventScroll: true});
-    });
-    track.addEventListener('pointermove', e => {
-      if (dragging?.id !== e.pointerId) return;
-      setEndpoint(dragging.i, trackUnit(e.clientX));
-      if (!previewFrame) previewFrame = requestAnimationFrame(() => {
-        previewFrame = 0;
-        if (dragging) showSeries(true);
-      });
-    });
-    track.addEventListener('pointerup', e => {
-      if (dragging?.id !== e.pointerId) return;
-      setEndpoint(dragging.i, trackUnit(e.clientX)); dragging = null;
-      showSeries(); syncUrl();
-    });
-    track.addEventListener('lostpointercapture', () => {
-      if (dragging) { zoom = dragging.original; dragging = null; showSeries(); }
-    });
-    function showSeries(preview = false) {
-      if (!preview) refreshPie();
+    const PAGE_TIME = ${nowSec};
+    const HISTORY = ${jsonScript(activityHistory(d.rows, nowSec))};
+    ${WINDOW_EDITOR}
+    function showSeries() {
+      refreshPie();
       if (!tseriesLines) return;
-      const cfg = TS_RANGES[tsRange];
+      const cfg = selectedConfig();
       const nowUnit = Math.floor(Date.now() / 1000 / cfg.stepSec);
-      updateOverview(cfg, nowUnit);
+      const interval = editorFrame || fixed;
+      const zoom = interval && [interval[0] / cfg.stepSec, interval[1] / cfg.stepSec - 1];
       const minUnit = zoom ? zoom[0] : cfg.secs == null ? -Infinity : nowUnit - cfg.secs / cfg.stepSec;
       const specs = activeSpecs();
       const raws = specs.map(s => seriesFor(s.domain, cfg.stepSec).filter(([t]) => t >= minUnit && (!zoom || t <= zoom[1])));
@@ -1233,7 +1176,7 @@ export function statsPage(d: StatsData): string {
       // than not drawing the comparison at all.
       const t0 = zoom ? zoom[0] : Math.min(...nonEmpty.map(r => r[0][0]));
       const tN = zoom ? zoom[1] : Math.max(...nonEmpty.map(r => r[r.length - 1][0]));
-      const nPts = Math.min(tN - t0 + 1, 800);
+      const nPts = zoom ? tN - t0 + 1 : Math.min(tN - t0 + 1, 800);
       const series = specs.map((s, i) => {
         const byUnit = new Map(raws[i]);
         const counts = [];
@@ -1256,7 +1199,7 @@ export function statsPage(d: StatsData): string {
           tseriesLines.appendChild(hit);
         }
         const line = document.createElementNS(SVGNS, 'polyline');
-        line.setAttribute('points', pts);
+        line.setAttribute('points', nPts === 1 ? pts + ' ' + TS_W + ',' + toY(s.counts[0]) : pts);
         if (s.baseline) line.setAttribute('class', 'baseline');
         else if (tsDim === 'status' && STATUS_DASH[s.domain]) line.setAttribute('stroke-dasharray', STATUS_DASH[s.domain]);
         line.style.stroke = s.color;
@@ -1267,13 +1210,7 @@ export function statsPage(d: StatsData): string {
       if (tseriesT0) tseriesT0.textContent = fmtSec(t0 * cfg.stepSec, showClock);
       if (tseriesT1) tseriesT1.textContent = fmtSec((tN + 1) * cfg.stepSec, showClock);
       tsView = { t0Sec: t0 * cfg.stepSec, stepSec: cfg.stepSec, step, toY, series, bands };
-      if (zoom) {
-        const minutes = nPts * cfg.stepSec / 60;
-        const length = minutes < 60 ? minutes + ' min' : minutes < 1440
-          ? Number((minutes / 60).toFixed(1)) + ' h' : Number((minutes / 1440).toFixed(1)) + ' d';
-        document.getElementById('overview-caption').textContent += ' · ' + length + ' selected';
-      }
-      if (!preview) renderTotals();
+      renderTotals();
     }
     const SOURCE_BRANDS = ${jsonScript(SOURCE_BRANDS)};
     const failedLogos = new Set();
@@ -1380,7 +1317,7 @@ export function statsPage(d: StatsData): string {
       if (!tseriesChips || !tseriesTotals) return;
       const scrollLeft = tseriesChips.scrollLeft;
       const existing = new Map([...tseriesChips.children].map(el => [el.dataset.key, el]));
-      const cfg = TS_RANGES[tsRange];
+      const cfg = selectedConfig();
       const since = cfg.secs == null ? -Infinity : Math.floor(Date.now() / 1000 / cfg.stepSec) - cfg.secs / cfg.stepSec;
       const sumFor = domain => seriesFor(domain, cfg.stepSec)
         .filter(([t]) => tsView ? t >= tsView.t0Sec / tsView.stepSec && t < tsView.t0Sec / tsView.stepSec + tsView.series[0].counts.length : t >= since)
@@ -1619,7 +1556,9 @@ export function statsPage(d: StatsData): string {
         if (pinned.length === 0) p.set('sel', '-');
         else if (!allOn) p.set('sel', pinned.join(','));
       }
-      if (zoom) p.set('window', zoom.join('-')); else p.delete('window');
+      p.delete('window');
+      if (fixed) { p.set('from', fixed[0]); p.set('until', fixed[1]); }
+      else { p.delete('from'); p.delete('until'); }
       if (tsRange === '7d') p.delete('range'); else p.set('range', tsRange);
       if (pinned.length && !showBaseline) p.set('total', '0'); else p.delete('total');
       const q = p.toString();
@@ -1632,7 +1571,13 @@ export function statsPage(d: StatsData): string {
     window.__restoreView = () => {
       const p = BOOT;
       const match = /^(\\d{1,10})-(\\d{1,10})$/.exec(p.get('window') || '');
-      if (match && Number(match[1]) < Number(match[2])) zoom = [Number(match[1]), Number(match[2])];
+      const step = TS_RANGES[tsRange].stepSec;
+      const requested = p.has('from') && p.has('until') ? [Number(p.get('from')), Number(p.get('until'))]
+        : match ? [Number(match[1]) * step, (Number(match[2]) + 1) * step] : null;
+      if (requested && !validate(requested)) { fixed = requested; applyActivityRange('custom'); }
+      else if (requested && requested.every(t => Number.isFinite(t) && t >= oldest && t <= last)) {
+        openEditor(); draft = requested; displayDraft();
+      }
       const view = p.get('view');
       if (DIMS[view] && view !== 'source') {
         tsDim = view;
@@ -1648,7 +1593,7 @@ export function statsPage(d: StatsData): string {
         return;
       }
       const apps = (p.get('apps') || '').split(',').map(s => s.trim()).filter(s => KNOWN.has(s));
-      if (!apps.length) { if (zoom) showSeries(); syncUrl(); return; }
+      if (!apps.length) { if (fixed) showSeries(); syncUrl(); return; }
       pinned = [...new Set(apps)];
       for (const app of pinned) sourceLimit = Math.max(sourceLimit, sourceButtons.findIndex(b => b.dataset.domain === app) + 1);
       showBaseline = p.get('total') !== '0';
@@ -1659,8 +1604,7 @@ export function statsPage(d: StatsData): string {
     // driven by the shared #activity-range, not a selector of its own
     window.__setTsRange = (range) => {
       if (!TS_RANGES[range]) return;
-      zoom = null;
-      tsRange = range;
+      fixed = null; tsRange = range; closeEditor();
       showSeries();
       syncUrl();
     };
@@ -1732,7 +1676,7 @@ export function statsPage(d: StatsData): string {
 
     // trace the line: crosshair dot + timestamp/value tooltip (mouse or finger)
     function tseriesTrace(clientX, clientY) {
-      if (!tsView) return;
+      if (!tsView || draft) return;
       const rect = tseriesEl.getBoundingClientRect();
       const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
       const nPts = tsView.series[0].counts.length;
@@ -2039,16 +1983,28 @@ export function statsPage(d: StatsData): string {
       slot.append(badge);
     }
     function applyActivityRange(range) {
-      document.querySelectorAll('#activity-range button')
-        .forEach(b => b.classList.toggle('active', b.dataset.range === range));
-      const label = RANGE_LABEL[range] || range;
-      const { searches, cacheHits, totalMs, cacheMs } = ACTIVITY[range] || ACTIVITY['all'];
-      if (searchesValue) searchesValue.textContent = (searches + cacheHits).toLocaleString();
+      activeButton(range);
+      const custom = range === 'custom' && fixed;
+      const label = custom ? '' : RANGE_LABEL[range] || range;
+      const period = document.getElementById('fixed-period');
+      period.hidden = !custom;
+      if (custom) period.textContent = iso(fixed[0]).replace('T',' ') + ' – ' + iso(fixed[1]).replace('T',' ') + ' UTC';
+      let totals = ACTIVITY[range] || ACTIVITY.all;
+      if (custom) {
+        totals = { searches:0, cacheHits:0, totalMs:0, cacheMs:0 };
+        for (const [t, n, hits, ms, cachedMs] of HISTORY.rows) if (t >= fixed[0] && t < fixed[1]) {
+          totals.searches += n; totals.cacheHits += hits; totals.totalMs += ms; totals.cacheMs += cachedMs;
+        }
+      }
+      const covered = !custom || (HISTORY.first != null && fixed[0] >= Math.floor(HISTORY.first / 300) * 300);
+      const { searches, cacheHits, totalMs, cacheMs } = totals;
+      if (searchesValue) searchesValue.title = covered ? '' : 'Activity metrics are unavailable for part of this interval.';
+      if (searchesValue) searchesValue.textContent = covered ? (searches + cacheHits).toLocaleString() : '—';
       document.getElementById('activity-period').textContent = label;
       const cold = searches > 0 ? totalMs / searches : 0;
       const cached = cacheHits > 0 ? cacheMs / cacheHits : 0;
-      cachedLatency.innerHTML = (cacheHits > 0 ? cached.toFixed(1) : '—') + ' <small>ms</small>';
-      coldLatency.innerHTML = (searches > 0 ? cold.toFixed(0) : '—') + ' <small>ms</small>';
+      cachedLatency.innerHTML = (covered && cacheHits > 0 ? cached.toFixed(1) : '—') + ' <small>ms</small>';
+      coldLatency.innerHTML = (covered && searches > 0 ? cold.toFixed(0) : '—') + ' <small>ms</small>';
       const { recent, prev } = ACTIVITY[range] || {};
       const span = RANGE_SPAN[range];
       const count = t => t.searches + t.cacheHits;
@@ -2057,7 +2013,7 @@ export function statsPage(d: StatsData): string {
       renderDelta('cached-delta', recent && avg(recent.cacheMs, recent.cacheHits), prev && avg(prev.cacheMs, prev.cacheHits), span, { higherIsBetter: false, fmt: n => n.toFixed(1) + ' ms' });
       renderDelta('cold-delta', recent && avg(recent.totalMs, recent.searches), prev && avg(prev.totalMs, prev.searches), span, { higherIsBetter: false, fmt: n => Math.round(n) + ' ms' });
 
-      window.__setTsRange?.(range);
+      if (!custom) window.__setTsRange?.(range);
     }
 
     document.getElementById('activity-range')?.addEventListener('click', e => {

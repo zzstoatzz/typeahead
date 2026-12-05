@@ -22,9 +22,10 @@ The [account report](https://typeahead.waow.tech/reputation) shows ranking,
 moderation, and verification. Expand verification to inspect individual issuers,
 compare the names they recorded, or browse the verifier directory.
 
-On the [stats page](https://typeahead.waow.tech/stats), choose an activity period,
-then drag either timeline handle to zoom the traffic chart. Arrow keys move a
-focused handle one bucket. Select the preset again to see the full period.
+On the [stats page](https://typeahead.waow.tech/stats), choose a preset or open
+**custom** to enter or paste UTC timestamps. Drag across the traffic plot on a
+desktop, or tap both endpoints with **custom** open on a phone. **Apply range**
+updates the chart, activity totals, and shareable link together.
 
 building an app? the [API docs](https://typeahead.waow.tech/docs) cover search,
 profile lookups and the Bluesky-compatible search endpoint.
