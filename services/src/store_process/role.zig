@@ -206,6 +206,7 @@ fn heartbeat(owner: *Owner) void {
     span.setAttribute("control_misconfigured", self.config.control == .misconfigured);
     span.setAttribute("last_commit_at", c.last_commit_at.load(.monotonic));
     span.setAttribute("rss_kb", ingest.getRssKB());
+    span.setAttribute("mem_available_kb", ingest.getMemAvailableKB());
 }
 
 const Role = struct {
