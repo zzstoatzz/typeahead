@@ -396,6 +396,14 @@ export function statsPage(d: StatsData): string {
     /* the fat transparent twin under each line is the click/tap target — a
        1.5px stroke is unhittable, especially with a finger */
     #tseries polyline.hit { stroke-width: 12; stroke: transparent; cursor: pointer; }
+    #traffic-overview { margin: 0.4rem 0 0.7rem; }
+    .overview-track { position: relative; margin: 0 12px; height: 44px; touch-action: pan-y; user-select: none; }
+    .overview-track svg, .overview-window { position: absolute; inset: 5px 0; width: 100%; height: 34px; background: var(--panel-2); }
+    .overview-track polyline { fill: none; stroke: var(--muted); vector-effect: non-scaling-stroke; }
+    .overview-window { background: color-mix(in srgb, var(--accent) 14%, transparent); border: 1px solid var(--accent); box-sizing: border-box; }
+    .overview-grip { position: absolute; top: 0; width: 44px; height: 44px; transform: translateX(-50%); padding: 0; border: 0; background: transparent; cursor: ew-resize; touch-action: pan-y; }
+    .overview-grip::after { content: 'Ⅱ'; display: inline-grid; place-items: center; width: 12px; height: 26px; border-radius: 4px; background: var(--accent); color: var(--bg); font: inherit; }
+    .overview-grip:focus-visible { outline: 1px solid var(--accent); z-index: 1; }
     #tseries polyline.baseline { stroke-dasharray: 3 3; stroke-width: 1; opacity: 0.75; }
     #tseries-guide { stroke: var(--line-2); stroke-width: 1; vector-effect: non-scaling-stroke; }
     #tseries-dots circle { fill: var(--bg); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
@@ -619,6 +627,15 @@ export function statsPage(d: StatsData): string {
           <div id="tseries-empty" style="display:none">no traffic in this window</div>
         </div>
         <div class="tseries-axis"><span id="tseries-t0"></span><span id="tseries-t1"></span></div>
+        <div id="traffic-overview" hidden>
+          <div class="overview-track">
+            <svg viewBox="0 0 600 32" preserveAspectRatio="none" aria-hidden="true"><polyline /></svg>
+            <div class="overview-window"></div>
+            <button class="overview-grip" type="button" role="slider" aria-label="Chart range start"></button>
+            <button class="overview-grip" type="button" role="slider" aria-label="Chart range end"></button>
+          </div>
+          <div class="tseries-axis"><span id="overview-caption"></span><span>drag to zoom</span></div>
+        </div>
         <div id="tseries-chips" role="group" aria-label="Chart series"></div>
         <div class="tseries-totals" id="tseries-totals" aria-live="polite"></div>
         <div class="tseries-foot">
@@ -1110,14 +1127,95 @@ export function statsPage(d: StatsData): string {
         + PROFILE.days + ' days. It does not follow the range selector.';
       fact.hidden = false;
     }
-    function showSeries() {
-      refreshPie();
+    const overview = document.getElementById('traffic-overview');
+    const track = overview.querySelector('.overview-track');
+    const grips = [...track.querySelectorAll('button')];
+    let overviewKey = '', bounds = null, zoom = null;
+    function updateOverview(cfg, nowUnit) {
+      const key = [tsDim, tsRange, nowUnit].join('/');
+      if (key !== overviewKey) {
+        overviewKey = key;
+        const points = seriesFor(null, cfg.stepSec);
+        const first = cfg.secs == null ? points[0]?.[0] : nowUnit - cfg.secs / cfg.stepSec;
+        const last = Math.min(points.at(-1)?.[0] ?? -Infinity, nowUnit);
+        bounds = last > first ? [first, last] : null;
+        if (bounds) {
+          const bins = Array(Math.min(240, last - first + 1)).fill(0);
+          for (const [t, n] of points) if (t >= first && t <= last) {
+            bins[Math.floor((t - first) * bins.length / (last - first + 1))] += n;
+          }
+          const max = Math.max(1, ...bins);
+          track.querySelector('polyline').setAttribute('points', bins.map((n, i) =>
+            (i * 600 / (bins.length - 1)).toFixed(1) + ',' + (31 - 30 * n / max).toFixed(1)).join(' '));
+        }
+      }
+      overview.hidden = !bounds;
+      if (!bounds) { zoom = null; return; }
+      if (zoom && (zoom[0] < bounds[0] || zoom[1] > bounds[1])) zoom = null;
+      const range = zoom || bounds;
+      const pct = t => 100 * (t - bounds[0]) / (bounds[1] - bounds[0]);
+      const band = track.querySelector('.overview-window');
+      band.style.left = pct(range[0]) + '%';
+      band.style.width = (pct(range[1]) - pct(range[0])) + '%';
+      grips.forEach((g, i) => {
+        g.style.left = pct(range[i]) + '%';
+        g.setAttribute('aria-valuemin', i ? range[0] + 1 : bounds[0]);
+        g.setAttribute('aria-valuemax', i ? bounds[1] : range[1] - 1);
+        g.setAttribute('aria-valuenow', range[i]);
+        g.setAttribute('aria-valuetext', fmtSec((range[i] + i) * cfg.stepSec, cfg.stepSec < 86400) + ' UTC');
+      });
+      document.getElementById('overview-caption').textContent = tsRange + ' overview';
+    }
+    function setEndpoint(i, value) {
+      const range = [...(zoom || bounds)];
+      range[i] = i ? Math.max(range[0] + 1, Math.min(bounds[1], value))
+                   : Math.min(range[1] - 1, Math.max(bounds[0], value));
+      zoom = range[0] === bounds[0] && range[1] === bounds[1] ? null : range;
+    }
+    grips.forEach((g, i) => g.addEventListener('keydown', e => {
+      const range = zoom || bounds;
+      const next = {ArrowLeft: range[i] - 1, ArrowRight: range[i] + 1, Home: bounds[0], End: bounds[1]}[e.key];
+      if (next == null) return;
+      e.preventDefault(); setEndpoint(i, next); showSeries(); syncUrl();
+    }));
+    let dragging = null, previewFrame = 0;
+    function trackUnit(x) {
+      const rect = track.getBoundingClientRect();
+      return bounds[0] + Math.round((x - rect.left) / rect.width * (bounds[1] - bounds[0]));
+    }
+    track.addEventListener('pointerdown', e => {
+      if (!e.isPrimary || e.button !== 0 || !bounds) return;
+      const value = trackUnit(e.clientX), range = zoom || bounds;
+      const i = Math.abs(value - range[0]) < Math.abs(value - range[1]) ? 0 : 1;
+      dragging = {id: e.pointerId, i, original: zoom};
+      track.setPointerCapture(e.pointerId);
+      grips[i].focus({preventScroll: true});
+    });
+    track.addEventListener('pointermove', e => {
+      if (dragging?.id !== e.pointerId) return;
+      setEndpoint(dragging.i, trackUnit(e.clientX));
+      if (!previewFrame) previewFrame = requestAnimationFrame(() => {
+        previewFrame = 0;
+        if (dragging) showSeries(true);
+      });
+    });
+    track.addEventListener('pointerup', e => {
+      if (dragging?.id !== e.pointerId) return;
+      setEndpoint(dragging.i, trackUnit(e.clientX)); dragging = null;
+      showSeries(); syncUrl();
+    });
+    track.addEventListener('lostpointercapture', () => {
+      if (dragging) { zoom = dragging.original; dragging = null; showSeries(); }
+    });
+    function showSeries(preview = false) {
+      if (!preview) refreshPie();
       if (!tseriesLines) return;
       const cfg = TS_RANGES[tsRange];
       const nowUnit = Math.floor(Date.now() / 1000 / cfg.stepSec);
-      const minUnit = cfg.secs == null ? -Infinity : nowUnit - cfg.secs / cfg.stepSec;
+      updateOverview(cfg, nowUnit);
+      const minUnit = zoom ? zoom[0] : cfg.secs == null ? -Infinity : nowUnit - cfg.secs / cfg.stepSec;
       const specs = activeSpecs();
-      const raws = specs.map(s => seriesFor(s.domain, cfg.stepSec).filter(([t]) => t >= minUnit));
+      const raws = specs.map(s => seriesFor(s.domain, cfg.stepSec).filter(([t]) => t >= minUnit && (!zoom || t <= zoom[1])));
       // Deliberately short: what is plotted is named by the chips, and the true
       // span is printed on the axis below. This used to append the domain, "all
       // sources", and "· last 30d" — enough text to overflow the header on a
@@ -1125,7 +1223,7 @@ export function statsPage(d: StatsData): string {
       if (tseriesLabel) tseriesLabel.textContent = cfg.grain + ' traffic';
       if (tseriesHint) tseriesHint.textContent = pinned.length ? '× removes a line' : DIMS[tsDim].hint;
       const nonEmpty = raws.filter(r => r.length > 0);
-      const empty = nonEmpty.length === 0 || Math.max(...raws.map(r => r.length)) < 2;
+      const empty = !zoom && (nonEmpty.length === 0 || Math.max(...raws.map(r => r.length)) < 2);
       if (tseriesEl) tseriesEl.style.display = empty ? 'none' : 'block';
       if (tseriesEmpty) tseriesEmpty.style.display = empty ? 'flex' : 'none';
       tseriesLines.replaceChildren();
@@ -1133,8 +1231,8 @@ export function statsPage(d: StatsData): string {
       // ONE grid for every line — a shared t0/tN and a shared max. Per-series
       // extents would put two lines on silently different axes, which is worse
       // than not drawing the comparison at all.
-      const t0 = Math.min(...nonEmpty.map(r => r[0][0]));
-      const tN = Math.max(...nonEmpty.map(r => r[r.length - 1][0]));
+      const t0 = zoom ? zoom[0] : Math.min(...nonEmpty.map(r => r[0][0]));
+      const tN = zoom ? zoom[1] : Math.max(...nonEmpty.map(r => r[r.length - 1][0]));
       const nPts = Math.min(tN - t0 + 1, 800);
       const series = specs.map((s, i) => {
         const byUnit = new Map(raws[i]);
@@ -1165,11 +1263,17 @@ export function statsPage(d: StatsData): string {
         line.style.pointerEvents = 'none';
         tseriesLines.appendChild(line);
       }
-      const showClock = cfg.secs <= 604800;
+      const showClock = cfg.stepSec < 86400 && (zoom || cfg.secs <= 604800);
       if (tseriesT0) tseriesT0.textContent = fmtSec(t0 * cfg.stepSec, showClock);
       if (tseriesT1) tseriesT1.textContent = fmtSec((tN + 1) * cfg.stepSec, showClock);
       tsView = { t0Sec: t0 * cfg.stepSec, stepSec: cfg.stepSec, step, toY, series, bands };
-      renderTotals();
+      if (zoom) {
+        const minutes = nPts * cfg.stepSec / 60;
+        const length = minutes < 60 ? minutes + ' min' : minutes < 1440
+          ? Number((minutes / 60).toFixed(1)) + ' h' : Number((minutes / 1440).toFixed(1)) + ' d';
+        document.getElementById('overview-caption').textContent += ' · ' + length + ' selected';
+      }
+      if (!preview) renderTotals();
     }
     const SOURCE_BRANDS = ${jsonScript(SOURCE_BRANDS)};
     const failedLogos = new Set();
@@ -1515,6 +1619,7 @@ export function statsPage(d: StatsData): string {
         if (pinned.length === 0) p.set('sel', '-');
         else if (!allOn) p.set('sel', pinned.join(','));
       }
+      if (zoom) p.set('window', zoom.join('-')); else p.delete('window');
       if (tsRange === '7d') p.delete('range'); else p.set('range', tsRange);
       if (pinned.length && !showBaseline) p.set('total', '0'); else p.delete('total');
       const q = p.toString();
@@ -1526,6 +1631,8 @@ export function statsPage(d: StatsData): string {
     const KNOWN = new Set([...Object.keys(trafficSeries), ...Object.keys(trafficSeries5m), ...Object.keys(trafficSeriesDaily), REST_KEY]);
     window.__restoreView = () => {
       const p = BOOT;
+      const match = /^(\\d{1,10})-(\\d{1,10})$/.exec(p.get('window') || '');
+      if (match && Number(match[1]) < Number(match[2])) zoom = [Number(match[1]), Number(match[2])];
       const view = p.get('view');
       if (DIMS[view] && view !== 'source') {
         tsDim = view;
@@ -1541,7 +1648,7 @@ export function statsPage(d: StatsData): string {
         return;
       }
       const apps = (p.get('apps') || '').split(',').map(s => s.trim()).filter(s => KNOWN.has(s));
-      if (!apps.length) { syncUrl(); return; }
+      if (!apps.length) { if (zoom) showSeries(); syncUrl(); return; }
       pinned = [...new Set(apps)];
       for (const app of pinned) sourceLimit = Math.max(sourceLimit, sourceButtons.findIndex(b => b.dataset.domain === app) + 1);
       showBaseline = p.get('total') !== '0';
@@ -1552,6 +1659,7 @@ export function statsPage(d: StatsData): string {
     // driven by the shared #activity-range, not a selector of its own
     window.__setTsRange = (range) => {
       if (!TS_RANGES[range]) return;
+      zoom = null;
       tsRange = range;
       showSeries();
       syncUrl();
