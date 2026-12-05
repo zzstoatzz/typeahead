@@ -664,12 +664,10 @@ Each posts once when it starts matching and once when it stops.
 | --- | --- | --- |
 | store slot heartbeat missing or relay stalled (one per slot) | no `store.heartbeat` from that slot for 15 minutes, or its newest relay event is over 15 minutes old | read `fly logs` and the store's `/health`; if the slot is serving and does not recover, [fail over](#fail-over) |
 | index behind its store for 15 min (one per slot) | every heartbeat in 15 minutes reported `bridge_lag` over 100 changes: the engine is not taking the store's changes. Expected on a standby during a resync or a bulk removal | check the slot's memory and `fly logs`; if it is serving, [fail over](#fail-over) |
+| slot low on memory (one per slot) | every heartbeat in 30 minutes reported `mem_available_kb` under 400,000, against 1.1 to 1.2 GB on a healthy slot. `mem_available_kb` is the machine's `MemAvailable`: store, engine and page cache | find the process holding it; if the slot is serving, flip to a fit standby before restarting it |
 | search answered by Bluesky | 10 or more sampled `search.bluesky-fallback` spans in 30 minutes: the serving slot is failing and `pds` searches answer 503 | read `/health/freshness`; [fail over](#fail-over) if the standby is fit |
 | cold search slow | the median sampled `search.transport.headers` is over 180 ms across 4 hours, against 90 to 120 ms normally. Checked hourly; it is the early warning, not the outage | check memory and engine uptime on the serving slot; flip to a fit standby if it is faster |
 | telemetry volume exceeds 50,000 records in 15 minutes | something is logging in a loop | find the source and stop it |
-
-No alert reads a slot's free memory: the heartbeat carries the store's
-`rss_kb` only, not the machine's or the engine's.
 
 Evergreen's fleet-health sweep (repository `evergreen`,
 `site/services.json`) reads `/health/freshness` every 15 minutes and posts to
