@@ -453,3 +453,68 @@ test "a removing dormant sweep waits for the bridge, forgets the matches, and a 
     _ = try f.commit(&.{.{ .observe = .{ .did = dormant_dids[0] } }}, null);
     try testing.expect((try f.actor(dormant_dids[0])).?.live());
 }
+
+const reverify_dids = [_][]const u8{ "did:plc:r1", "did:plc:r2", "did:plc:r3", "did:plc:r4", "did:plc:r5" };
+
+/// r1 holds a handle it was never resolved for (the bootstrap's spam rows),
+/// r2 the same with a profile, r3 a resolved handle, r4 `handle.invalid` and
+/// r5 no handle.
+fn seedReverify(f: *Fixture) !void {
+    _ = try f.commit(&.{
+        .{ .profile = .{ .did = reverify_dids[0], .handle = "christian.bsky.social" } },
+        .{ .profile = .{ .did = reverify_dids[1], .handle = "r2.test", .display_name = "R" } },
+        .{ .profile = .{ .did = reverify_dids[2], .handle = "r3.test" } },
+        .{ .identity_resolved = .{ .did = reverify_dids[2], .observed_at = f.now(), .handle = "r3.test" } },
+        .{ .profile = .{ .did = reverify_dids[3], .handle = "handle.invalid" } },
+        .{ .observe = .{ .did = reverify_dids[4] } },
+    }, .{ .bridge = 1 });
+}
+
+test "the reverify rule matches a live, unqueued handle never resolved since its time" {
+    const rule: owner_mod.Reverify = .{ .before = 100 };
+    try testing.expect(rule.matches(.{ .handle = "spoof.bsky.social" }));
+    try testing.expect(rule.matches(.{ .handle = "spoof.bsky.social", .identity_resolved_at = 99 }));
+    for ([_]store_mod.Actor{
+        .{},
+        .{ .handle = "Handle.Invalid" },
+        .{ .handle = "a.test", .identity_resolved_at = 100 },
+        .{ .handle = "a.test", .identity_due = 5 },
+        .{ .handle = "a.test", .status = .deactivated },
+        .{ .handle = "a.test", .display_name = "A" },
+    }) |actor| try testing.expect(!rule.matches(actor));
+    const all: owner_mod.Reverify = .{ .before = 100, .all = true };
+    try testing.expect(all.matches(.{ .handle = "a.test", .display_name = "A" }));
+}
+
+test "a counting reverify sweep reports what it would queue and queues nothing" {
+    const f = try Fixture.create(.{});
+    defer f.destroy();
+    try seedReverify(f);
+    f.owner.options.reverify = .{ .before = std.math.maxInt(u64), .all = true, .scan = 2 };
+    for (0..6) |_| _ = f.owner.turn(0);
+    const c = &f.owner.counters;
+    try testing.expectEqual(@as(u64, 5), c.reverify_examined.load(.monotonic));
+    // r1, r2 and r3, resolved but before maxInt
+    try testing.expectEqual(@as(u64, 3), c.reverify_matched.load(.monotonic));
+    try testing.expectEqual(@as(u64, 2), c.reverify_no_profile.load(.monotonic));
+    try testing.expectEqual(@as(u64, 0), c.reverify_queued.load(.monotonic));
+    for (reverify_dids) |did| try testing.expectEqual(@as(u64, 0), (try f.actor(did)).?.identity_due);
+    for (0..3) |_| _ = f.owner.turn(0);
+    try testing.expectEqual(@as(u64, 5), c.reverify_examined.load(.monotonic));
+}
+
+test "a queueing reverify sweep waits on the identity backlog and queues only never-resolved handles" {
+    const f = try Fixture.create(.{});
+    defer f.destroy();
+    try seedReverify(f);
+    _ = try f.commit(&.{.{ .identity_enqueue = .{ .did = "did:plc:busy", .reason = .account } }}, null);
+    f.owner.options.reverify = .{ .before = 1, .apply = true, .scan = 2, .max_backlog = 1 };
+    _ = f.owner.turn(0);
+    try testing.expectEqual(@as(u64, 0), f.owner.counters.reverify_examined.load(.monotonic));
+
+    f.owner.options.reverify.?.max_backlog = 1000;
+    for (0..6) |_| _ = f.owner.turn(0);
+    try testing.expectEqual(@as(u64, 1), f.owner.counters.reverify_queued.load(.monotonic));
+    try testing.expect((try f.actor(reverify_dids[0])).?.identity_due != 0);
+    for (reverify_dids[1..]) |did| try testing.expectEqual(@as(u64, 0), (try f.actor(did)).?.identity_due);
+}

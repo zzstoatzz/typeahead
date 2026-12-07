@@ -892,7 +892,7 @@ pub const Batch = struct {
 
     /// Identity queue entries due now, counted up to `limit`. The count
     /// includes what this batch has staged.
-    fn identityBacklog(self: *Batch, limit: usize) !usize {
+    pub fn identityBacklog(self: *Batch, limit: usize) !usize {
         var start: keys.Buf = undefined;
         var end: keys.Buf = undefined;
         var count: scan.Count = .{};

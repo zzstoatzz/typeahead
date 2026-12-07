@@ -100,6 +100,30 @@ pub const Dormant = struct {
     }
 };
 
+/// The reverify sweep's rule: a live account holding a handle other than
+/// `handle.invalid` whose identity this store has not resolved since
+/// `before` (seconds) and is not already queued. The stores were loaded from
+/// the old system's handles, which came from PLC `alsoKnownAs` unverified; an
+/// account that never acts again is never resolved, so a spam DID keeps a
+/// handle it claimed and does not own. Unless `all`, only an account with no
+/// profile field matches, which is where those rows are. With `apply` false
+/// the sweep only counts.
+pub const Reverify = struct {
+    before: u64,
+    all: bool = false,
+    apply: bool = false,
+    /// Actor records one step examines, and how many identity entries may
+    /// be due before a queueing sweep waits for the resolver.
+    scan: usize = 2000,
+    max_backlog: usize = 1000,
+
+    pub fn matches(self: Reverify, actor: store_mod.Actor) bool {
+        return actor.live() and actor.handle.len > 0 and !std.ascii.eqlIgnoreCase(actor.handle, handle_policy.invalid_handle) and
+            actor.identity_due == 0 and actor.identity_resolved_at < self.before and
+            (self.all or !actor.holdsProfile());
+    }
+};
+
 /// Called around every commit and housekeeping pass, for tests that need to
 /// know what a process was doing when it died.
 pub const Trace = struct {
@@ -128,6 +152,8 @@ pub const Options = struct {
 
     /// Run the dormant sweep with this rule. Null is off.
     dormant: ?Dormant = null,
+    /// Run the reverify sweep with this rule. Null is off.
+    reverify: ?Reverify = null,
     /// Tombstones older than this are pruned; the Worker's cron keeps 7 days.
     tombstone_retention_seconds: u64 = 7 * 86_400,
     prune_seconds: u64 = 60,
@@ -226,6 +252,12 @@ pub const Counters = struct {
     dormant_examined: std.atomic.Value(u64) = .init(0),
     dormant_matched: std.atomic.Value(u64) = .init(0),
     dormant_removed: std.atomic.Value(u64) = .init(0),
+    /// Actors the reverify sweep examined, those its rule matched, how many
+    /// of those hold no profile field, and those it queued for resolution.
+    reverify_examined: std.atomic.Value(u64) = .init(0),
+    reverify_matched: std.atomic.Value(u64) = .init(0),
+    reverify_no_profile: std.atomic.Value(u64) = .init(0),
+    reverify_queued: std.atomic.Value(u64) = .init(0),
     expiry_passes: std.atomic.Value(u64) = .init(0),
     domain_sweeps: std.atomic.Value(u64) = .init(0),
     changes_trimmed: std.atomic.Value(u64) = .init(0),
@@ -267,6 +299,7 @@ pub const Health = struct {
     /// every stored score follows.
     rescore_running: bool = false,
     dormant: DormantState = .off,
+    reverify: DormantState = .off,
     tombstones: ?u64 = null,
     /// Legacy field; observational queue enumeration is disabled.
     counts_capped: bool = false,
@@ -344,6 +377,9 @@ pub const Owner = struct {
     dormant: DormantState = .off,
     dormant_position: scan.Position = .{},
     dormant_logged: u64 = 0,
+    reverify: DormantState = .off,
+    reverify_position: scan.Position = .{},
+    reverify_logged: u64 = 0,
     next_prune: u64 = 0,
     next_expiry: u64 = 0,
     next_trim: u64 = 0,
@@ -392,6 +428,7 @@ pub const Owner = struct {
         self.expiry.deinit(self.gpa);
         self.rescore_position.deinit(self.gpa);
         self.dormant_position.deinit(self.gpa);
+        self.reverify_position.deinit(self.gpa);
         self.queue.deinit(self.gpa);
         self.group.deinit(self.gpa);
         self.scratch.deinit();
@@ -583,6 +620,7 @@ pub const Owner = struct {
         if (self.sweeps.items.len > 0) try self.sweepStep(at);
         if (self.options.rescore and self.rescore != .done) try self.rescoreStep(at);
         if (self.options.dormant) |rule| if (self.dormant != .done) try self.dormantStep(at, rule);
+        if (self.options.reverify) |rule| if (self.reverify != .done) try self.reverifyStep(at, rule);
         if (at >= self.next_prune) {
             try self.prune(at);
             self.next_prune = at + self.options.prune_seconds;
@@ -968,6 +1006,65 @@ pub const Owner = struct {
         }
     }
 
+    const ReverifyFound = struct {
+        arena: std.mem.Allocator,
+        rule: Reverify,
+        examined: u64 = 0,
+        no_profile: u64 = 0,
+        dids: std.ArrayList([]const u8) = .empty,
+
+        pub fn entry(self: *ReverifyFound, key: []const u8, value: []const u8) !void {
+            self.examined += 1;
+            const actor = try store_mod.record.Actor.decode(self.arena, value);
+            if (!self.rule.matches(actor)) return;
+            if (!actor.holdsProfile()) self.no_profile += 1;
+            try self.dids.append(self.arena, try self.arena.dupe(u8, try keys.parseActor(key)));
+        }
+    };
+
+    /// One step of the sweep that sends the accounts `rule` matches back
+    /// through identity resolution, which alone writes handles: one that
+    /// does not verify becomes `handle.invalid` and leaves search. It walks
+    /// the actor range `rule.scan` records a step and keeps no position, so a
+    /// restart walks again past what is already queued or resolved. A
+    /// queueing sweep waits while `rule.max_backlog` identity entries are due.
+    fn reverifyStep(self: *Owner, at: u64, rule: Reverify) !void {
+        _ = self.scratch.reset(.retain_capacity);
+        const bounds = keys.Prefix.actor.bounds();
+        if (self.reverify == .off) {
+            try self.reverify_position.reset(self.gpa, &bounds[0]);
+            self.reverify = .running;
+            log.info("reverify sweep starts: resolved before {d}, {s}, {s}", .{ rule.before, if (rule.all) "every account" else "accounts with no profile", if (rule.apply) "queueing" else "counting only" });
+        }
+        const batch = try self.store.begin(at);
+        errdefer batch.abort();
+        if (rule.apply and try batch.identityBacklog(rule.max_backlog) >= rule.max_backlog) {
+            batch.abort();
+            return;
+        }
+        var found: ReverifyFound = .{ .arena = self.scratch.allocator(), .rule = rule };
+        _ = try scan.run(self.gpa, self.store.db(), &self.reverify_position, &bounds[1], .{ .limit = rule.scan }, &found);
+        var queued: u64 = 0;
+        if (rule.apply) {
+            for (found.dids.items) |did| {
+                if ((try batch.apply(.{ .identity_enqueue = .{ .did = did, .reason = .identity, .known_only = true } })).applied) queued += 1;
+            }
+            try batch.commit();
+        } else batch.abort();
+        const c = &self.counters;
+        const examined = c.reverify_examined.fetchAdd(found.examined, .monotonic) + found.examined;
+        const matched = c.reverify_matched.fetchAdd(found.dids.items.len, .monotonic) + found.dids.items.len;
+        const no_profile = c.reverify_no_profile.fetchAdd(found.no_profile, .monotonic) + found.no_profile;
+        const sent = c.reverify_queued.fetchAdd(queued, .monotonic) + queued;
+        if (self.reverify_position.done) {
+            self.reverify = .done;
+            log.info("reverify sweep done: {d} examined, {d} matched ({d} with no profile), {d} queued", .{ examined, matched, no_profile, sent });
+        } else if (examined - self.reverify_logged >= 500_000) {
+            self.reverify_logged = examined;
+            log.info("reverify sweep: {d} examined, {d} matched ({d} with no profile), {d} queued", .{ examined, matched, no_profile, sent });
+        }
+    }
+
     /// One step of the pass that makes a lapsed label stop hiding its actor:
     /// walk the next stretch of the label range and recompute `hidden` for
     /// every account holding an expired label. An actor whose flag is already
@@ -1022,6 +1119,7 @@ pub const Owner = struct {
         fresh.cursors.rescore_next = null;
         fresh.rescore_running = self.rescore == .running;
         fresh.dormant = self.dormant;
+        fresh.reverify = self.reverify;
         for (std.enums.values(change.WalkPool)) |pool| {
             const state = try store_mod.read.walkState(self.store.db(), self.scratch.allocator(), pool.cursor());
             var walk: Walk = .{

@@ -758,6 +758,33 @@ The sweep keeps no position. A restart while it runs starts the walk again,
 past what is already gone. A deploy without the variables turns it off, so
 finish with one on each slot.
 
+## Reverify sweep
+
+The stores were loaded with the old system's handles, which were never
+verified, and an account that never acts is never resolved again. Spam DIDs
+that claim someone else's handle in PLC kept it
+([investigation](investigations/2026-12-06-unverified-bootstrap-handles.md)).
+The reverify sweep walks every actor once and matches a live account with a
+handle other than `handle.invalid`, no profile field, no identity entry and no
+identity resolution since `REVERIFY_SWEEP_BEFORE` (unix seconds). Applied, it
+queues each match for identity resolution, which writes the handle again when
+it verifies and `handle.invalid` when it does not. `REVERIFY_SWEEP_ALL=1` also
+matches accounts that hold a profile. A queueing sweep waits while 1,000
+identity entries are due, so the resolver sets its pace.
+
+Run it on the standby, counting first:
+
+```sh
+fly deploy . --config deploy/slot/fly.toml -a <standby app> -e REVERIFY_SWEEP_BEFORE=<time>
+fly ssh console -a <standby app> -C "curl -s localhost:8082/health"
+```
+
+`reverify` in `/health` reports `state`, `examined`, `matched`, `no_profile`
+and `queued`. If `matched` is what you expect, deploy again with
+`-e REVERIFY_SWEEP_APPLY=1`, wait for the identity queue to drain, then check
+the standby and flip as for the dormant sweep. Like that sweep it keeps no
+position, and a deploy without the variables turns it off.
+
 ## Edge configuration
 
 `/xrpc/` requests have to work for API clients that are not browsers. Keep the

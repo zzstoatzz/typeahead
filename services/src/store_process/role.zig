@@ -378,6 +378,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, listener: *Io.net.Server, confi
         .startup_seconds = options.startup_seconds,
         .rescore = true,
         .dormant = if (config.dormant) |d| .{ .from = d.from, .to = d.to, .apply = d.apply } else null,
+        .reverify = if (config.reverify) |r| .{ .before = r.before, .all = r.all, .apply = r.apply } else null,
     }) catch |err| {
         log.err("store open failed: {s}", .{@errorName(err)});
         return err;

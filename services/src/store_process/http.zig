@@ -157,6 +157,9 @@ pub const HealthBody = struct {
     /// (`owner.Dormant`), since this process started. `state` is `off`
     /// when no rule is set.
     dormant: struct { state: []const u8, examined: u64, matched: u64, removed: u64 },
+    /// The sweep that sends never-resolved handles back through identity
+    /// resolution (`owner.Reverify`), since this process started.
+    reverify: struct { state: []const u8, examined: u64, matched: u64, no_profile: u64, queued: u64 },
     identity: struct { leased: u64, lease_failed: u64, verified: u64, unverified: u64, no_handle: u64, did_failed: u64, retried: u64, commit_failed: u64 },
     plc: struct { pages: u64, operations: u64, failed: u64 },
     labels: struct { frames: u64, adopted: u64, malformed: u64, ignored: u64, commits: u64, commit_failed: u64, cursor: i64, newest_cts: i64 },
@@ -549,6 +552,13 @@ pub fn healthBody(ctx: *const Context, arena: Allocator) !HealthBody {
             .examined = load(&c.dormant_examined),
             .matched = load(&c.dormant_matched),
             .removed = load(&c.dormant_removed),
+        },
+        .reverify = .{
+            .state = @tagName(health.reverify),
+            .examined = load(&c.reverify_examined),
+            .matched = load(&c.reverify_matched),
+            .no_profile = load(&c.reverify_no_profile),
+            .queued = load(&c.reverify_queued),
         },
         .housekeeping = .{
             .hidden_refreshed = load(&c.hidden_refreshed),
