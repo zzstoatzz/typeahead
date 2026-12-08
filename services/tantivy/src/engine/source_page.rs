@@ -79,6 +79,7 @@ mod tests {
             writer: Mutex::new(Writer { writer, reader }),
             generation: RwLock::new(generation),
             max_candidates: 10000,
+            relax_after_terms: crate::engine::RELAX_AFTER_TERMS,
             retrieval: crate::engine::RetrievalStrategy::PerSegment,
             max_segments: 256,
             allow_partial: true,

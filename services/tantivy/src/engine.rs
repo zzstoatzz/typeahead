@@ -2,6 +2,7 @@ use crate::{Error, Result, actor::Actor, moderation::ModerationPolicy, normalize
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::ops::Bound;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
@@ -16,7 +17,7 @@ use std::{
 use tantivy::collector::TopDocs;
 use tantivy::columnar::StrColumn;
 use tantivy::merge_policy::{LogMergePolicy, NoMergePolicy};
-use tantivy::query::{BooleanQuery, EmptyQuery, EnableScoring, Occur, Query, TermQuery, TermSetQuery};
+use tantivy::query::{BooleanQuery, EmptyQuery, EnableScoring, Occur, Query, RangeQuery, TermQuery, TermSetQuery};
 use tantivy::schema::{
     FAST, Field, INDEXED, IndexRecordOption, STORED, STRING, Schema, Value as DocumentValue,
 };
@@ -349,6 +350,8 @@ pub struct Engine {
     writer: Mutex<Writer>,
     generation: RwLock<Arc<Generation>>,
     pub max_candidates: usize,
+    /// See `RELAX_AFTER_TERMS`.
+    pub relax_after_terms: usize,
     pub retrieval: RetrievalStrategy,
     pub max_segments: usize,
     pub allow_partial: bool,
@@ -389,6 +392,7 @@ impl Engine {
             writer: Mutex::new(Writer { writer, reader }),
             generation: RwLock::new(generation),
             max_candidates: 10000,
+            relax_after_terms: RELAX_AFTER_TERMS,
             retrieval: RetrievalStrategy::PerSegment,
             max_segments: 256,
             allow_partial: false,
@@ -810,6 +814,24 @@ impl Engine {
         pds_first: bool,
         boost: Option<f32>,
     ) -> Result<SearchResult> {
+        // A relaxed key can visit more candidates than the range it stands
+        // for; when that runs out of budget the ranges answer instead.
+        match self.search_with(q, limit, pds, preference, pds_first, boost, Some(self.relax_after_terms)) {
+            Err(Error::Budget) => self.search_with(q, limit, pds, preference, pds_first, boost, None),
+            result => result,
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn search_with(
+        &self,
+        q: &str,
+        limit: usize,
+        pds: Option<&str>,
+        preference: Option<&str>,
+        pds_first: bool,
+        boost: Option<f32>,
+        relax_after: Option<usize>,
+    ) -> Result<SearchResult> {
         let generation = self.snapshot();
         if !self.generation_ready(&generation) {
             return Err(Error::NotReady);
@@ -885,14 +907,16 @@ impl Engine {
                 continue;
             }
             for bucket in &buckets {
-                let query = make_query(
+                let (query, relaxed) = make_query(
                     self.fields,
+                    &generation.searcher,
                     &plan,
                     pass,
                     pds.as_deref(),
                     preference.as_deref(),
                     *bucket,
                     generation.policy.is_some(),
+                    relax_after,
                 )?;
                 let weight =
                     query.weight(EnableScoring::disabled_from_searcher(&generation.searcher))?;
@@ -901,6 +925,7 @@ impl Engine {
                         .split_once('|')
                         .ok_or_else(|| Error::Storage("invalid rank encoding".into()))?;
                     let hydrated = if generation.policy.is_some()
+                        || relaxed
                         || plan["needs_verification"].as_bool().unwrap_or(false)
                     {
                         Some(hydrate(address)?)
@@ -926,6 +951,15 @@ impl Engine {
                             true
                         };
                     let verified = eligible
+                        && (!relaxed || {
+                            let actor = hydrated.as_ref().unwrap();
+                            let keys = if actor.deleted {
+                                HashSet::new()
+                            } else {
+                                normalizer::actor_keys(&actor.handle, &actor.display_name)?.into_iter().collect()
+                            };
+                            lexical_matches(&plan, pass, &keys)?
+                        })
                         && if plan["needs_verification"].as_bool().unwrap_or(false) {
                             let actor = hydrated.as_ref().unwrap();
                             normalizer::matches(&actor.handle, &actor.display_name, q)?
@@ -1127,16 +1161,112 @@ fn all(queries: Vec<Box<dyn Query>>) -> Box<dyn Query> {
         ))
     }
 }
-fn lexical(fields: Fields, plan: &Value, pass: Pass) -> Result<Box<dyn Query>> {
-    let key = |field: &str| -> Box<dyn Query> {
-        plan[field]
-            .as_str()
-            .map(|s| key_term(fields.key, s))
-            .unwrap_or(Box::new(EmptyQuery))
+/// A longer prefix that expands to more whole terms than this is looked up by
+/// its first `prefix_chars` codepoints instead, and each candidate is checked
+/// against the plan. A 5-character prefix expands to 46 terms at p99, and a
+/// common name prefix to tens of thousands, which took up to 1.1 s as a range.
+const RELAX_AFTER_TERMS: usize = 256;
+
+fn prefix_chars(plan: &Value) -> Result<usize> {
+    Ok(plan["prefix_chars"]
+        .as_u64()
+        .ok_or_else(|| Error::Invalid("normalizer plan missing prefix_chars".into()))? as usize)
+}
+/// The first whole term a longer prefix covers: an `h:` prefix reads the
+/// exact handles. `None` for a key that is held as itself.
+fn range_start(value: &str, prefix_chars: usize) -> Option<String> {
+    let (family, rest) = value.split_at(value.find(':').map_or(0, |i| i + 1));
+    if !matches!(family, "h:" | "d:" | "n:") || rest.chars().count() <= prefix_chars {
+        return None;
+    }
+    Some(if family == "h:" { format!("e:{rest}") } else { value.to_string() })
+}
+fn range_end(start: &str) -> Vec<u8> {
+    let mut end = start.as_bytes().to_vec();
+    end.push(0xff);
+    end
+}
+/// Whether a document with these keys holds a plan key.
+fn key_held(keys: &HashSet<String>, value: &str, prefix_chars: usize) -> bool {
+    match range_start(value, prefix_chars) {
+        None => keys.contains(value),
+        Some(start) => keys.iter().any(|key| key.starts_with(&start)),
+    }
+}
+fn terms_beyond(searcher: &Searcher, field: Field, start: &str, limit: usize) -> Result<bool> {
+    let mut seen = 0;
+    for segment in searcher.segment_readers() {
+        let index = segment.inverted_index(field)?;
+        let mut terms = index.terms().range().ge(start.as_bytes()).lt(range_end(start)).into_stream()?;
+        while terms.advance() {
+            seen += 1;
+            if seen > limit {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+/// A query key as the normalizer's plan gives it. An actor holds the prefixes
+/// of a handle, domain suffix or word up to `prefix_chars` codepoints, and the
+/// whole handle (`e:`), suffix or word. A longer prefix is answered by every
+/// whole term that starts with it, which matches exactly the accounts the
+/// prefix itself would, or, past `relax_after` terms, by its short prefix,
+/// which matches more; the second value says the candidates need checking.
+fn plan_key(
+    field: Field,
+    searcher: &Searcher,
+    value: &str,
+    prefix_chars: usize,
+    relax_after: Option<usize>,
+) -> Result<(Box<dyn Query>, bool)> {
+    let Some(start) = range_start(value, prefix_chars) else {
+        return Ok((key_term(field, value), false));
+    };
+    if let Some(limit) = relax_after {
+        if terms_beyond(searcher, field, &start, limit)? {
+            let colon = value.find(':').unwrap() + 1;
+            let short = value[colon..].char_indices().nth(prefix_chars).map_or(value.len(), |(i, _)| colon + i);
+            return Ok((key_term(field, &value[..short]), true));
+        }
+    }
+    Ok((
+        Box::new(RangeQuery::new(
+            Bound::Included(Term::from_field_text(field, &start)),
+            Bound::Excluded(Term::from_field_bytes(field, &range_end(&start))),
+        )),
+        false,
+    ))
+}
+fn lexical(
+    fields: Fields,
+    searcher: &Searcher,
+    plan: &Value,
+    pass: Pass,
+    relax_after: Option<usize>,
+) -> Result<(Box<dyn Query>, bool)> {
+    let prefix_chars = prefix_chars(plan)?;
+    let mut relaxed = false;
+    let mut key = |value: Option<&str>| -> Result<Box<dyn Query>> {
+        let Some(value) = value else { return Ok(Box::new(EmptyQuery)) };
+        let (query, loose) = plan_key(fields.key, searcher, value, prefix_chars, relax_after)?;
+        relaxed |= loose;
+        Ok(query)
     };
     match pass {
-        Pass::Exact => return Ok(key("exact")),
-        Pass::Handle => return Ok(key("handle_key")),
+        Pass::Exact => {
+            return Ok((
+                plan["exact"]
+                    .as_str()
+                    .map(|s| key_term(fields.key, s))
+                    .unwrap_or(Box::new(EmptyQuery)),
+                false,
+            ));
+        }
+        Pass::Handle => {
+            let query = key(plan["handle_key"].as_str())?;
+            return Ok((query, relaxed));
+        }
         Pass::Any => {}
     }
     let mut display = vec![];
@@ -1145,39 +1275,63 @@ fn lexical(fields: Fields, plan: &Value, pass: Pass) -> Result<Box<dyn Query>> {
             let keys = group["keys"]
                 .as_array()
                 .ok_or_else(|| Error::Invalid("normalizer query groups missing keys".into()))?;
-            display.push(all(keys
-                .iter()
-                .map(|key| key_term(fields.key, key.as_str().unwrap()))
-                .collect()));
+            display.push(all(keys.iter().map(|k| key(k.as_str())).collect::<Result<Vec<_>>>()?));
         }
     }
     let display = all(display);
     if plan["mode"] == "and" {
-        return Ok(display);
+        return Ok((display, relaxed));
     }
     let mut alternatives = vec![(Occur::Should, display)];
     if let Some(value) = plan["handle_key"].as_str() {
-        alternatives.push((Occur::Should, key_term(fields.key, value)));
+        alternatives.push((Occur::Should, key(Some(value))?));
     }
     // a segment after a dot ("social" in aoc.bsky.social) is matched only
     // when the query has a dot itself, so "s" is not a match for every
     // .bsky.social handle
     let dotted = plan["normalized"].as_str().is_some_and(|q| q.contains('.'));
     if let (true, Some(value)) = (dotted, plan["domain_key"].as_str()) {
-        alternatives.push((Occur::Should, key_term(fields.key, value)));
+        alternatives.push((Occur::Should, key(Some(value))?));
     }
-    Ok(Box::new(BooleanQuery::new(alternatives)))
+    Ok((Box::new(BooleanQuery::new(alternatives)), relaxed))
 }
+/// `lexical`'s match, for a document holding `keys`.
+fn lexical_matches(plan: &Value, pass: Pass, keys: &HashSet<String>) -> Result<bool> {
+    let prefix_chars = prefix_chars(plan)?;
+    let held = |field: &str| plan[field].as_str().is_some_and(|value| key_held(keys, value, prefix_chars));
+    match pass {
+        Pass::Exact => return Ok(plan["exact"].as_str().is_some_and(|value| keys.contains(value))),
+        Pass::Handle => return Ok(held("handle_key")),
+        Pass::Any => {}
+    }
+    let groups = plan["groups"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let display = !groups.is_empty()
+        && groups.iter().all(|group| {
+            group["keys"].as_array().is_some_and(|group_keys| {
+                !group_keys.is_empty()
+                    && group_keys.iter().all(|k| k.as_str().is_some_and(|value| key_held(keys, value, prefix_chars)))
+            })
+        });
+    if plan["mode"] == "and" {
+        return Ok(display);
+    }
+    let dotted = plan["normalized"].as_str().is_some_and(|q| q.contains('.'));
+    Ok(display || held("handle_key") || (dotted && held("domain_key")))
+}
+#[allow(clippy::too_many_arguments)]
 fn make_query(
     fields: Fields,
+    searcher: &Searcher,
     plan: &Value,
     pass: Pass,
     pds: Option<&str>,
     preferred: Option<&str>,
     bucket: Option<bool>,
     policy_enabled: bool,
-) -> Result<Box<dyn Query>> {
-    let mut clauses = vec![(Occur::Must, lexical(fields, plan, pass)?)];
+    relax_after: Option<usize>,
+) -> Result<(Box<dyn Query>, bool)> {
+    let (lexical, relaxed) = lexical(fields, searcher, plan, pass, relax_after)?;
+    let mut clauses = vec![(Occur::Must, lexical)];
     if !policy_enabled {
         clauses.push((
             Occur::Must,
@@ -1205,7 +1359,7 @@ fn make_query(
             key_term(fields.pds, host),
         ));
     }
-    Ok(Box::new(BooleanQuery::new(clauses)))
+    Ok((Box::new(BooleanQuery::new(clauses)), relaxed))
 }
 fn policy_hash(value: &Value) -> Result<String> {
     let mut value = value.clone();

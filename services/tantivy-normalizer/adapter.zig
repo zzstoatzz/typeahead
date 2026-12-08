@@ -3,7 +3,11 @@ const native = @import("native_normalize");
 const pdsmod = @import("native_pds");
 const searchmod = @import("native_search");
 const page = std.heap.c_allocator;
-pub const PLAN_VERSION = "complete-prefix-groups-v1";
+pub const PLAN_VERSION = "short-prefix-groups-v1";
+/// An actor carries every prefix of a handle, domain suffix or Latin word up
+/// to this many codepoints, and each whole suffix or word. A longer query key
+/// is answered from the whole terms that start with it.
+pub const PREFIX_CHARS = 4;
 const max_raw_query = 512;
 const max_raw_actor = 1024;
 const max_groups = 64;
@@ -48,6 +52,7 @@ const Reply = struct {
     max_normalized_bytes: usize = native.MAX_OUTPUT,
     max_query_groups: usize = max_groups,
     max_actor_keys: usize = max_actor_keys,
+    prefix_chars: usize = PREFIX_CHARS,
 };
 const Kind = enum { query, handle, display };
 fn normalized(a: std.mem.Allocator, raw: []const u8, kind: Kind) ![]const u8 {
@@ -102,11 +107,19 @@ fn appendKey(a: std.mem.Allocator, out: *std.ArrayList([]const u8), ns: []const 
     if (out.items.len >= max_actor_keys) return error.BudgetExceeded;
     try out.append(a, try std.fmt.allocPrint(a, "{s}{s}", .{ ns, text }));
 }
-fn appendPrefixes(a: std.mem.Allocator, out: *std.ArrayList([]const u8), ns: []const u8, value: []const u8) !void {
+/// The prefixes of `value` up to PREFIX_CHARS codepoints, and `value` itself
+/// when it is longer and `whole` asks for it.
+fn appendPrefixes(a: std.mem.Allocator, out: *std.ArrayList([]const u8), ns: []const u8, value: []const u8, whole: bool) !void {
     var it = (try std.unicode.Utf8View.init(value)).iterator();
     var end: usize = 0;
+    var n: usize = 0;
     while (it.nextCodepointSlice()) |cp| {
+        if (n == PREFIX_CHARS) {
+            if (whole) try appendKey(a, out, ns, value);
+            return;
+        }
         end += cp.len;
+        n += 1;
         try appendKey(a, out, ns, value[0..end]);
     }
 }
@@ -142,11 +155,12 @@ fn actorPlan(a: std.mem.Allocator, req: Request) !Reply {
     const display_runs = try runs(a, display);
     var keys: std.ArrayList([]const u8) = .empty;
     if (handle.len != 0) try appendKey(a, &keys, "e:", handle);
-    try appendPrefixes(a, &keys, "h:", handle);
-    for (handle, 0..) |c, i| if (c == '.') try appendPrefixes(a, &keys, "d:", handle[i + 1 ..]);
+    // the whole handle is the e: key
+    try appendPrefixes(a, &keys, "h:", handle, false);
+    for (handle, 0..) |c, i| if (c == '.') try appendPrefixes(a, &keys, "d:", handle[i + 1 ..], true);
     for (display_runs) |run| {
         if (std.mem.eql(u8, run.kind, "cjk")) { _ = try appendCjk(a, &keys, run.text, true); }
-        else try appendPrefixes(a, &keys, "n:", run.text);
+        else try appendPrefixes(a, &keys, "n:", run.text, true);
     }
     var reply: Reply = .{ .normalized_handle = handle, .normalized_display = display,
         .keys = try unique(a, keys.items), .display_runs = display_runs };
@@ -286,8 +300,15 @@ test "all display words and complete long Latin prefixes" {
     try std.testing.expect(displayMatches(actor.display_runs, plan.groups));
     const miss = try queryPlan(a, "one two three four five six seven eight nonexistent");
     try std.testing.expect(!displayMatches(actor.display_runs, miss.groups));
-    var found = false; for (actor.keys) |key| { if (std.mem.eql(u8,key,"h:abcdefghijklmnopneed")) found = true; }
-    try std.testing.expect(found);
+    for ([_][]const u8{ "e:abcdefghijklmnopneedle.fixture.test", "h:abcd", "d:fixture.test", "d:fixt", "d:test", "n:longdisplaytokenneedle", "n:long", "n:one" }) |want| {
+        var found = false; for (actor.keys) |key| { if (std.mem.eql(u8, key, want)) found = true; }
+        try std.testing.expect(found);
+    }
+    for (actor.keys) |key| {
+        if (key[0] == 'e') continue;
+        const whole = std.mem.eql(u8, key, "d:fixture.test") or std.mem.eql(u8, key, "n:longdisplaytokenneedle") or std.mem.eql(u8, key, "d:test") or std.mem.eql(u8, key, "n:three") or std.mem.eql(u8, key, "n:seven") or std.mem.eql(u8, key, "n:eight");
+        if (!whole) try std.testing.expect(try std.unicode.utf8CountCodepoints(key[2..]) <= PREFIX_CHARS);
+    }
 }
 test "CJK groups require contiguous runs and preserve nonleading bigram search" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator); defer arena.deinit(); const a = arena.allocator();

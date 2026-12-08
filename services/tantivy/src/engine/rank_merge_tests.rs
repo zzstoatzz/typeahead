@@ -173,6 +173,72 @@ fn a_handle_start_wins_and_a_domain_segment_needs_a_dot() {
 }
 
 #[test]
+fn a_relaxed_long_prefix_answers_exactly_what_its_range_does() {
+    let mut actors = vec![];
+    let words = ["Chris", "Christopher", "Christine", "Chri", "Chrome", "Chrisw", "Wren", "Robin"];
+    for n in 0..120usize {
+        let handle = match n % 5 {
+            0 => format!("chris{n}.example.test"),
+            1 => format!("christine{n}.x.test"),
+            2 => format!("chri{n}.example.test"),
+            3 => format!("wren{n}.chrisw.test"),
+            _ => format!("other{n}.christo.test"),
+        };
+        let name = format!("{} {}", words[n % words.len()], words[(n * 7 + 3) % words.len()]);
+        actors.push((format!("did:fixture:{n:04}"), handle, name, ((n * 37) % 101) as f32));
+    }
+    let rows = actors.iter().map(|(d, h, n, s)| (d.as_str(), h.as_str(), n.as_str(), *s)).collect::<Vec<_>>();
+    let (_directory, mut engine) = small_index(&rows);
+    let queries = [
+        "chris", "christ", "christo", "christop", "christine1", "chrisw", "chrisw.t", "chris wren", "wren chris",
+        "christopher robin", "chri", "chrom", "christo.test", "example.te", "x.test", "wren1", "nomatch",
+    ];
+    let search = |engine: &Engine, q: &str| {
+        engine.search(q, 100, None, None, false, None).unwrap().actors.into_iter().map(|a| a.did).collect::<Vec<_>>()
+    };
+    let ranges = queries.map(|q| search(&engine, q));
+    engine.relax_after_terms = 0;
+    let relaxed = queries.map(|q| search(&engine, q));
+    assert_eq!(ranges, relaxed);
+    assert!(!ranges[2].is_empty() && ranges[2].len() < ranges[10].len());
+    assert!(ranges[16].is_empty());
+    // a relaxed key that runs out of candidates falls back to its range
+    engine.max_candidates = 30;
+    assert!(matches!(engine.search_with("christop", 100, None, None, false, None, Some(0)), Err(Error::Budget)));
+    assert_eq!(search(&engine, "christop"), ranges[3]);
+}
+
+#[test]
+fn a_prefix_longer_than_the_indexed_prefixes_finds_the_same_accounts() {
+    let (_directory, engine) = small_index(&[
+        ("did:fixture:a", "zzstoatzz.io", "Nate", 500.0),
+        ("did:fixture:b", "zzstoatz.example.test", "Stoat Wrangler", 400.0),
+        ("did:fixture:c", "zzz.longdomain.example", "Wranglerless", 300.0),
+        ("did:fixture:d", "other.test", "Wrangle", 200.0),
+    ]);
+    let handles = |q: &str| {
+        engine
+            .search(q, 10, None, None, false, None)
+            .unwrap()
+            .actors
+            .into_iter()
+            .map(|a| a.handle)
+            .collect::<Vec<_>>()
+    };
+    // handle prefixes past the indexed four characters
+    assert_eq!(handles("zzstoa"), ["zzstoatzz.io", "zzstoatz.example.test"]);
+    assert_eq!(handles("zzstoatzz"), ["zzstoatzz.io"]);
+    assert_eq!(handles("zzstoatz.ex"), ["zzstoatz.example.test"]);
+    // a word prefix and a whole word of a display name
+    assert_eq!(handles("wrangl"), ["zzstoatz.example.test", "zzz.longdomain.example", "other.test"]);
+    assert_eq!(handles("wrangler"), ["zzstoatz.example.test", "zzz.longdomain.example"]);
+    assert_eq!(handles("stoat wrangl"), ["zzstoatz.example.test"]);
+    // a domain suffix past four characters needs its dot, as before
+    assert_eq!(handles("longdomain.ex"), ["zzz.longdomain.example"]);
+    assert!(handles("longdomain").is_empty());
+}
+
+#[test]
 fn independent_segment_oracle_and_ranked_hydration_work() {
     let mut evidence = Vec::new();
     for segment_count in [8, 32] {

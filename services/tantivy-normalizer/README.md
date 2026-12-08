@@ -9,8 +9,9 @@ This isolated adapter imports the existing Zig modules directly:
 
 There is no independent Rust normalization implementation or experimental
 NFKC fallback. `normalize_version` is `v2-cjk-bigram`; the distinct
-`plan_version` is `complete-prefix-groups-v1` because retrieval fixes defects in
-legacy capped key generation. Both versions must be recorded in the built
+`plan_version` is `short-prefix-groups-v1`: the actor indexes prefixes of up to
+four codepoints plus whole values, and the engine answers longer prefixes as
+dictionary ranges. Both versions must be recorded in the built
 index metadata and checked by the serving reader.
 
 ## Build and ABI
@@ -67,7 +68,8 @@ A successful query reply contains:
 {
   "status":"ok",
   "normalize_version":"v2-cjk-bigram",
-  "plan_version":"complete-prefix-groups-v1",
+  "plan_version":"short-prefix-groups-v1",
+  "prefix_chars":4,
   "normalized":"eric 日本太",
   "mode":"and",
   "display_mode":"all",
@@ -93,10 +95,16 @@ account whose handle starts with the query earns a ranking bonus. With `mode:"an
 display branch is used. `keys` is a compatibility flattening of display keys;
 blindly OR-ing those keys is incorrect for CJK and mixed scripts.
 
-The actor emits every UTF-8-safe handle and domain-suffix prefix, full exact
-handle, every complete Latin-run prefix and all display words/script runs.
-There is no16-byte prefix cut or eight-token truncation. The query emits each
-full Latin constraint rather than a shortened prefix.
+The actor emits each UTF-8-safe handle, domain-suffix and Latin-run prefix up
+to `prefix_chars` (four) codepoints, plus each whole domain suffix, whole Latin
+run and the exact handle (`e:`), and all display script runs. The query emits
+each full Latin constraint rather than a shortened prefix. The engine looks up
+an `h:`, `d:` or `n:` key no longer than `prefix_chars` as one term and a longer
+one as the range of whole terms that start with it (`h:` reads the `e:`
+terms), so a query matches exactly the accounts it matched when every prefix
+was indexed. Indexing every prefix made one actor about 45 keys and a full
+merge of the 14M-account index peak at 814 MB; this layout is about 18 keys
+and 495 MB.
 
 For CJK, actor keys stay linear: adjacent bigrams plus the leading unigram for
 one-character typeahead. A64-codepoint CJK name emits64 keys, not2,016 substring

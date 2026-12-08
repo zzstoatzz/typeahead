@@ -37,7 +37,7 @@ class AdapterTests(unittest.TestCase):
         for raw,expected in cases.items():
             self.assertEqual(plan('actor',display=raw)['normalized_display'],expected,raw)
         self.assertEqual(lib.ta_normalizer_version(),b'v2-cjk-bigram')
-        self.assertEqual(lib.ta_plan_version(),b'complete-prefix-groups-v1')
+        self.assertEqual(lib.ta_plan_version(),b'short-prefix-groups-v1')
 
     def test_sanitize_is_native_and_unsupported_is_explicit(self):
         self.assertEqual(plan('query',q='FOO_\\%"BAR')['normalized'],'foobar')
@@ -46,10 +46,13 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(plan('query',q=raw)['status'],'unsupported_query')
         self.assertEqual(plan('query',q='() 👋')['status'],'empty')
 
-    def test_complete_prefixes_all_words_and_domain(self):
+    def test_short_prefixes_whole_words_and_domain(self):
         a=plan('actor',handle='abcdefghijklmnopneedle.longdomain.example.test',display='one two three four five six seven eight nine longdisplaytokenneedle')
-        for key in ['h:abcdefghijklmnopneed','n:longdisplaytokenneed','d:longdomain.example.test','e:abcdefghijklmnopneedle.longdomain.example.test']:
+        for key in ['h:abcd','n:long','n:longdisplaytokenneedle','d:long','d:longdomain.example.test','e:abcdefghijklmnopneedle.longdomain.example.test']:
             self.assertIn(key,a['keys'])
+        for key in ['h:abcde','n:longd','d:longd','h:abcdefghijklmnopneedle.longdomain.example.test']:
+            self.assertNotIn(key,a['keys'])
+        self.assertEqual(plan('query',q='abcdefgh')['prefix_chars'],4)
         self.assertEqual(len(a['keys']),len(set(a['keys'])))
         self.assertTrue(plan('matches',handle='',display='one two three four five six seven eight nine',q='one two three four five six seven eight nine')['matches'])
         self.assertFalse(plan('matches',handle='',display='one two three four five six seven eight nine',q='one two three four five six seven eight nope')['matches'])
