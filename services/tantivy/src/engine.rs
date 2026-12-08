@@ -1704,5 +1704,81 @@ fn finish_import(index: Index, mut writer: IndexWriter, mut metadata: Metadata, 
     Ok(metadata)
 }
 
+/// Rewrites every document's keys under the current plan into a new index,
+/// then puts it in place of the old one, which is kept beside it. Offline only:
+/// it holds the old index's writer lock throughout.
+pub fn rekey(data: &Path, options: ImportOptions) -> Result<Metadata> {
+    options.validate()?;
+    let source = Index::open_in_dir(data.join("index"))?;
+    check_format(&source)?;
+    let mut metadata = load_metadata(&source)?;
+    if metadata.normalize_version != normalizer::version() {
+        return Err(Error::Invalid("rekey cannot change the normalize version".into()));
+    }
+    if metadata.plan_version == normalizer::plan_version() {
+        return Err(Error::Invalid("index already uses this plan".into()));
+    }
+    if !metadata.import_complete {
+        return Err(Error::Invalid("rekey needs a completed import".into()));
+    }
+    let kept = data.join(format!("index.{}", metadata.plan_version));
+    if kept.exists() {
+        return Err(Error::Invalid(format!("{} already exists", kept.display())));
+    }
+    let lock = source.writer_with_num_threads::<TantivyDocument>(1, 15 * 1024 * 1024)?;
+    let staged = data.join("index.rekey");
+    if staged.exists() {
+        fs::remove_dir_all(&staged)?;
+    }
+    fs::create_dir_all(&staged)?;
+    let (schema, fields) = Fields::schema();
+    let index = Index::builder()
+        .schema(schema)
+        .settings(source.settings().clone())
+        .create_in_dir(&staged)?;
+    let mut writer = index.writer_with_num_threads(options.indexing_threads, options.writer_memory)?;
+    writer.set_merge_policy(Box::new(NoMergePolicy));
+    let searcher = source.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?.searcher();
+    let read = Fields::from_index(&source)?;
+    let started = Instant::now();
+    let (mut documents, mut memberships) = (0u64, 0u64);
+    for segment in searcher.segment_readers() {
+        let store = segment.get_store_reader(64)?;
+        for doc in store.iter::<TantivyDocument>(segment.alive_bitset()) {
+            let doc = doc?;
+            let raw = doc
+                .get_first(read.actor)
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| Error::Storage("committed profile missing".into()))?;
+            let actor: Actor = serde_json::from_str(raw)?;
+            let (document, keys) = fields.document(&actor)?;
+            writer.add_document(document)?;
+            documents += 1;
+            memberships += keys as u64;
+            if documents % options.batch_size as u64 == 0 {
+                eprintln!("{}", json!({"event":"rekey_progress","documents":documents,"elapsed_s":started.elapsed().as_secs()}));
+            }
+        }
+    }
+    if documents != searcher.num_docs() {
+        return Err(Error::Storage("rekey read a different document count".into()));
+    }
+    let previous = metadata.plan_version.clone();
+    metadata.plan_version = normalizer::plan_version();
+    metadata.indexed_memberships = memberships;
+    metadata.last_commit_epoch = epoch();
+    commit(&mut writer, &mut metadata)?;
+    eprintln!("{}", json!({"event":"rekey_indexed","documents":documents,"memberships":memberships,
+        "from_plan":previous,"elapsed_s":started.elapsed().as_secs_f64()}));
+    let metadata = finish_import(index, writer, metadata, options.final_segments)?;
+    drop(searcher);
+    drop(lock);
+    fs::rename(data.join("index"), &kept)?;
+    fs::rename(&staged, data.join("index"))?;
+    eprintln!("{}", json!({"event":"rekey_finished","kept":kept.display().to_string(),
+        "elapsed_s":started.elapsed().as_secs_f64()}));
+    Ok(metadata)
+}
+
 #[cfg(test)]
 mod rank_merge_tests;

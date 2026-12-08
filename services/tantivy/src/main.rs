@@ -2,7 +2,7 @@ use std::{collections::HashMap, env, fs::File, io::{self, Read}, path::Path, syn
 use sha2::{Digest, Sha256};
 use typeahead_tantivy::{
     Error, Result,
-    engine::{Engine, ImportOptions, import, resume_import},
+    engine::{Engine, ImportOptions, import, rekey, resume_import},
     server,
 };
 fn arguments() -> Result<(String, HashMap<String, String>)> {
@@ -41,7 +41,7 @@ async fn run() -> Result<()> {
         .get("writer-memory-mb")
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(128)
-        .clamp(32, if matches!(command.as_str(), "import" | "resume-import") { 4096 } else { 1024 })
+        .clamp(32, if matches!(command.as_str(), "import" | "resume-import" | "rekey") { 4096 } else { 1024 })
         * 1024
         * 1024;
     let import_options = || -> Result<ImportOptions> {
@@ -64,6 +64,13 @@ async fn run() -> Result<()> {
             let engine = Engine::open(data, memory)?;
             engine.initialize_statistics_offline()?;
             println!("{}", serde_json::json!({"statistics_initialized":true}));
+        }
+        "rekey" => {
+            if args.get("acknowledge-offline").map(String::as_str) != Some("true") {
+                return Err(Error::Invalid("offline acknowledgement required".into()));
+            }
+            let metadata = rekey(data, import_options()?)?;
+            println!("{}", serde_json::to_string(&metadata)?);
         }
         "resume-import" => {
             let mut bytes = Vec::new();

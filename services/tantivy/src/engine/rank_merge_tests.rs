@@ -208,6 +208,46 @@ fn a_relaxed_long_prefix_answers_exactly_what_its_range_does() {
     assert_eq!(search(&engine, "christop"), ranges[3]);
 }
 
+fn set_plan_version(data: &Path, plan: &str) {
+    let index = Index::open_in_dir(data.join("index")).unwrap();
+    let mut metadata = load_metadata(&index).unwrap();
+    metadata.plan_version = plan.into();
+    let mut writer = index.writer_with_num_threads::<TantivyDocument>(1, 15 * 1024 * 1024).unwrap();
+    commit(&mut writer, &mut metadata).unwrap();
+}
+
+#[test]
+fn rekey_rewrites_an_older_plan_and_keeps_its_answers() {
+    let (directory, engine, rows) = fixture(3);
+    let queries = ["needle", "needle12", "needle.fixture.test", "fixture.te", "rank needl", "日本"];
+    let before = queries
+        .map(|q| engine.search(q, 20, None, None, false, None).unwrap().actors.into_iter().map(|a| a.did).collect::<Vec<_>>());
+    let documents = engine.snapshot().searcher.num_docs();
+    drop(engine);
+    set_plan_version(directory.path(), "complete-prefix-groups-v1");
+    let options = ImportOptions { writer_memory: 32 * 1024 * 1024, batch_size: 64, ..ImportOptions::default() };
+    let metadata = rekey(directory.path(), options).unwrap();
+    assert_eq!(metadata.plan_version, normalizer::plan_version());
+    assert!(directory.path().join("index.complete-prefix-groups-v1/meta.json").exists());
+    assert!(!directory.path().join("index.rekey").exists());
+    let mut engine = Engine::open(directory.path(), 32 * 1024 * 1024).unwrap();
+    engine.allow_partial = true;
+    engine.allow_stale = true;
+    let g = engine.snapshot();
+    assert_eq!(g.searcher.num_docs(), documents);
+    assert_eq!(g.searcher.segment_readers().len(), 1);
+    assert_eq!(g.metadata.source_cursor, metadata.source_cursor);
+    assert_eq!(g.metadata.plan_version, normalizer::plan_version());
+    drop(g);
+    let after = queries
+        .map(|q| engine.search(q, 20, None, None, false, None).unwrap().actors.into_iter().map(|a| a.did).collect::<Vec<_>>());
+    assert_eq!(before, after);
+    assert!(!before[1].is_empty() && !before[4].is_empty());
+    apply(&engine, vec![rows[1].clone()], None);
+    drop(engine);
+    assert!(rekey(directory.path(), options).unwrap_err().to_string().contains("already uses this plan"));
+}
+
 #[test]
 fn a_prefix_longer_than_the_indexed_prefixes_finds_the_same_accounts() {
     let (_directory, engine) = small_index(&[
