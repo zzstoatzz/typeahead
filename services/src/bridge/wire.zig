@@ -126,6 +126,9 @@ pub const Reconcile = struct {
     expected_revision: u64,
     watermark: ?u64 = null,
     policy: ?PolicySnapshot = null,
+    /// Unix seconds of the newest relay event the store has taken. The server
+    /// reports it so a slot's relay freshness is readable from outside.
+    relay_event_at: ?i64 = null,
 };
 
 pub fn validDid(did: []const u8) bool {
@@ -340,6 +343,7 @@ pub fn encodeReconcile(arena: Allocator, request: Reconcile) ![]u8 {
         try json.Stringify.value(snapshot.policy.blocked_domains, .{}, w);
         try w.writeByte('}');
     }
+    if (request.relay_event_at) |at| try w.print(",\"relay_event_at\":{d}", .{at});
     var digest: [Sha256.digest_length]u8 = undefined;
     Sha256.hash(out.written(), &digest, .{});
     try w.print(",\"batch_id\":\"{s}\"}}", .{std.fmt.bytesToHex(digest, .lower)});
@@ -584,6 +588,7 @@ test "reconcile body carries every field the server parses" {
         .expected_cursor = "null",
         .expected_revision = 4,
         .watermark = 150,
+        .relay_event_at = 1_796_000_000,
         .policy = .{ .policy = .{
             .overrides = &.{.{ .did = "did:plc:a", .action = .hide }},
             .blocked_domains = &.{"spam.test"},
@@ -634,6 +639,7 @@ test "reconcile body carries every field the server parses" {
     try testing.expectEqual(json.Value.null, root.get("expected_source_cursor").?);
     try testing.expectEqual(@as(i64, 4), root.get("expected_observation_revision").?.integer);
     try testing.expectEqual(@as(i64, 150), root.get("watermark").?.integer);
+    try testing.expectEqual(@as(i64, 1_796_000_000), root.get("relay_event_at").?.integer);
     try testing.expectEqual(@as(i64, 42), root.get("source_cursor").?.object.get("position").?.integer);
     const policy = root.get("policy_snapshot").?.object;
     try testing.expectEqual(true, policy.get("complete").?.bool);
@@ -665,6 +671,7 @@ test "optional reconcile fields are omitted, not null" {
     const root = (try json.parseFromSliceLeaky(json.Value, arena, body, .{})).object;
     try testing.expect(root.get("watermark") == null);
     try testing.expect(root.get("policy_snapshot") == null);
+    try testing.expect(root.get("relay_event_at") == null);
     try testing.expectEqual(@as(usize, 0), root.get("actors").?.array.items.len);
 }
 

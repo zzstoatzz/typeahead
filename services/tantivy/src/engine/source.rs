@@ -25,6 +25,10 @@ pub struct SourceReconcile {
     pub watermark: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_snapshot: Option<Value>,
+    /// Unix time of the newest relay event the store had taken when it sent
+    /// this batch. Reported, not stored with the index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_event_at: Option<i64>,
 }
 
 pub(super) struct Authority {

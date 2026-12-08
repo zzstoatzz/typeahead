@@ -569,3 +569,29 @@ test "a policy snapshot from the store decides visibility in a real Tantivy serv
     try testing.expect(try f.find("u00003g0.bridge.test", f.id(3)) != null);
     try testing.expect(try f.find("someone.blocked.bridge.test", f.id(40)) != null);
 }
+
+test "a real Tantivy server reports the relay event time the bridge sends" {
+    var fixture: Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    const f = &fixture;
+    try f.importEmptyIndex();
+    try f.startServer(null);
+
+    const before = (try f.indexStatus()).get("relay").?.object;
+    try testing.expectEqual(std.json.Value.null, before.get("source_event_at").?);
+
+    var relay_event_at: std.atomic.Value(i64) = .init(1_796_000_000);
+    for (0..4) |n| try f.store.put(f.id(n), try f.make(n, 0));
+    var b = Bridge.init(f.gpa, f.io, .{ .source_id = "integration-store", .heartbeat_s = 0, .relay_event_at = &relay_event_at }, f.store.interface(), f.endpoint.transport());
+    defer b.deinit();
+    try settle(&b);
+    const relay = (try f.indexStatus()).get("relay").?.object;
+    try testing.expectEqual(@as(i64, 1_796_000_000), relay.get("source_event_at").?.integer);
+    try testing.expect(relay.get("age_s").?.integer > 0);
+
+    relay_event_at.store(1_796_000_060, .monotonic);
+    try f.store.put(f.id(4), try f.make(4, 0));
+    try settle(&b);
+    try testing.expectEqual(@as(i64, 1_796_000_060), (try f.indexStatus()).get("relay").?.object.get("source_event_at").?.integer);
+}

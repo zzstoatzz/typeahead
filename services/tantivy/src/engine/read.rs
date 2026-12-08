@@ -169,6 +169,7 @@ mod tests {
                 batch_id: format!("{revision:064x}"),
                 watermark: None,
                 policy_snapshot: policy,
+                relay_event_at: None,
             })
             .unwrap();
     }

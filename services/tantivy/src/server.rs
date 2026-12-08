@@ -18,7 +18,10 @@ use std::{
     collections::HashMap,
     io::Read,
     net::SocketAddr,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicI64, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -38,6 +41,9 @@ struct App {
     configured_concurrency: usize,
     machine_id: Option<Arc<String>>,
     instance_id: Option<Arc<String>>,
+    /// The newest relay event time the store reported with a committed batch;
+    /// 0 until the first one after this process started.
+    relay_event_at: Arc<AtomicI64>,
 }
 fn response(status: StatusCode, value: Value) -> Response {
     let mut response = (status, Json(value)).into_response();
@@ -475,6 +481,11 @@ async fn status(State(app): State<App>) -> Response {
     });
     value["source_snapshot_watermark"] = json!(g.metadata.snapshot_watermark);
     value["sync_lag_s"] = json!(epoch().saturating_sub(g.metadata.watermark));
+    let relay_event_at = app.relay_event_at.load(Ordering::Relaxed);
+    value["relay"] = json!({
+        "source_event_at": (relay_event_at > 0).then_some(relay_event_at),
+        "age_s": (relay_event_at > 0).then(|| i64::try_from(now).unwrap_or(i64::MAX).saturating_sub(relay_event_at)),
+    });
     with_identity(
         response(StatusCode::OK, value),
         &g.metadata.build_id,
@@ -551,8 +562,14 @@ async fn source_reconcile(
         return response(StatusCode::UNAUTHORIZED, json!({"error":"unauthorized"}));
     }
     let engine = app.engine.clone();
+    let relay_event_at = body.relay_event_at;
     match tokio::task::spawn_blocking(move || engine.reconcile_source(body)).await {
-        Ok(Ok(value)) => response(StatusCode::OK, serde_json::to_value(value).unwrap()),
+        Ok(Ok(value)) => {
+            if let Some(at) = relay_event_at.filter(|at| *at > 0) {
+                app.relay_event_at.fetch_max(at, Ordering::Relaxed);
+            }
+            response(StatusCode::OK, serde_json::to_value(value).unwrap())
+        }
         Ok(Err(error)) => failure(error),
         Err(_) => failure(Error::Storage("source reconcile task failed".into())),
     }
@@ -653,6 +670,7 @@ pub async fn serve(
         configured_concurrency: concurrency,
         machine_id: runtime_identity("FLY_MACHINE_ID")?,
         instance_id: runtime_identity("FLY_MACHINE_VERSION")?,
+        relay_event_at: Arc::new(AtomicI64::new(0)),
     };
     let router = Router::new()
         .route("/search", get(search))

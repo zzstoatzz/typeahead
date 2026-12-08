@@ -26,6 +26,7 @@ fn apply(engine: &Engine, rows: Vec<Actor>, policy: Option<Value>) {
         batch_id: format!("{revision:064x}"),
         watermark: None,
         policy_snapshot: policy,
+        relay_event_at: None,
     };
     engine.reconcile_source(request).unwrap();
 }

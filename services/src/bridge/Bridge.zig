@@ -63,6 +63,9 @@ pub const Config = struct {
     /// Take over an index whose cursor another controller wrote. The first
     /// resync round then decides what the index holds.
     adopt_foreign_cursor: bool = false,
+    /// Unix seconds of the newest relay event the store has taken, sent with
+    /// each push; 0 or absent sends none.
+    relay_event_at: ?*const std.atomic.Value(i64) = null,
     /// How long the loop rests after a step that left nothing to do. Changes
     /// that arrive meanwhile go out in one push, so while the bridge keeps
     /// up this is the most often the index commits, and the longest a
@@ -479,6 +482,10 @@ fn push(self: *Bridge, batch: Batch, next: wire.Cursor, watermark: ?u64, policy:
         .expected_revision = known.revision,
         .watermark = watermark,
         .policy = policy,
+        .relay_event_at = if (self.config.relay_event_at) |at| switch (at.load(.monotonic)) {
+            0 => null,
+            else => |value| value,
+        } else null,
     });
     const receipt = switch (try self.client.reconcile(arena, body)) {
         .committed => |receipt| receipt,
