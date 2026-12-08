@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::ops::Bound;
 use std::{
+    cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{BufRead, BufReader, Read},
@@ -805,6 +806,39 @@ impl Engine {
         receipt.source_cursor = metadata.source_cursor;
         Ok(receipt)
     }
+    /// Stored documents for `addresses`, read on up to `HYDRATE_THREADS`
+    /// threads at once.
+    fn hydrate_many(
+        &self,
+        searcher: &Searcher,
+        addresses: &[DocAddress],
+        deadline: Option<Instant>,
+    ) -> Result<Vec<(DocAddress, Actor)>> {
+        let read = |address: &DocAddress| {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(Error::Deadline);
+            }
+            Ok((*address, self.fields.hydrate(searcher, *address)?))
+        };
+        if addresses.len() < 2 {
+            return addresses.iter().map(read).collect();
+        }
+        let per_thread = addresses.len().div_ceil(HYDRATE_THREADS);
+        std::thread::scope(|scope| {
+            let parts = addresses
+                .chunks(per_thread)
+                .map(|part| scope.spawn(move || part.iter().map(read).collect::<Result<Vec<_>>>()))
+                .collect::<Vec<_>>();
+            let mut out = Vec::with_capacity(addresses.len());
+            for part in parts {
+                out.extend(
+                    part.join()
+                        .map_err(|_| Error::Storage("hydration thread panicked".into()))??,
+                );
+            }
+            Ok(out)
+        })
+    }
     pub fn search(
         &self,
         q: &str,
@@ -906,12 +940,20 @@ impl Engine {
         let mut hydrated_candidates = 0;
         let mut hydration_ns = 0;
         let mut moderation_ns = 0;
+        // Stored documents read ahead of `consider`, several at once; a cold
+        // read waits on the disk, so reading them one by one adds up.
+        let prefetched = RefCell::new(HashMap::<DocAddress, Actor>::new());
+        let prefetch_ns = Cell::new(0u128);
         let mut hydrate = |address| {
             let start = Instant::now();
             if deadline.is_some_and(|deadline| start >= deadline) {
                 return Err(Error::Deadline);
             }
-            let actor = self.fields.hydrate(&generation.searcher, address)?;
+            let cached = prefetched.borrow().get(&address).cloned();
+            let actor = match cached {
+                Some(actor) => actor,
+                None => self.fields.hydrate(&generation.searcher, address)?,
+            };
             hydration_ns += start.elapsed().as_nanos();
             hydrated_candidates += 1;
             segments_hydrated.insert(address.segment_ord);
@@ -941,6 +983,9 @@ impl Engine {
                 )?;
                 let weight =
                     query.weight(EnableScoring::disabled_from_searcher(&generation.searcher))?;
+                let hydrating = generation.policy.is_some()
+                    || relaxed
+                    || plan["needs_verification"].as_bool().unwrap_or(false);
                 let mut consider = |key: String, address: DocAddress| -> Result<bool> {
                     let (_, did) = key
                         .split_once('|')
@@ -1037,8 +1082,34 @@ impl Engine {
                             rank_merge::RankMerge::new(&generation.searcher, &generation.ranks, weight.as_ref())?;
                         scorers_opened += generation.searcher.segment_readers().len();
                         let mut accepted = 0;
+                        let mut ahead = std::collections::VecDeque::new();
                         while accepted < limit {
-                            let Some((key, address)) = merge.next()? else {
+                            if ahead.is_empty() {
+                                // never more than could still be accepted, so
+                                // nothing is read that the loop would not reach
+                                while ahead.len() < (limit - accepted).min(PREFETCH) {
+                                    match merge.next()? {
+                                        Some(next) => ahead.push_back(next),
+                                        None => break,
+                                    }
+                                }
+                                if hydrating {
+                                    let wanted = ahead
+                                        .iter()
+                                        .map(|(_, address): &(String, DocAddress)| *address)
+                                        .filter(|address| {
+                                            !generation.searcher.segment_readers()[address.segment_ord as usize]
+                                                .is_deleted(address.doc_id)
+                                                && !prefetched.borrow().contains_key(address)
+                                        })
+                                        .collect::<Vec<_>>();
+                                    let start = Instant::now();
+                                    let read = self.hydrate_many(&generation.searcher, &wanted, deadline)?;
+                                    prefetch_ns.set(prefetch_ns.get() + start.elapsed().as_nanos());
+                                    prefetched.borrow_mut().extend(read);
+                                }
+                            }
+                            let Some((key, address)) = ahead.pop_front() else {
                                 break;
                             };
                             budget.visit()?;
@@ -1091,7 +1162,7 @@ impl Engine {
             segments_visited: segments_visited.len(),
             segments_hydrated: segments_hydrated.len(),
             hydrated_candidates,
-            hydration_us: (hydration_ns / 1000) as u64,
+            hydration_us: ((hydration_ns + prefetch_ns.get()) / 1000) as u64,
             moderation_us: (moderation_ns / 1000) as u64,
             segments: generation.searcher.segment_readers().len(),
         })
@@ -1103,6 +1174,9 @@ impl Engine {
 /// its handle. Larger values buried the answer for longer queries
 /// (docs/investigations/2026-11-22-handle-prefix-ranking.md).
 const HANDLE_PREFIX_BONUS: f32 = 50.0;
+/// How many candidates the global merge reads ahead, and on how many threads.
+const PREFETCH: usize = 32;
+const HYDRATE_THREADS: usize = 8;
 
 /// The lookups a one-word query makes, in order: the exact handle, handles
 /// that start with it, then every match.
