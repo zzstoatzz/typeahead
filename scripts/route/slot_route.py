@@ -63,6 +63,11 @@ IDENTITY_HEADERS = {
 # The ceilings on poll, policy and round age.
 MAX_SYNC_LAG_S = 120
 MAX_POLICY_AGE_S = 300
+# The candidate's store must have taken a relay event this recently. The index
+# keeps up with its store, so without this a store hours behind the network
+# looks fit (slot B on 2026-12-08: sync lag 15 s, relay 4.8 h behind).
+MAX_RELAY_AGE_S = 300
+RELAY_CLOCK_SKEW_S = 60
 # Two slots that follow the same network differ by what arrived in the last
 # seconds. Further apart than this, one of them has lost or kept actors it
 # should not have.
@@ -302,6 +307,14 @@ def admit(candidate_origin, candidate, serving_target, serving, binary_sha256, n
     if not is_count(ours.get('source_observation_revision')) or ours['source_observation_revision'] < 1:
         reasons.append('candidate has applied no source observations')
 
+    relay = ours.get('relay')
+    relay_event_at = relay.get('source_event_at') if isinstance(relay, dict) else None
+    relay_age = now - relay_event_at if is_count(relay_event_at) else None
+    if relay_age is None:
+        reasons.append('candidate does not report when its store last took a relay event')
+    elif not -RELAY_CLOCK_SKEW_S <= relay_age <= MAX_RELAY_AGE_S:
+        reasons.append(f'candidate store is {relay_age} s behind the relay; the bound is {MAX_RELAY_AGE_S} s')
+
     round_state = cursor.get('reconciliation')
     if not isinstance(round_state, dict):
         round_state = {}
@@ -361,6 +374,7 @@ def admit(candidate_origin, candidate, serving_target, serving, binary_sha256, n
     gates = {
         'sync_lag_s': lag,
         'policy_age_s': policy_age,
+        'relay_age_s': relay_age,
         'policy_sha256': policy['sha256'],
         'policy_compared_with_serving': policy_compared,
         'canonical_rules_source_sha256': rules,

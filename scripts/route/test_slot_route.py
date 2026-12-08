@@ -44,6 +44,7 @@ def status(build_id, binary, cursor, **changed):
         'query_config': {'allow_partial': False, 'allow_stale': False, 'max_sync_lag_s': 120, 'retrieval_strategy': 'global-merge'},
         'moderation': {'enabled': True, 'complete': True, 'fresh': True, 'source_observed_at': NOW - 28, 'sha256': POLICY, 'canonical_rules_source_sha256': RULES},
         'source_cursor': cursor,
+        'relay': {'source_event_at': NOW - 4, 'age_s': 4},
     }
     value.update(changed)
     return value
@@ -219,6 +220,11 @@ class Admission(unittest.TestCase):
             ('moderation rules differ', Slot(store_status(moderation={**moderation, 'canonical_rules_source_sha256': '9' * 64}))),
             ('moderation policy differs', Slot(store_status(moderation={**moderation, 'sha256': '9' * 64}))),
             ('actors', Slot(store_status(actor_count=6000000))),
+            ('when its store last took a relay event', Slot(store_status(relay={'source_event_at': None, 'age_s': None}))),
+            ('when its store last took a relay event', Slot(store_status(relay=None))),
+            ('behind the relay', Slot(store_status(relay={'source_event_at': NOW - 301, 'age_s': 301}))),
+            ('behind the relay', Slot(store_status(relay={'source_event_at': NOW - 17280, 'age_s': 17280}))),
+            ('behind the relay', Slot(store_status(relay={'source_event_at': NOW + 61, 'age_s': -61}))),
         ]
         for fragment, candidate in cases:
             with self.subTest(fragment=fragment):
