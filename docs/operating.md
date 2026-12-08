@@ -693,7 +693,7 @@ Each posts once when it starts matching and once when it stops.
 | store slot heartbeat missing or relay stalled (one per slot) | no `store.heartbeat` from that slot for 15 minutes, or its newest relay event is over 15 minutes old | read `fly logs` and the store's `/health`; if the slot is serving and does not recover, [fail over](#fail-over) |
 | index behind its store for 15 min (one per slot) | every heartbeat in 15 minutes reported `bridge_lag` over 100 changes: the engine is not taking the store's changes. Expected on a standby during a resync or a bulk removal | check the slot's memory and `fly logs`; if it is serving, [fail over](#fail-over) |
 | slot low on memory (one per slot) | every heartbeat in 30 minutes reported `mem_available_kb` under 400,000, against 1.1 to 1.2 GB on a healthy slot. `mem_available_kb` is the machine's `MemAvailable`: store, engine and page cache | find the process holding it; if the slot is serving, flip to a fit standby before restarting it |
-| search answered by Bluesky | 10 or more sampled `search.bluesky-fallback` spans in 30 minutes: the serving slot is failing and `pds` searches answer 503 | read `/health/freshness`; [fail over](#fail-over) if the standby is fit |
+| search unavailable | 10 or more sampled `search.unavailable` spans in 30 minutes: the serving slot is failing and searches answer 503. `typeahead.search_failure` names the engine's error | read `/health/freshness`; [fail over](#fail-over) if the standby is fit |
 | cold search slow | the median sampled `search.transport.headers` is over 180 ms across 4 hours, against 90 to 120 ms normally. Checked hourly; it is the early warning, not the outage | check memory and engine uptime on the serving slot; flip to a fit standby if it is faster |
 | telemetry volume exceeds 50,000 records in 15 minutes | something is logging in a loop | find the source and stop it |
 
@@ -709,20 +709,22 @@ slot; search is unaffected.
 
 ## When search is down
 
-Unscoped searches fall back to Bluesky's public API by themselves when the
-serving slot fails, times out or answers badly. Those answers are not cached.
-Searches with a `pds` filter answer 503, because Bluesky cannot honor the
-filter.
+When the serving slot fails, times out or answers badly, the Worker retries it
+up to three times within a 3 second budget, then answers 503
+`SearchUnavailable` with the engine's error as `cause` (`PdsScopeUnavailable`
+for searches with a `pds` filter). Those answers are not cached. Search never
+asks Bluesky by itself: each `search.unavailable` span is an outage to fix.
 
-To send every unscoped search to Bluesky by hand:
+The manual switch below sends every unscoped search to Bluesky. It hides the
+outage from users and from this alert, so use it only while a failover is
+impossible:
 
 ```sh
 bunx cf workers secrets update EMERGENCY_PROXY_BSKY --worker typeahead --type secret_text --text 1
 bunx cf workers secrets delete EMERGENCY_PROXY_BSKY --worker typeahead
 ```
 
-Restore search first, with a [failover](#fail-over) or this switch, and
-diagnose afterwards.
+Restore search first, with a [failover](#fail-over), and diagnose afterwards.
 
 ## Refresh every account again
 

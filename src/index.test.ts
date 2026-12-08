@@ -133,10 +133,9 @@ test("OPTIONS preflights are answered without being counted", async () => {
   expect(await recorded()).toEqual([]);
 });
 
-// The engine is one machine and restarts in ~15 s. While it is down unscoped
-// search falls back to Bluesky; with every fetch refused here, both providers
-// fail and the answer is 503.
-test("an unreachable engine and an unreachable Bluesky answer unavailable", async () => {
+// An unreachable engine is retried, then answered with our own 503: search
+// never asks Bluesky on its own.
+test("an unreachable engine is retried and answered unavailable without asking Bluesky", async () => {
   const realFetch = globalThis.fetch;
   const realCaches = cacheHost.caches;
   const asked: string[] = [];
@@ -155,9 +154,10 @@ test("an unreachable engine and an unreachable Bluesky answer unavailable", asyn
       env, c,
     );
     expect(res.status).toBe(503);
-    expect(await res.json<unknown>()).toEqual({ error: "SearchUnavailable", message: "Search and emergency fallback are unavailable" });
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(await res.json<unknown>()).toEqual({ error: "SearchUnavailable", message: "Search is unavailable", cause: "SearchBackendUnreachable" });
     await Promise.all(tasks);
-    expect(asked).toEqual(["engine.invalid", "public.api.bsky.app"]);
+    expect(asked).toEqual(["engine.invalid", "engine.invalid", "engine.invalid"]);
     expect(await recorded()).toEqual([{ domain: "plyr.fm", endpoint: "search", status: 503, hits: 1 }]);
   } finally {
     globalThis.fetch = realFetch;

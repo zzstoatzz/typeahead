@@ -8,8 +8,23 @@ import { recordMetric, recordCacheHit, recordTrafficSource } from "../stats/metr
 import { recordStats } from "../stats/stats-store";
 import { retainedBackendTiming } from "../server-timing";
 import { trace } from "../worker-tracing";
+import { z } from "zod";
 
-async function blueskyFallback(term: string, limit: number, mode: "manual" | "automatic"): Promise<Response> {
+const SEARCH_BUDGET_MS = 3000;
+const MAX_ATTEMPTS = 3;
+const RETRY_PAUSE_MS = 60;
+const RETRY_FLOOR_MS = 400;
+
+const EngineError = z.object({ error: z.string().regex(/^[A-Za-z][\w .:-]{0,79}$/) });
+
+function engineError(body: string): string {
+  try { return EngineError.parse(JSON.parse(body)).error; }
+  catch { return "SearchBackendError"; }
+}
+
+// Only the operator's EMERGENCY_PROXY_BSKY switch sends search to Bluesky.
+async function blueskyFallback(term: string, limit: number): Promise<Response> {
+  const mode = "manual";
   const headers = { ...CORS_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store",
     "X-Typeahead-Engine": "bluesky", "X-Typeahead-Failover": mode,
     "Access-Control-Expose-Headers": "X-Typeahead-Engine, X-Typeahead-Failover" };
@@ -94,10 +109,13 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
     return json({ actors: [] });
   }
 
-  const fallback = (mode: "manual" | "automatic") => trace(ctx.tracing, "search.bluesky-fallback", () => blueskyFallback(term, limit, mode));
-  if (env.EMERGENCY_PROXY_BSKY || !env.SEARCH_BACKEND_URL) {
+  if (env.EMERGENCY_PROXY_BSKY) {
     counted(recordMetric);
-    return fallback(env.EMERGENCY_PROXY_BSKY ? "manual" : "automatic");
+    return trace(ctx.tracing, "search.bluesky-fallback", () => blueskyFallback(term, limit));
+  }
+  if (!env.SEARCH_BACKEND_URL) {
+    counted(recordMetric);
+    return json({ error: "SearchUnavailable", message: "Search is unavailable", cause: "SearchBackendUnconfigured" }, 503, { "Cache-Control": "no-store" });
   }
 
   const ingressColo = request.cf?.colo ?? "unknown";
@@ -124,86 +142,107 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
 
   const cacheMs = Date.now() - t0;
 
-  try {
-    let backendStrategy: "retained" | "proof" | "unknown" = "unknown";
-    let backendRouteClass: "routed" | "direct" | "other" = "other";
-    try {
-      const extra = scopeParams(scope).toString();
-      const backendUrl = `${env.SEARCH_BACKEND_URL}/search?q=${encodeURIComponent(term)}&limit=${limit}${extra ? `&${extra}` : ""}`;
-      const parsedBackend = new URL(backendUrl);
-      backendRouteClass = parsedBackend.origin === "https://typeahead-search-transport.n8-3e9.workers.dev" ? "routed"
-        : parsedBackend.hostname.endsWith(".fly.dev") ? "direct" : "other";
-      const backendStart = Date.now();
-      const init = { signal: AbortSignal.timeout(3000), headers: { "X-Typeahead-Request-Id": requestId } };
-      const backendRes = await trace(ctx.tracing, "search.transport.headers", () => env.SEARCH_TRANSPORT
-        ? env.SEARCH_TRANSPORT.fetch(backendUrl, init)
-        : fetch(backendUrl, init));
-      backendStrategy = backendRes.headers.get("X-Typeahead-Route-Strategy") === "proof" ? "proof" : "retained";
-      if (backendRes.status === 400) {
-        await backendRes.body?.cancel().catch(() => {});
-        return json({ error: "InvalidRequest", message: "Search engine rejected the query or parameters" }, 400);
-      }
-      if (scoped && !scopeAcknowledged(scope, backendRes.headers)) {
-        await backendRes.body?.cancel().catch(() => {});
-        return unavailable();
-      }
-      if (!backendRes.ok) {
-        await backendRes.body?.cancel().catch(() => {});
-        if (scoped) return unavailable();
-        return fallback("automatic");
-      }
-      {
-        const headersMs = Date.now() - backendStart;
-        const upstreamBody = await trace(ctx.tracing, "search.transport.body", () => backendRes.text());
-        const body = trace(ctx.tracing, "search.response.process", () => {
-          validateBackendBody(upstreamBody, limit);
-          return filterIdentityBody(upstreamBody, "actors");
-        });
-        const backendMs = Date.now() - backendStart;
-
-        let empty = false;
-        try {
-          empty = (JSON.parse(body).actors ?? []).length === 0;
-        } catch {
-          empty = false;   // unparseable is the backend's problem, not a miss
-        }
-
-        const elapsedMs = Date.now() - t0;
-        const timing = backendRes.headers.get("Server-Timing") ?? "";
-        const routeMs = /transport_route;dur=([0-9.]+)/.exec(timing);
-        const originMs = /transport_origin_headers;dur=([0-9.]+)/.exec(timing);
-        console.log(JSON.stringify({ event: "search_response_timing", outcome: "ok", status: 200,
-          backend_strategy: backendStrategy, backend_route_class: backendRouteClass, ingress_colo: ingressColo,
-          search_ms: elapsedMs, cache_ms: cacheMs, backend_headers_ms: headersMs, backend_ms: backendMs,
-          transport_route_ms: routeMs ? Number(routeMs[1]) : null,
-          transport_origin_ms: originMs ? Number(originMs[1]) : null, empty }));
-
-        const response = new Response(body, {
-          headers: { "Content-Type": "application/json", ...CORS_HEADERS,
-            "Server-Timing": `cache;desc="miss";dur=${cacheMs}, origin_headers;dur=${headersMs};desc="${backendRes.headers.get("fly-request-id") || "unknown"}", origin;dur=${backendMs}, search;dur=${Date.now() - t0}` },
-        });
-        const backendTiming = retainedBackendTiming(timing);
-        if (backendTiming) response.headers.append("Server-Timing", backendTiming);
-        response.headers.set("X-Typeahead-Cache-Generation", cacheGeneration);
-        for (const header of ["X-Typeahead-Engine", "X-Typeahead-Format", "X-Typeahead-Build", "X-Typeahead-Binary-Sha256", "X-Typeahead-Retrieval-Strategy", "X-Typeahead-Machine-Id", "X-Typeahead-Machine-Version"]) {
-          const value = backendRes.headers.get(header);
-          if (value !== null) response.headers.set(header, value);
-        }
-
-        const cacheable = new Response(response.clone().body, response);
-        cacheable.headers.set("Cache-Control", "public, max-age=60");
-        ctx.waitUntil(cache.put(cacheKey, cacheable));
-
-        return response;
-      }
-    } catch (e: unknown) {
-      if (scoped) return unavailable();
-      console.log(JSON.stringify({ event: "search_response_timing", outcome: "backend_error", status: 503,
-        backend_strategy: backendStrategy, backend_route_class: backendRouteClass, ingress_colo: ingressColo,
-        search_ms: Date.now() - t0, cache_ms: cacheMs }));
-      console.log(JSON.stringify({ event: "search_backend_unreachable", term, error: e instanceof Error ? e.message : String(e) }));
-      return fallback("automatic");
+  let backendStrategy: "retained" | "proof" | "unknown" = "unknown";
+  let backendRouteClass: "routed" | "direct" | "other" = "other";
+  let attempts = 0;
+  const failed = (status: number | null, error: string) => trace(ctx.tracing, "search.unavailable", failure => {
+    for (const s of [span, failure]) {
+      s?.setAttribute("typeahead.search_failure", error);
+      s?.setAttribute("typeahead.backend_status", status ?? 0);
+      s?.setAttribute("typeahead.backend_attempts", attempts);
     }
+    console.log(JSON.stringify({ event: "search_response_timing", outcome: "backend_error", status: 503,
+      backend_status: status, error, attempts, backend_strategy: backendStrategy, backend_route_class: backendRouteClass,
+      ingress_colo: ingressColo, search_ms: Date.now() - t0, cache_ms: cacheMs }));
+    if (scoped) return unavailable();
+    return json({ error: "SearchUnavailable", message: "Search is unavailable", cause: error }, 503, { "Cache-Control": "no-store" });
+  });
+
+  try {
+    const extra = scopeParams(scope).toString();
+    const backendUrl = `${env.SEARCH_BACKEND_URL}/search?q=${encodeURIComponent(term)}&limit=${limit}${extra ? `&${extra}` : ""}`;
+    const parsedBackend = new URL(backendUrl);
+    backendRouteClass = parsedBackend.origin === "https://typeahead-search-transport.n8-3e9.workers.dev" ? "routed"
+      : parsedBackend.hostname.endsWith(".fly.dev") ? "direct" : "other";
+    const backendStart = Date.now();
+    const deadline = backendStart + SEARCH_BUDGET_MS;
+    let backendRes: Response;
+    while (true) {
+      attempts++;
+      let status: number | null = null;
+      let error: string;
+      try {
+        const init = { signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())), headers: { "X-Typeahead-Request-Id": requestId } };
+        const res = await trace(ctx.tracing, "search.transport.headers", () => env.SEARCH_TRANSPORT
+          ? env.SEARCH_TRANSPORT.fetch(backendUrl, init)
+          : fetch(backendUrl, init));
+        if (res.ok || res.status === 400) { backendRes = res; break; }
+        status = res.status;
+        error = engineError(await res.text().catch(() => ""));
+      } catch (e: unknown) {
+        error = e instanceof Error && e.name === "TimeoutError" ? "SearchTimeout" : "SearchBackendUnreachable";
+      }
+      const pause = RETRY_PAUSE_MS * attempts * (0.5 + Math.random());
+      if (attempts >= MAX_ATTEMPTS || deadline - Date.now() - pause < RETRY_FLOOR_MS) return failed(status, error);
+      await new Promise(resolve => setTimeout(resolve, pause));
+    }
+    span?.setAttribute("typeahead.backend_attempts", attempts);
+    backendStrategy = backendRes.headers.get("X-Typeahead-Route-Strategy") === "proof" ? "proof" : "retained";
+    if (backendRes.status === 400) {
+      await backendRes.body?.cancel().catch(() => {});
+      return json({ error: "InvalidRequest", message: "Search engine rejected the query or parameters" }, 400);
+    }
+    if (scoped && !scopeAcknowledged(scope, backendRes.headers)) {
+      await backendRes.body?.cancel().catch(() => {});
+      return unavailable();
+    }
+    const headersMs = Date.now() - backendStart;
+    let body: string;
+    try {
+      const upstreamBody = await trace(ctx.tracing, "search.transport.body", () => backendRes.text());
+      body = trace(ctx.tracing, "search.response.process", () => {
+        validateBackendBody(upstreamBody, limit);
+        return filterIdentityBody(upstreamBody, "actors");
+      });
+    } catch {
+      return failed(backendRes.status, "InvalidBackendResponse");
+    }
+    const backendMs = Date.now() - backendStart;
+
+    let empty = false;
+    try {
+      empty = (JSON.parse(body).actors ?? []).length === 0;
+    } catch {
+      empty = false;   // unparseable is the backend's problem, not a miss
+    }
+
+    const elapsedMs = Date.now() - t0;
+    const timing = backendRes.headers.get("Server-Timing") ?? "";
+    const routeMs = /transport_route;dur=([0-9.]+)/.exec(timing);
+    const originMs = /transport_origin_headers;dur=([0-9.]+)/.exec(timing);
+    console.log(JSON.stringify({ event: "search_response_timing", outcome: "ok", status: 200, attempts,
+      backend_strategy: backendStrategy, backend_route_class: backendRouteClass, ingress_colo: ingressColo,
+      search_ms: elapsedMs, cache_ms: cacheMs, backend_headers_ms: headersMs, backend_ms: backendMs,
+      transport_route_ms: routeMs ? Number(routeMs[1]) : null,
+      transport_origin_ms: originMs ? Number(originMs[1]) : null, empty }));
+
+    const response = new Response(body, {
+      headers: { "Content-Type": "application/json", ...CORS_HEADERS,
+        "Server-Timing": `cache;desc="miss";dur=${cacheMs}, origin_headers;dur=${headersMs};desc="${backendRes.headers.get("fly-request-id") || "unknown"}", origin;dur=${backendMs}, search;dur=${Date.now() - t0}` },
+    });
+    const backendTiming = retainedBackendTiming(timing);
+    if (backendTiming) response.headers.append("Server-Timing", backendTiming);
+    response.headers.set("X-Typeahead-Cache-Generation", cacheGeneration);
+    for (const header of ["X-Typeahead-Engine", "X-Typeahead-Format", "X-Typeahead-Build", "X-Typeahead-Binary-Sha256", "X-Typeahead-Retrieval-Strategy", "X-Typeahead-Machine-Id", "X-Typeahead-Machine-Version"]) {
+      const value = backendRes.headers.get(header);
+      if (value !== null) response.headers.set(header, value);
+    }
+
+    const cacheable = new Response(response.clone().body, response);
+    cacheable.headers.set("Cache-Control", "public, max-age=60");
+    ctx.waitUntil(cache.put(cacheKey, cacheable));
+
+    return response;
   } finally {
     counted(recordMetric);
   }

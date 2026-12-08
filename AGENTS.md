@@ -107,10 +107,12 @@ One slot serves and the other stands by; the route record in R2
 Before any serving or capacity experiment, check the live route, that the
 serving slot is healthy and that the standby is fit
 (`slot_route.py standby`), not just that machines are started. In an
-outage, restore unscoped search first, with a failover or the
-`EMERGENCY_PROXY_BSKY` switch, and diagnose afterwards. Recovery tests must
-include an unavailable serving slot. Automatic fallback to Bluesky and PDS
-scope safety must remain intact during changes.
+outage, restore search first, with a failover, and diagnose afterwards.
+Recovery tests must include an unavailable serving slot. Search never falls
+back to Bluesky on its own: a failing engine is retried within the request's
+budget and then answered with our own uncached 503 naming the engine's error.
+Bluesky answering for us is an outage, not a recovery. PDS scope safety must
+remain intact during changes.
 
 ## performance & benchmarking
 

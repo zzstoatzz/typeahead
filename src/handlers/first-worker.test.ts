@@ -8,7 +8,7 @@ const MIGRATIONS = new URL("../../migrations/stats-d1/", import.meta.url).pathna
 
 // The engine answers each letter with three accounts named after it, and reports
 // the most searches it held open at once as "peak"; "z" is
-// down, so the Worker answers it from the Bluesky fallback.
+// down, so its tile says unavailable rather than borrowing Bluesky's answer.
 const ENGINE = `let open=0,peak=0;export default {async fetch(r){const q=new URL(r.url).searchParams.get('q');
   if(q==='peak')return Response.json({actors:[{did:'did:plc:peak',handle:'peak.test',displayName:'peak '+peak}]});
   open++;peak=Math.max(peak,open);await new Promise(resolve=>setTimeout(resolve,20));open--;
@@ -51,7 +51,8 @@ test("/first renders live, keeps today's first places once, and keeps nothing fo
     expect(page.match(/class="tile"/g)).toHaveLength(26);
     expect(page).toContain('<meta property="og:image" content="https://typeahead.waow.tech/og-image/first">');
     expect(page).toContain("a 1");
-    expect(page).toContain("@fallback.test");
+    expect(page).not.toContain("@fallback.test");
+    expect(page).toContain('<span class="letter">z</span></span><span class="who"><span class="none">unavailable</span>');
     expect(page).toContain("1 day");
     await settle();
     const kept = await rows();
