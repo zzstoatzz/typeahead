@@ -17,7 +17,8 @@ DATA = '/data/tantivy'
 SUPERVISE = ['/app/supervise']
 IDLE = ['/bin/sleep', 'infinity']
 # fly ssh console splits -C into words without a shell, and a child of the
-# session dies with it: write one line to a script, then run it in its own session.
+# session dies with it, and one that keeps the session's output open holds the
+# session: write one line to a script, then run it in its own session, detached.
 SCRIPT = (
     f'cd {DATA} || exit 1; rm -f rekey.exit; '
     f'/app/typeahead-tantivy rekey --data {DATA} --acknowledge-offline true --writer-memory-mb 256 '
@@ -60,7 +61,7 @@ def start(app, machine, write=False):
     update(app, machine, config)
     offline.guard(origin)
     shell(app, machine, f"printf '%s' '{SCRIPT}' >{DATA}/rekey.sh")
-    offline.run(['fly', 'ssh', 'console', '-a', app, '--machine', machine, '-C', f'setsid -f sh {DATA}/rekey.sh'])
+    shell(app, machine, f'setsid -f sh {DATA}/rekey.sh </dev/null >/dev/null 2>&1')
     return {'operation': 'rekey-start', 'app': app, 'machine': machine, 'written': True,
             'next': f'rekey_index.py finish --app {app} --machine {machine}'}
 

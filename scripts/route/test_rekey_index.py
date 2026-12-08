@@ -40,7 +40,7 @@ class Rekey(unittest.TestCase):
         self.assertEqual(machine.config['init']['cmd'], ['/app/supervise'])
         self.assertTrue(self.call(machine, 'start', True)['written'])
         self.assertEqual(machine.config['init']['cmd'], rekey.IDLE)
-        self.assertEqual(machine.calls[-1][-1], 'setsid -f sh /data/tantivy/rekey.sh')
+        self.assertIn('setsid -f sh /data/tantivy/rekey.sh </dev/null >/dev/null 2>&1', machine.calls[-1][-1])
 
     def test_start_refuses_an_unexpected_command(self):
         with self.assertRaisesRegex(rekey.route.Refused, 'unexpected command'):
