@@ -17,4 +17,5 @@ steps:
       set -eu
       python3 -W error::ResourceWarning -m unittest scripts.test_smoke_failures
       python3 -W error -m unittest scripts/route/test_slot_route.py
+      PYTHONPATH=scripts/route python3 -W error -m unittest scripts/route/test_rekey_index.py
       python3 -W error -m unittest scripts.test_release

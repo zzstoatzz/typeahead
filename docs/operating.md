@@ -116,9 +116,37 @@ jq -r .canonical_source_sha256 src/moderation-regexes.json
 Once the other slot runs the same image the two agree again and the flag is
 dropped.
 
-An image that changes the normalizer version, the plan version or the index
-format cannot be admitted against a serving slot on the old one. The admission
-compares all three, and there is no procedure for that case yet.
+An image that changes the normalizer version or the index format cannot be
+admitted against a serving slot on the old one. The admission compares both,
+and there is no procedure for that case yet.
+
+An image that changes the plan version needs the standby's index rewritten
+under the new plan. A slot whose index is on another plan answers not ready,
+so deploy the image to the standby, then rewrite its index while it is
+stopped. The rewrite reads every stored document, writes it again with the
+new keys into a new index beside the old one, merges that to one segment and
+puts it in place, keeping the old index as `index.<old plan version>`. It holds
+the old index's writer lock throughout and needs room for both indexes on the
+volume. `start` stops the standby's processes and launches the rewrite on the
+machine; `finish` reports progress until it has ended, then restores the
+supervisor:
+
+```sh
+uv run --no-project scripts/route/rekey_index.py start --app <standby app> --machine <id>
+uv run --no-project scripts/route/rekey_index.py start --app <standby app> --machine <id> --write
+uv run --no-project scripts/route/rekey_index.py finish --app <standby app> --machine <id>
+```
+
+The bridge's cursor is in the index, so the store catches the index up from
+where the rewrite read it. Name the new plan in every route command until both
+slots run it:
+
+```sh
+./scripts/route/slot_route.py standby --binary-sha256 <hash> --plan-version <plan version>
+```
+
+Once the other slot has been rewritten too, delete each slot's
+`/data/tantivy/index.<old plan version>`.
 
 An image that changes what an index document holds needs every document
 rewritten once. Pass `-e INDEX_RESYNC_AFTER=$(date +%s)` with the deploy to the
