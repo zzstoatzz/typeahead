@@ -350,7 +350,7 @@ pub struct Engine {
     writer: Mutex<Writer>,
     generation: RwLock<Arc<Generation>>,
     pub max_candidates: usize,
-    /// See `RELAX_AFTER_TERMS`.
+    /// See `RELAX_AFTER_TERMS`; 0 relaxes every longer prefix.
     pub relax_after_terms: usize,
     pub retrieval: RetrievalStrategy,
     pub max_segments: usize,
@@ -1166,7 +1166,8 @@ fn all(queries: Vec<Box<dyn Query>>) -> Box<dyn Query> {
 /// against the plan. A 5-character prefix expands to 46 terms at p99, and a
 /// common name prefix to tens of thousands, which took up to 1.1 s as a range.
 const RELAX_AFTER_TERMS: usize = 256;
-const RELAX_MAX_MISSES: u64 = 50;
+const RELAX_COST_RATIO: u64 = 128;
+const RELAX_WALK_TERMS: u64 = 4096;
 
 fn prefix_chars(plan: &Value) -> Result<usize> {
     Ok(plan["prefix_chars"]
@@ -1195,22 +1196,36 @@ fn key_held(keys: &HashSet<String>, value: &str, prefix_chars: usize) -> bool {
     }
 }
 /// Whether reading `short` and checking candidates is cheaper than the range
-/// from `start`: the range covers more than `limit` terms, and at least one
-/// in `RELAX_MAX_MISSES` of the documents under `short` falls in it. A range
-/// like "m-w-t-d7" over a few hundred terms under a key held by millions of
-/// documents would otherwise check thousands of candidates per answer.
+/// from `start`. A range costs about one postings read per term; reading
+/// `short` costs about one checked candidate per document under it that is
+/// not in the range, and a checked candidate costs several postings reads.
+/// So relax when terms × documents inside outweighs `RELAX_COST_RATIO` ×
+/// documents under `short`. The walk stops at `RELAX_WALK_TERMS`; a range
+/// still undecided there is relaxed, and the budget fallback covers a miss.
+/// "m-w-t-d7" (a few hundred handles under a key millions of spam handles
+/// hold) stays a range; "chris" (thousands of handles, each one document)
+/// is relaxed once a few thousand have been counted.
 fn relax_pays(searcher: &Searcher, field: Field, start: &str, short: &str, limit: usize) -> Result<bool> {
-    let (mut terms_seen, mut inside, mut under) = (0usize, 0u64, 0u64);
+    let mut under = 0u64;
+    for segment in searcher.segment_readers() {
+        under += u64::from(segment.inverted_index(field)?.doc_freq(&Term::from_field_text(field, short))?);
+    }
+    let (mut terms_seen, mut inside) = (0u64, 0u64);
     for segment in searcher.segment_readers() {
         let index = segment.inverted_index(field)?;
-        under += u64::from(index.doc_freq(&Term::from_field_text(field, short))?);
         let mut terms = index.terms().range().ge(start.as_bytes()).lt(range_end(start)).into_stream()?;
-        while terms_seen <= limit && terms.advance() {
+        while terms.advance() {
             terms_seen += 1;
             inside += u64::from(terms.value().doc_freq);
+            if terms_seen > limit as u64 && terms_seen.saturating_mul(inside) >= RELAX_COST_RATIO.saturating_mul(under) {
+                return Ok(true);
+            }
+            if terms_seen >= RELAX_WALK_TERMS {
+                return Ok(terms_seen > limit as u64);
+            }
         }
     }
-    Ok(terms_seen > limit && inside.saturating_mul(RELAX_MAX_MISSES) >= under)
+    Ok(false)
 }
 /// A query key as the normalizer's plan gives it. An actor holds the prefixes
 /// of a handle, domain suffix or word up to `prefix_chars` codepoints, and the
@@ -1231,7 +1246,7 @@ fn plan_key(
     if let Some(limit) = relax_after {
         let colon = value.find(':').unwrap() + 1;
         let short = &value[..value[colon..].char_indices().nth(prefix_chars).map_or(value.len(), |(i, _)| colon + i)];
-        if relax_pays(searcher, field, &start, short, limit)? {
+        if limit == 0 || relax_pays(searcher, field, &start, short, limit)? {
             return Ok((key_term(field, short), true));
         }
     }
