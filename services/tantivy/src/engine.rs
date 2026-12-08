@@ -1166,6 +1166,7 @@ fn all(queries: Vec<Box<dyn Query>>) -> Box<dyn Query> {
 /// against the plan. A 5-character prefix expands to 46 terms at p99, and a
 /// common name prefix to tens of thousands, which took up to 1.1 s as a range.
 const RELAX_AFTER_TERMS: usize = 256;
+const RELAX_MAX_MISSES: u64 = 50;
 
 fn prefix_chars(plan: &Value) -> Result<usize> {
     Ok(plan["prefix_chars"]
@@ -1193,19 +1194,23 @@ fn key_held(keys: &HashSet<String>, value: &str, prefix_chars: usize) -> bool {
         Some(start) => keys.iter().any(|key| key.starts_with(&start)),
     }
 }
-fn terms_beyond(searcher: &Searcher, field: Field, start: &str, limit: usize) -> Result<bool> {
-    let mut seen = 0;
+/// Whether reading `short` and checking candidates is cheaper than the range
+/// from `start`: the range covers more than `limit` terms, and at least one
+/// in `RELAX_MAX_MISSES` of the documents under `short` falls in it. A range
+/// like "m-w-t-d7" over a few hundred terms under a key held by millions of
+/// documents would otherwise check thousands of candidates per answer.
+fn relax_pays(searcher: &Searcher, field: Field, start: &str, short: &str, limit: usize) -> Result<bool> {
+    let (mut terms_seen, mut inside, mut under) = (0usize, 0u64, 0u64);
     for segment in searcher.segment_readers() {
         let index = segment.inverted_index(field)?;
+        under += u64::from(index.doc_freq(&Term::from_field_text(field, short))?);
         let mut terms = index.terms().range().ge(start.as_bytes()).lt(range_end(start)).into_stream()?;
-        while terms.advance() {
-            seen += 1;
-            if seen > limit {
-                return Ok(true);
-            }
+        while terms_seen <= limit && terms.advance() {
+            terms_seen += 1;
+            inside += u64::from(terms.value().doc_freq);
         }
     }
-    Ok(false)
+    Ok(terms_seen > limit && inside.saturating_mul(RELAX_MAX_MISSES) >= under)
 }
 /// A query key as the normalizer's plan gives it. An actor holds the prefixes
 /// of a handle, domain suffix or word up to `prefix_chars` codepoints, and the
@@ -1224,10 +1229,10 @@ fn plan_key(
         return Ok((key_term(field, value), false));
     };
     if let Some(limit) = relax_after {
-        if terms_beyond(searcher, field, &start, limit)? {
-            let colon = value.find(':').unwrap() + 1;
-            let short = value[colon..].char_indices().nth(prefix_chars).map_or(value.len(), |(i, _)| colon + i);
-            return Ok((key_term(field, &value[..short]), true));
+        let colon = value.find(':').unwrap() + 1;
+        let short = &value[..value[colon..].char_indices().nth(prefix_chars).map_or(value.len(), |(i, _)| colon + i)];
+        if relax_pays(searcher, field, &start, short, limit)? {
+            return Ok((key_term(field, short), true));
         }
     }
     Ok((
