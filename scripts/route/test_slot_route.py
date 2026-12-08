@@ -454,6 +454,21 @@ class StoreToStore(unittest.TestCase):
         self.assertEqual((gates['canonical_rules_source_sha256'], gates['rules_compared_with_serving']), ('9' * 64, False))
         self.assertEqual(world.bucket.record()['current']['origin'], SLOT_B)
 
+    def test_a_changed_plan_is_admitted_only_when_its_version_is_named(self):
+        world = self.world_on_a()
+        world.slots[SLOT_B] = Slot(store_b_status(plan_version='short-prefix-groups-v1'))
+        self.refused(world, 'on the serving slot', origin=SLOT_B)
+        self.refused(world, 'named with --plan-version', origin=SLOT_B, plan_version='other-plan')
+        report = world.cutover(origin=SLOT_B, plan_version='short-prefix-groups-v1')
+        gates = report['admission']['gates']
+        self.assertEqual((gates['plan_version'], gates['plan_compared_with_serving']), ('short-prefix-groups-v1', False))
+        self.assertEqual(world.bucket.record()['current']['origin'], SLOT_B)
+
+    def test_naming_a_plan_version_does_not_admit_a_slot_on_another_plan(self):
+        world = self.world_on_a()
+        self.refused(world, 'named with --plan-version', origin=SLOT_B, plan_version='short-prefix-groups-v1')
+        self.assertIs(world.cutover(origin=SLOT_B)['admission']['gates']['plan_compared_with_serving'], True)
+
     def test_a_changed_account_count_is_admitted_only_when_the_count_is_named(self):
         world = self.world_on_a()
         swept = store_b_status()['actor_count'] * 3 // 4

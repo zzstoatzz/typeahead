@@ -198,7 +198,7 @@ def is_count(value):
     return type(value) is int and value >= 0
 
 
-def admit(candidate_origin, candidate, serving_target, serving, binary_sha256, now, serving_unhealthy=False, rules_sha256=None, actor_count=None):
+def admit(candidate_origin, candidate, serving_target, serving, binary_sha256, now, serving_unhealthy=False, rules_sha256=None, actor_count=None, plan_version=None):
     """Decide whether a store-fed slot may take the route from `serving_target`.
 
     Returns the candidate's route identity (everything but the admission
@@ -213,6 +213,10 @@ def admit(candidate_origin, candidate, serving_target, serving, binary_sha256, n
     `rules_sha256` is for an image that changes the moderation rules' source:
     the candidate must report exactly that hash, and is not required to match
     the serving slot's.
+
+    `plan_version` is for an image that changes the query plan: the candidate
+    must report exactly that plan version, and is not required to match the
+    serving slot's.
 
     `actor_count` is for a slot whose accounts were removed or added on
     purpose: the candidate must hold that many within the tolerance, and is
@@ -266,6 +270,9 @@ def admit(candidate_origin, candidate, serving_target, serving, binary_sha256, n
     for key in ('normalize_version', 'plan_version', 'pds_scope_version', 'pds_scope_policy'):
         if not ours.get(key):
             reasons.append(f'candidate does not report {key}')
+        elif key == 'plan_version' and plan_version is not None:
+            if ours[key] != plan_version:
+                reasons.append(f'candidate plan_version is {ours[key]!r}, not the {plan_version!r} named with --plan-version')
         elif compared and ours.get(key) != theirs.get(key):
             reasons.append(f'{key} is {ours.get(key)!r} on the candidate and {theirs.get(key)!r} on the serving slot')
 
@@ -366,6 +373,7 @@ def admit(candidate_origin, candidate, serving_target, serving, binary_sha256, n
         'source_observation_revision': ours['source_observation_revision'],
         'normalize_version': ours['normalize_version'],
         'plan_version': ours['plan_version'],
+        'plan_compared_with_serving': compared and plan_version is None,
         'actor_count': actors,
         'serving_actor_count': their_actors,
         'actor_count_compared_with_serving': compared and actor_count is None,
@@ -378,10 +386,10 @@ def admit(candidate_origin, candidate, serving_target, serving, binary_sha256, n
     return identity, gates
 
 
-def plan_cutover(record, candidate_origin, candidate, serving, binary_sha256, now, serving_unhealthy=False, rules_sha256=None, actor_count=None):
+def plan_cutover(record, candidate_origin, candidate, serving, binary_sha256, now, serving_unhealthy=False, rules_sha256=None, actor_count=None, plan_version=None):
     """The admission document and the record that would replace `record`."""
     validate_record(record)
-    identity, gates = admit(candidate_origin, candidate, record['current'], serving, binary_sha256, now, serving_unhealthy, rules_sha256, actor_count)
+    identity, gates = admit(candidate_origin, candidate, record['current'], serving, binary_sha256, now, serving_unhealthy, rules_sha256, actor_count, plan_version)
     admission = {
         'schema_version': 1,
         'kind': 'store-slot-route-admission',
@@ -516,12 +524,12 @@ def switch(store, etag, before, after, *, get=http_get, sleep=time.sleep, clock=
     return written
 
 
-def cutover(store, candidate_origin, binary_sha256, *, write, serving_unhealthy=False, rules_sha256=None, actor_count=None, now=None, get=http_get, **timing):
+def cutover(store, candidate_origin, binary_sha256, *, write, serving_unhealthy=False, rules_sha256=None, actor_count=None, plan_version=None, now=None, get=http_get, **timing):
     record, etag = read_record(store)
     validate_record(record)
     now = int(time.time()) if now is None else now
     admission, after = plan_cutover(
-        record, candidate_origin, observe(candidate_origin, get), observe(record['current']['origin'], get), binary_sha256, now, serving_unhealthy, rules_sha256, actor_count
+        record, candidate_origin, observe(candidate_origin, get), observe(record['current']['origin'], get), binary_sha256, now, serving_unhealthy, rules_sha256, actor_count, plan_version
     )
     report = {'operation': 'cutover', 'written': False, 'expected_etag': etag, 'admission': admission, 'route': after}
     if not write:
@@ -560,7 +568,7 @@ def serving_route(get):
     return validate_target(json.loads(raw))
 
 
-def standby(binary_sha256=None, *, rules_sha256=None, actor_count=None, now=None, get=http_get):
+def standby(binary_sha256=None, *, rules_sha256=None, actor_count=None, plan_version=None, now=None, get=http_get):
     """Whether each store slot that is not serving could take the route right now.
 
     It runs the cutover's admission, as a failover when the serving slot is
@@ -580,7 +588,7 @@ def standby(binary_sha256=None, *, rules_sha256=None, actor_count=None, now=None
             expected, source = serving_target['binary_sha256'], 'serving route'
         try:
             observed = observe(origin, get)
-            identity, gates = admit(origin, observed, serving_target, serving, expected, int(time.time()) if now is None else now, bool(serving_reasons), rules_sha256, actor_count)
+            identity, gates = admit(origin, observed, serving_target, serving, expected, int(time.time()) if now is None else now, bool(serving_reasons), rules_sha256, actor_count, plan_version)
             slots.append({'origin': origin, 'fit': True, 'cutover_needs_serving_slot_unhealthy': bool(serving_reasons),
                           'binary_sha256_expected_from': source, 'target': identity, 'gates': gates})
         except Refused as refusal:
@@ -591,16 +599,21 @@ def standby(binary_sha256=None, *, rules_sha256=None, actor_count=None, now=None
     }
 
 
-def check(candidate_origin, binary_sha256, *, serving_unhealthy=False, rules_sha256=None, actor_count=None, now=None, get=http_get):
+def check(candidate_origin, binary_sha256, *, serving_unhealthy=False, rules_sha256=None, actor_count=None, plan_version=None, now=None, get=http_get):
     serving_target = serving_route(get)
     now = int(time.time()) if now is None else now
-    identity, gates = admit(candidate_origin, observe(candidate_origin, get), serving_target, observe(serving_target['origin'], get), binary_sha256, now, serving_unhealthy, rules_sha256, actor_count)
+    identity, gates = admit(candidate_origin, observe(candidate_origin, get), serving_target, observe(serving_target['origin'], get), binary_sha256, now, serving_unhealthy, rules_sha256, actor_count, plan_version)
     return {'operation': 'check', 'written': False, 'serving': serving_target, 'target': identity, 'gates': gates}
 
 
 RULES_HELP = (
     "for an image that changes the moderation rules' source: the hash the candidate must report "
     '(canonical_source_sha256 in src/moderation-regexes.json), in place of matching the serving slot'
+)
+
+PLAN_HELP = (
+    'for an image that changes the query plan: the plan_version the candidate must report, '
+    'in place of matching the serving slot'
 )
 
 ACTORS_HELP = (
@@ -622,6 +635,7 @@ def build_parser():
         )
         command.add_argument('--rules-sha256', help=RULES_HELP)
         command.add_argument('--actor-count', type=int, help=ACTORS_HELP)
+        command.add_argument('--plan-version', help=PLAN_HELP)
         if name == 'cutover':
             command.add_argument('--write', action='store_true')
     commands.add_parser('rollback').add_argument('--write', action='store_true')
@@ -631,6 +645,7 @@ def build_parser():
     )
     standby_command.add_argument('--rules-sha256', help=RULES_HELP)
     standby_command.add_argument('--actor-count', type=int, help=ACTORS_HELP)
+    standby_command.add_argument('--plan-version', help=PLAN_HELP)
     return parser
 
 
@@ -638,11 +653,11 @@ def main(argv=None, get=http_get, now=None):
     args = build_parser().parse_args(argv)
     try:
         if args.command == 'check':
-            report = check(args.origin, args.binary_sha256, serving_unhealthy=args.serving_slot_unhealthy, rules_sha256=args.rules_sha256, actor_count=args.actor_count, now=now, get=get)
+            report = check(args.origin, args.binary_sha256, serving_unhealthy=args.serving_slot_unhealthy, rules_sha256=args.rules_sha256, actor_count=args.actor_count, plan_version=args.plan_version, now=now, get=get)
         elif args.command == 'standby':
-            report = standby(args.binary_sha256, rules_sha256=args.rules_sha256, actor_count=args.actor_count, now=now, get=get)
+            report = standby(args.binary_sha256, rules_sha256=args.rules_sha256, actor_count=args.actor_count, plan_version=args.plan_version, now=now, get=get)
         elif args.command == 'cutover':
-            report = cutover(R2(os.environ), args.origin, args.binary_sha256, write=args.write, serving_unhealthy=args.serving_slot_unhealthy, rules_sha256=args.rules_sha256, actor_count=args.actor_count)
+            report = cutover(R2(os.environ), args.origin, args.binary_sha256, write=args.write, serving_unhealthy=args.serving_slot_unhealthy, rules_sha256=args.rules_sha256, actor_count=args.actor_count, plan_version=args.plan_version)
         else:
             report = rollback(R2(os.environ), write=args.write)
     except Refused as refusal:
