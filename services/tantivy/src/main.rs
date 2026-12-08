@@ -189,9 +189,14 @@ async fn run() -> Result<()> {
                 .get("concurrency")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(4);
+            let admission_wait = std::time::Duration::from_millis(
+                args.get("admission-wait-ms")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(250),
+            );
             engine.recount_stale_coverage()?;
             engine.start_pending_merges()?;
-            server::serve(Arc::new(engine), listen, admin, concurrency).await?;
+            server::serve(Arc::new(engine), listen, admin, concurrency, admission_wait).await?;
         }
         "query" => {
             let engine = Engine::open(data, memory)?;

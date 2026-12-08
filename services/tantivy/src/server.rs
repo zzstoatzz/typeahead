@@ -21,11 +21,18 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+/// A search answers within this long of arriving, waiting for a thread included.
+const SEARCH_DEADLINE: Duration = Duration::from_millis(2500);
+/// Past the deadline, how long the handler waits for the engine to notice it
+/// before answering anyway.
+const DEADLINE_GRACE: Duration = Duration::from_millis(100);
 #[derive(Clone)]
 struct App {
     engine: Arc<Engine>,
     admission: Arc<Semaphore>,
+    admission_wait: Duration,
     admin_secret: Option<Arc<String>>,
     binary_sha256: Arc<String>,
     configured_concurrency: usize,
@@ -111,6 +118,10 @@ fn failure(error: Error) -> Response {
             StatusCode::SERVICE_UNAVAILABLE,
             json!({"error":"search admission exhausted"}),
         ),
+        Error::Deadline => response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"error":"SearchDeadlineExceeded"}),
+        ),
         Error::NotReady => response(
             StatusCode::SERVICE_UNAVAILABLE,
             json!({"error":"not ready"}),
@@ -120,6 +131,13 @@ fn failure(error: Error) -> Response {
             json!({"error":"search storage failure"}),
         ),
     }
+}
+/// A search thread, waiting up to `admission_wait` for one to come free.
+async fn admit(app: &App) -> Result<OwnedSemaphorePermit, Response> {
+    acquire(&app.admission, app.admission_wait).await.ok_or_else(|| failure(Error::Busy))
+}
+async fn acquire(admission: &Arc<Semaphore>, wait: Duration) -> Option<OwnedSemaphorePermit> {
+    tokio::time::timeout(wait, admission.clone().acquire_owned()).await.ok()?.ok()
 }
 fn params(values: &HashMap<String, String>, name: &str) -> Option<String> {
     values.get(name).filter(|s| !s.is_empty()).cloned()
@@ -134,6 +152,7 @@ async fn debug_search(
     search_impl(app, values, true).await
 }
 async fn search_impl(app: App, values: HashMap<String, String>, debug: bool) -> Response {
+    let deadline = Instant::now() + SEARCH_DEADLINE;
     let q = match values.get("q").or_else(|| values.get("term")) {
         Some(q) if !q.trim().is_empty() => q.clone(),
         _ => return failure(Error::Invalid("missing or empty q parameter".into())),
@@ -192,25 +211,26 @@ async fn search_impl(app: App, values: HashMap<String, String>, debug: bool) -> 
     };
     let pds_first = mode == Some("pds_first");
     let preferred_ack = preferred.clone();
-    let permit = match app.admission.clone().try_acquire_owned() {
-        Ok(p) => p,
-        Err(_) => return failure(Error::Busy),
+    let permit = match admit(&app).await {
+        Ok(permit) => permit,
+        Err(busy) => return busy,
     };
     let engine = app.engine.clone();
     let debug_q = q.clone();
     let start = Instant::now();
     let job = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        engine.search(
+        engine.search_until(
             &q,
             limit,
             pds.as_deref(),
             preferred.as_deref(),
             pds_first,
             boost,
+            Some(deadline),
         )
     });
-    let result = match tokio::time::timeout(Duration::from_millis(2500), job).await {
+    let result = match tokio::time::timeout_at((deadline + DEADLINE_GRACE).into(), job).await {
         Ok(Ok(Ok(result))) => result,
         Ok(Ok(Err(error))) => return failure(error),
         Ok(Err(_)) => return failure(Error::Storage("search task failed".into())),
@@ -279,16 +299,17 @@ async fn actors(State(app): State<App>, Query(pairs): Query<Vec<(String, String)
             "1..{MAX_ACTORS} actor parameters required"
         )));
     }
-    let permit = match app.admission.clone().try_acquire_owned() {
+    let deadline = Instant::now() + SEARCH_DEADLINE;
+    let permit = match admit(&app).await {
         Ok(permit) => permit,
-        Err(_) => return failure(Error::Busy),
+        Err(busy) => return busy,
     };
     let engine = app.engine.clone();
     let job = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         engine.actors(&wanted)
     });
-    let found = match tokio::time::timeout(Duration::from_millis(2500), job).await {
+    let found = match tokio::time::timeout_at(deadline.into(), job).await {
         Ok(Ok(Ok(found))) => found,
         Ok(Ok(Err(error))) => return failure(error),
         Ok(Err(_)) => return failure(Error::Storage("actor read task failed".into())),
@@ -379,7 +400,7 @@ async fn status(State(app): State<App>) -> Response {
     value["instance_id"] = json!(app.instance_id.as_ref().map(|value| value.as_str()));
     value["binary_sha256"] = json!(app.binary_sha256.as_str());
     value["retrieval_strategy"] = json!(app.engine.retrieval.name());
-    value["query_config"] = json!({"retrieval_strategy":app.engine.retrieval.name(),"max_candidates":app.engine.max_candidates,"max_segments":app.engine.max_segments,"allow_partial":app.engine.allow_partial,"allow_stale":app.engine.allow_stale,"max_sync_lag_s":app.engine.max_sync_lag_s,"concurrency":app.configured_concurrency,"merge":app.engine.merge_settings()});
+    value["query_config"] = json!({"retrieval_strategy":app.engine.retrieval.name(),"max_candidates":app.engine.max_candidates,"max_segments":app.engine.max_segments,"allow_partial":app.engine.allow_partial,"allow_stale":app.engine.allow_stale,"max_sync_lag_s":app.engine.max_sync_lag_s,"concurrency":app.configured_concurrency,"admission_wait_ms":app.admission_wait.as_millis() as u64,"merge":app.engine.merge_settings()});
     value["ready"] = json!(app.engine.generation_ready(&g));
     value["segments"] = json!(g.searcher.segment_readers().len());
     let stored = |count: fn(&tantivy::SegmentReader) -> u32| -> u64 {
@@ -611,6 +632,7 @@ pub async fn serve(
     listen: SocketAddr,
     admin: Option<SocketAddr>,
     concurrency: usize,
+    admission_wait: Duration,
 ) -> crate::Result<()> {
     if concurrency == 0 || concurrency > 32 {
         return Err(Error::Invalid("search concurrency must be1..32".into()));
@@ -625,6 +647,7 @@ pub async fn serve(
     let app = App {
         engine,
         admission: Arc::new(Semaphore::new(concurrency)),
+        admission_wait,
         admin_secret: secret,
         binary_sha256: Arc::new(executable_sha256()?),
         configured_concurrency: concurrency,
@@ -689,4 +712,30 @@ pub async fn serve(
         })
         .await
         .map_err(Error::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_request_waits_for_a_search_thread_before_it_is_turned_away() {
+        let admission = Arc::new(Semaphore::new(1));
+        let held = admission.clone().acquire_owned().await.unwrap();
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            drop(held);
+        });
+        assert!(acquire(&admission, Duration::from_millis(500)).await.is_some());
+        release.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_request_is_turned_away_when_no_thread_frees_in_time() {
+        let admission = Arc::new(Semaphore::new(1));
+        let _held = admission.clone().acquire_owned().await.unwrap();
+        let started = Instant::now();
+        assert!(acquire(&admission, Duration::from_millis(40)).await.is_none());
+        assert!(started.elapsed() >= Duration::from_millis(40));
+    }
 }

@@ -814,10 +814,26 @@ impl Engine {
         pds_first: bool,
         boost: Option<f32>,
     ) -> Result<SearchResult> {
+        self.search_until(q, limit, pds, preference, pds_first, boost, None)
+    }
+    /// A search that gives up with `Error::Deadline` once `deadline` passes,
+    /// checked before each candidate and each stored-document read, so a
+    /// timed-out request stops holding its search thread.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_until(
+        &self,
+        q: &str,
+        limit: usize,
+        pds: Option<&str>,
+        preference: Option<&str>,
+        pds_first: bool,
+        boost: Option<f32>,
+        deadline: Option<Instant>,
+    ) -> Result<SearchResult> {
         // A relaxed key can visit more candidates than the range it stands
         // for; when that runs out of budget the ranges answer instead.
-        match self.search_with(q, limit, pds, preference, pds_first, boost, Some(self.relax_after_terms)) {
-            Err(Error::Budget) => self.search_with(q, limit, pds, preference, pds_first, boost, None),
+        match self.search_with(q, limit, pds, preference, pds_first, boost, Some(self.relax_after_terms), deadline) {
+            Err(Error::Budget) => self.search_with(q, limit, pds, preference, pds_first, boost, None, deadline),
             result => result,
         }
     }
@@ -831,6 +847,7 @@ impl Engine {
         pds_first: bool,
         boost: Option<f32>,
         relax_after: Option<usize>,
+        deadline: Option<Instant>,
     ) -> Result<SearchResult> {
         let generation = self.snapshot();
         if !self.generation_ready(&generation) {
@@ -880,6 +897,7 @@ impl Engine {
         let mut budget = Budget {
             remaining: self.max_candidates,
             visited: 0,
+            deadline,
         };
         let mut scorers_opened = 0;
         let mut rank_head_reads = 0;
@@ -890,6 +908,9 @@ impl Engine {
         let mut moderation_ns = 0;
         let mut hydrate = |address| {
             let start = Instant::now();
+            if deadline.is_some_and(|deadline| start >= deadline) {
+                return Err(Error::Deadline);
+            }
             let actor = self.fields.hydrate(&generation.searcher, address)?;
             hydration_ns += start.elapsed().as_nanos();
             hydrated_candidates += 1;
@@ -1105,11 +1126,15 @@ struct Candidate {
 struct Budget {
     remaining: usize,
     visited: usize,
+    deadline: Option<Instant>,
 }
 impl Budget {
     fn visit(&mut self) -> Result<()> {
         if self.remaining == 0 {
             return Err(Error::Budget);
+        }
+        if self.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(Error::Deadline);
         }
         self.remaining -= 1;
         self.visited += 1;

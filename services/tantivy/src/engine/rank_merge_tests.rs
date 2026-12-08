@@ -204,7 +204,7 @@ fn a_relaxed_long_prefix_answers_exactly_what_its_range_does() {
     assert!(ranges[16].is_empty());
     // a relaxed key that runs out of candidates falls back to its range
     engine.max_candidates = 30;
-    assert!(matches!(engine.search_with("christop", 100, None, None, false, None, Some(0)), Err(Error::Budget)));
+    assert!(matches!(engine.search_with("christop", 100, None, None, false, None, Some(0), None), Err(Error::Budget)));
     assert_eq!(search(&engine, "christop"), ranges[3]);
 }
 
@@ -558,4 +558,19 @@ fn only_alphanumeric_extensions_are_accepted_for_warming() {
     engine.warm_segment_files(vec!["term".into(), "idx".into()]).unwrap();
     apply(&engine, vec![row(1000)], None);
     assert_eq!(engine.snapshot().searcher.segment_readers().len(), 2);
+}
+
+#[test]
+fn a_search_past_its_deadline_stops_and_one_before_it_answers_the_same() {
+    let (_directory, engine, _rows) = fixture(4);
+    let run = |deadline| engine.search_until("needle", 50, None, None, false, None, deadline);
+    let passed = Instant::now();
+    assert!(matches!(run(Some(passed)), Err(Error::Deadline)));
+    let plain = engine.search("needle", 50, None, None, false, None).unwrap();
+    let timed = run(Some(Instant::now() + std::time::Duration::from_secs(60))).unwrap();
+    assert!(!plain.actors.is_empty());
+    assert_eq!(
+        plain.actors.iter().map(|a| &a.did).collect::<Vec<_>>(),
+        timed.actors.iter().map(|a| &a.did).collect::<Vec<_>>()
+    );
 }

@@ -11,6 +11,7 @@ pub enum Error {
     Conflict(String),
     Budget,
     Busy,
+    Deadline,
     NotReady,
     Storage(String),
 }
@@ -20,6 +21,7 @@ impl fmt::Display for Error {
             Self::Invalid(s) | Self::Conflict(s) | Self::Storage(s) => write!(f, "{s}"),
             Self::Budget => write!(f, "SearchBudgetExceeded"),
             Self::Busy => write!(f, "search unavailable"),
+            Self::Deadline => write!(f, "SearchDeadlineExceeded"),
             Self::NotReady => write!(f, "not ready"),
         }
     }

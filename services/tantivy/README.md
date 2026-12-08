@@ -129,7 +129,7 @@ supervisor owns full-source hash verification, storage budgets and teardown.
 ## Serve
 
 ```sh
-typeahead-tantivy serve --data /data/tantivy --listen 0.0.0.0:8080 --admin-listen 127.0.0.1:8081 --concurrency 4 --max-candidates 10000 --writer-memory-mb 128
+typeahead-tantivy serve --data /data/tantivy --listen 0.0.0.0:8080 --admin-listen 127.0.0.1:8081 --concurrency 4 --admission-wait-ms 250 --max-candidates 10000 --writer-memory-mb 128
 ```
 
 Public GET routes:
@@ -188,10 +188,14 @@ means all source actors were included, not that all hosting metadata is usable. 
 `prefer_pds=host&preference=pds_first` or `prefer_pds=host&boost=N` are independent
 ranking alternatives; exact handles still have priority.
 
-Admission is fail-fast with four search tasks by default. Query UTF-8 input is
+Four searches run at once by default (`--concurrency`). A request waits up to
+`--admission-wait-ms` (250) for one to finish before it is answered 503
+`search admission exhausted`. Query UTF-8 input is
 bounded to 512 bytes; canonical normalization/key budgets remain explicit. Limits
-are clamped to 1..100. Searches receive a 2.5-second HTTP deadline; timed-out
-blocking work retains its admission permit until it actually finishes. The
+are clamped to 1..100. A search must answer within 2.5 seconds of arriving, its
+wait included. The engine checks that deadline before each candidate and each
+stored-document read, so a search past it stops, answers 503
+`SearchDeadlineExceeded` and frees its place for the next request. The
 candidate budget counts scorer-emitted documents, including stale/deleted matches.
 Budget/deadline exhaustion returns an explicit 503, never a false empty answer.
 Internal Tantivy scorer construction/seek work is not claimed to be an unconditional
