@@ -16,6 +16,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tantivy::collector::TopDocs;
+use tantivy::directory::{Advice, MmapDirectory};
 use tantivy::columnar::StrColumn;
 use tantivy::merge_policy::{LogMergePolicy, NoMergePolicy};
 use tantivy::query::{BooleanQuery, EmptyQuery, EnableScoring, Occur, Query, RangeQuery, TermQuery, TermSetQuery};
@@ -382,7 +383,17 @@ impl Engine {
         check_format(&index)?;
         let fields = Fields::from_index(&index)?;
         let metadata = load_metadata(&index)?;
-        let reader = index
+        // Searches read the index at random. Without this hint every cold
+        // page fault reads ahead around it (512 KiB on the slot volume), and
+        // one client saturated the disk (docs/investigations/
+        // 2026-12-09-read-amplification.md). The writer keeps the default so
+        // merges still read sequentially.
+        let search_index = Index::open(MmapDirectory::open_with_madvice(
+            data.join("index"),
+            Advice::Random,
+        )
+        .map_err(|e| Error::Storage(format!("open index for search: {e}")))?)?;
+        let reader = search_index
             .reader_builder()
             .reload_policy(ReloadPolicy::Manual)
             .try_into()?;
