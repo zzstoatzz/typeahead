@@ -575,3 +575,53 @@ fn a_search_past_its_deadline_stops_and_one_before_it_answers_the_same() {
         timed.actors.iter().map(|a| &a.did).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn at_equal_scores_an_account_with_a_profile_comes_first_and_an_exact_handle_still_wins() {
+    // DIDs order the profile-less hosts ahead of the people, as they do for
+    // colibri.social; equal scores used to be broken by DID alone.
+    let (_directory, engine) = small_index(&[
+        ("did:fixture:a1", "c-1.space.test", "", 0.0),
+        ("did:fixture:a2", "c-2.space.test", "", 0.0),
+        ("did:fixture:a3", "c-3.space.test", "", 0.0),
+        ("did:fixture:a4", "c-4.space.test", "", 0.0),
+        ("did:fixture:b1", "space.test", "", 0.0),
+        ("did:fixture:p1", "ari.space.test", "Ari", 0.0),
+        ("did:fixture:p2", "csd.space.test", "Csd", 0.0),
+        ("did:fixture:z1", "big.space.test", "", 30.0),
+    ]);
+    let handles = |q: &str, limit: usize| {
+        engine
+            .search(q, limit, None, None, false, None)
+            .unwrap()
+            .actors
+            .into_iter()
+            .map(|a| a.handle)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(handles("space.test", 4), ["space.test", "big.space.test", "ari.space.test", "csd.space.test"]);
+    // a higher score still beats a profile
+    assert_eq!(handles("space.test", 2), ["space.test", "big.space.test"]);
+    // an exact handle with no profile is first whatever its score
+    assert_eq!(handles("c-3.space.test", 1), ["c-3.space.test"]);
+    // without a profile among them, ties keep DID order
+    assert_eq!(&handles("space.test", 8)[4..], ["c-1.space.test", "c-2.space.test", "c-3.space.test", "c-4.space.test"]);
+}
+
+#[test]
+fn the_rank_key_orders_score_then_profile_then_did() {
+    let actor = |did: &str, name: &str, score: f32| -> Actor {
+        serde_json::from_value(json!({"did":did,"handle":"x.test","display_name":name,"quality_score":score,"version":1,"labels":[]})).unwrap()
+    };
+    let mut keys = vec![
+        actor("did:fixture:b", "", 1.0).rank(),
+        actor("did:fixture:a", "", 1.0).rank(),
+        actor("did:fixture:c", "C", 1.0).rank(),
+        actor("did:fixture:d", "", 2.0).rank(),
+    ];
+    keys.sort();
+    let dids = keys.iter().map(|k| k.split_once('|').unwrap().1).collect::<Vec<_>>();
+    assert_eq!(dids, ["did:fixture:d", "did:fixture:c", "did:fixture:a", "did:fixture:b"]);
+    assert_eq!(rank_score(&keys[0]), 2.0);
+    assert_eq!(rank_score(&keys[1]), 1.0);
+}

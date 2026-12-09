@@ -37,7 +37,7 @@ class AdapterTests(unittest.TestCase):
         for raw,expected in cases.items():
             self.assertEqual(plan('actor',display=raw)['normalized_display'],expected,raw)
         self.assertEqual(lib.ta_normalizer_version(),b'v2-cjk-bigram')
-        self.assertEqual(lib.ta_plan_version(),b'short-prefix-groups-v1')
+        self.assertEqual(lib.ta_plan_version(),b'short-prefix-groups-profile-rank-v1')
 
     def test_sanitize_is_native_and_unsupported_is_explicit(self):
         self.assertEqual(plan('query',q='FOO_\\%"BAR')['normalized'],'foobar')
