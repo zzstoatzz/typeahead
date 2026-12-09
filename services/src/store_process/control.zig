@@ -581,7 +581,7 @@ pub const Controller = struct {
     fn identityBacklog(self: *Controller, arena: Allocator) !usize {
         const store = try self.owner.acquire();
         defer self.owner.release();
-        return (try store_mod.read.timed(store.db(), arena, .identity, null, self.owner.now(), self.options.request_backlog)).len;
+        return (try store.identityDue(arena, self.owner.now(), self.options.request_backlog)).len;
     }
 
     fn requestsPoll(self: *Controller) !bool {

@@ -316,6 +316,12 @@ pub const Store = struct {
         return keys.timedBound(buf, range.prefix(), self.floors.get(range));
     }
 
+    /// Identity queue entries due by `until`, oldest first, at most `limit`,
+    /// read from the range's floor as of the last commit.
+    pub fn identityDue(self: *Store, arena: std.mem.Allocator, until: u64, limit: usize) ![]const read.Timed {
+        return read.timedFrom(self.db(), arena, Timed.identity.prefix(), self.floors.get(.identity), until, limit);
+    }
+
     pub fn diskUsage(self: *Store) !maintain.Disk {
         return maintain.disk(self.gpa, self.handle.io, self.handle.dir);
     }

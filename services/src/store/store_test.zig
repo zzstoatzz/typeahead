@@ -551,6 +551,27 @@ test "a lease reads its queue from the first time an entry can have, not from ti
     try batch.commit();
 }
 
+test "the identity backlog is counted from the floor, not from time 0" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    for ([_][]const u8{ alice, bob }) |did| _ = try f.apply(t0, .{ .identity_enqueue = .{ .did = did, .reason = .identity } });
+    _ = try f.apply(t0 + 30, .{ .identity_lease = .{ .limit = 5 } });
+    // A lease that finds nothing due moves the floor past its time.
+    _ = try f.apply(t0 + 35, .{ .identity_lease = .{ .limit = 5 } });
+    _ = try f.apply(t0 + 40, .{ .identity_enqueue = .{ .did = carol, .reason = .identity } });
+    try testing.expectEqual(@as(usize, 1), (try f.store.identityDue(f.arena.allocator(), t0 + 50, 10)).len);
+
+    // A key no lease leaves behind, put back by hand below the floor: a
+    // count that still walked the dead range from time 0 would include it.
+    var key: keys.Buf = undefined;
+    try f.store.db().put(try keys.timed(&key, .identity, t0 + 5, "did:plc:ghost"), "");
+    try f.store.db().commit();
+    const due = try f.store.identityDue(f.arena.allocator(), t0 + 50, 10);
+    try testing.expectEqual(@as(usize, 1), due.len);
+    try testing.expectEqualStrings(carol, due[0].did);
+    try testing.expectEqual(@as(usize, 2), (try f.store.timed(f.arena.allocator(), .identity, null, t0 + 50, 10)).len);
+}
+
 test "an entry queued for a time before the last lease is still leased" {
     var f = try Fixture.init(.{});
     defer f.deinit();
