@@ -9,9 +9,11 @@ This isolated adapter imports the existing Zig modules directly:
 
 There is no independent Rust normalization implementation or experimental
 NFKC fallback. `normalize_version` is `v2-cjk-bigram`; the distinct
-`plan_version` is `short-prefix-groups-v1`: the actor indexes prefixes of up to
-four codepoints plus whole values, and the engine answers longer prefixes as
-dictionary ranges. Both versions must be recorded in the built
+`plan_version` is `short-prefix-groups-profile-rank-v1`: the actor indexes
+prefixes of up to four codepoints plus whole values, the engine answers longer
+prefixes as dictionary ranges, and an account's rank key puts it ahead of
+accounts with no profile at the same score. The rank key is written at index
+time, so a change to it is a new plan version and needs a rekey. Both versions must be recorded in the built
 index metadata and checked by the serving reader.
 
 ## Build and ABI
@@ -68,7 +70,7 @@ A successful query reply contains:
 {
   "status":"ok",
   "normalize_version":"v2-cjk-bigram",
-  "plan_version":"short-prefix-groups-v1",
+  "plan_version":"short-prefix-groups-profile-rank-v1",
   "prefix_chars":4,
   "normalized":"eric 日本太",
   "mode":"and",

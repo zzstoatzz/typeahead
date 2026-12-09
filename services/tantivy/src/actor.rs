@@ -151,7 +151,16 @@ impl Actor {
         } else {
             bits ^ 0x8000_0000
         };
-        format!("{:08x}|{}", !ordered, self.did)
+        // Among equal scores an account with a profile sorts first.
+        let profile = if self.holds_profile() { '0' } else { '1' };
+        format!("{:08x}{profile}|{}", !ordered, self.did)
+    }
+    /// Any of the four profile fields is set: the store's `holdsProfile`.
+    pub fn holds_profile(&self) -> bool {
+        !self.display_name.is_empty()
+            || !self.description.is_empty()
+            || !self.avatar_url.is_empty()
+            || !self.banner_url.is_empty()
     }
     pub fn public(&self) -> Value {
         let mut actor = json!({"did":self.did,"handle":self.handle,"labels":self.labels});

@@ -3,7 +3,7 @@ const native = @import("native_normalize");
 const pdsmod = @import("native_pds");
 const searchmod = @import("native_search");
 const page = std.heap.c_allocator;
-pub const PLAN_VERSION = "short-prefix-groups-v1";
+pub const PLAN_VERSION = "short-prefix-groups-profile-rank-v1";
 /// An actor carries every prefix of a handle, domain suffix or Latin word up
 /// to this many codepoints, and each whole suffix or word. A longer query key
 /// is answered from the whole terms that start with it.
