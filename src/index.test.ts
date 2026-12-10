@@ -76,6 +76,28 @@ test("/eval reads only saved observations, and both eval routes count as pages",
   expect(await recorded()).toEqual([{ domain: "unknown", endpoint: "page", status: 200, hits: 2 }]);
 });
 
+test("/wrapped serves the year-in-review with its preview card, and both count as pages", async () => {
+  const c = ctx();
+  for (const path of ["/wrapped", "/wrapped/"]) {
+    const page = await worker.fetch(new Request(`https://typeahead.waow.tech${path}`), ENV, c.ctx);
+    expect(page.status).toBe(200);
+    expect(page.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
+    const body = await page.text();
+    expect(body).toContain("typeahead wrapped 2026");
+    expect(body).toContain('<meta property="og:image" content="https://typeahead.waow.tech/wrapped/og.png">');
+    expect(body.split("<title>typeahead wrapped 2026</title>")).toHaveLength(2);
+  }
+  const image = await worker.fetch(new Request("https://typeahead.waow.tech/wrapped/og.png"), ENV, c.ctx);
+  expect(image.status).toBe(200);
+  expect(image.headers.get("Content-Type")).toBe("image/png");
+  const bytes = new Uint8Array(await image.arrayBuffer());
+  expect([...bytes.subarray(0, 8)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  expect(new DataView(bytes.buffer).getUint32(16)).toBe(1200);
+  expect(new DataView(bytes.buffer).getUint32(20)).toBe(630);
+  await Promise.all(c.tasks);
+  expect(await recorded()).toEqual([{ domain: "unknown", endpoint: "page", status: 200, hits: 3 }]);
+});
+
 test("the rollout seed renders through the Worker and exports the same observations", async () => {
   const seed = reportSchema.parse(JSON.parse(await Bun.file(new URL("../data/eval/runs/2026-11-16T07-25-35.153Z.json", import.meta.url)).text()));
   const values = new Map<string, string>();

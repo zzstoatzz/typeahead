@@ -21,6 +21,7 @@ import { indexPage } from "./pages/home";
 import { docsPage } from "./pages/docs";
 import { llmsTxt } from "./pages/llms";
 import { reputationPage } from "./pages/reputation";
+import { WRAPPED_OG_PATH, wrappedOgPng, wrappedPage } from "./pages/wrapped";
 import { RequestTiming } from "./request-timing";
 import { trace } from "./worker-tracing";
 import { handleEval } from "./handlers/eval";
@@ -225,6 +226,14 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, timing: 
     const { success } = await timing.limit(env.RATE_LIMITER, clientIP(request));
     if (!success) return json({ error: "rate limited" }, 429);
     return handleFirst(request, env, ctx);
+  }
+  if ((pathname === "/wrapped" || pathname === "/wrapped/") && request.method === "GET") {
+    return html(wrappedPage());
+  }
+  if (pathname === WRAPPED_OG_PATH && request.method === "GET") {
+    return new Response(wrappedOgPng(), {
+      headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" },
+    });
   }
   if (pathname === "/reputation" && request.method === "GET") {
     return html(reputationPage());

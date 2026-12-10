@@ -104,7 +104,8 @@ export function endpointLabel(pathname: string): string {
       pathname === "/og-image" || pathname === "/og-image/first" || pathname === "/.well-known/atproto-did" ||
       pathname === "/favicon.svg" || pathname === "/apple-touch-icon.png" ||
       pathname === "/site.webmanifest" || pathname === "/first" || pathname.startsWith("/first/") ||
-      pathname === "/sitemap.xml" || pathname === "/robots.txt") return "page";
+      pathname === "/sitemap.xml" || pathname === "/robots.txt" ||
+      pathname === "/wrapped" || pathname === "/wrapped/" || pathname === "/wrapped/og.png") return "page";
   return "other";
 }
 
