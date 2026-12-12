@@ -1,7 +1,7 @@
 //! The counts the statistics page takes from the corpus, by a scan of the
 //! actor range through a read-only handle: live actors, those with a handle,
-//! those with an avatar, the hidden ones, and the sizes of the two refresh
-//! walks' pools.
+//! those with an avatar, the hidden ones, and the live ones a search can and
+//! cannot rank.
 //!
 //! The handle is opened for a scan and closed after it, so its table
 //! metadata (60 MB at 13.2 million actors in the 2026-11-10 measurement) is
@@ -33,9 +33,9 @@ pub const Counts = struct {
     with_handles: u64 = 0,
     with_avatars: u64 = 0,
     hidden: u64 = 0,
-    /// Live, visible, with a handle and a positive score: the quality walk.
+    /// Live, visible, with a handle and a positive score.
     ranked: u64 = 0,
-    /// Live with a handle and not ranked: the rest walk.
+    /// Live with a handle and not ranked.
     rest: u64 = 0,
 
     /// `snapshots.total` as `recordSnapshot` in `src/stats/corpus.ts` writes
@@ -151,7 +151,7 @@ pub const Scanner = struct {
 const testing = std.testing;
 const harness = @import("testing.zig");
 
-test "a scan counts what the statistics page shows and what each walk covers" {
+test "a scan counts what the statistics page shows and what a search can rank" {
     const f = try harness.Fixture.create(.{});
     defer f.destroy();
     _ = try f.commit(&.{

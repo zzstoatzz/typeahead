@@ -451,7 +451,6 @@ pub const Batch = struct {
     changed_set: std.StringHashMapUnmanaged(void) = .empty,
     jobs: std.ArrayList(change.Job) = .empty,
     refresh_jobs: std.ArrayList(change.RefreshJob) = .empty,
-    walk_tally: change.WalkTally = .initFill(.{}),
     domains_dirty: bool = false,
     encoded: std.ArrayList(u8) = .empty,
     /// The store's floors as this batch leaves them. They replace the
@@ -488,11 +487,6 @@ pub const Batch = struct {
     /// Refreshes leased by this batch, valid until it ends.
     pub fn refreshLeased(self: *const Batch) []const change.RefreshJob {
         return self.refresh_jobs.items;
-    }
-
-    /// What this batch's walk steps did, summed by pool.
-    pub fn walked(self: *const Batch, pool: change.WalkPool) change.Walked {
-        return self.walk_tally.get(pool);
     }
 
     /// Mark, in this batch's commit, that `domain`'s block changed and the
@@ -617,7 +611,6 @@ pub const Batch = struct {
             .refresh_complete => |c| self.refreshComplete(c),
             .refresh_lease => |c| self.refreshLease(c),
             .refresh_retry => |c| self.refreshRetry(c),
-            .refresh_walk => |c| self.refreshWalk(c),
             .hidden_refreshed => |did| self.hiddenRefreshed(did),
             .quality_set => |c| self.qualitySet(c),
             .tombstones_pruned => |c| self.tombstonesPruned(c),
@@ -1178,73 +1171,6 @@ pub const Batch = struct {
         var new = old;
         new.refresh_due = c.due;
         return self.save(c.did, old, new, null);
-    }
-
-    fn refreshWalk(self: *Batch, c: change.RefreshWalk) !Outcome {
-        const engine_db = self.store.db();
-        const a = self.arena.allocator();
-        var buf: keys.Buf = undefined;
-        var state = try read.walkState(engine_db, a, c.pool.cursor());
-        const prefix: keys.Prefix = switch (c.pool) {
-            .quality => .quality,
-            .rest => .actor,
-        };
-        const bounds = prefix.bounds();
-        if (c.restart > state.restarted) {
-            const reached: []const u8 = if (state.position.len > 0) state.position else if (state.passes > 0) try a.dupe(u8, &bounds[1]) else "";
-            if (std.mem.order(u8, reached, state.catch_up) == .gt) state.catch_up = reached;
-            state.restarted = c.restart;
-            state.position = "";
-        }
-        if (state.position.len == 0) state.started_at = self.now;
-        var start: std.ArrayList(u8) = .empty;
-        try start.appendSlice(a, if (state.position.len == 0) &bounds[0] else state.position);
-        if (state.position.len != 0) try start.append(a, 0);
-        var found: Keys = .{ .arena = a };
-        _ = try scan.all(a, engine_db, start.items, &bounds[1], .{ .limit = c.scan }, &found);
-
-        var examined: usize = 0;
-        var queued: usize = 0;
-        var skipped: usize = 0;
-        for (found.keys.items) |key| {
-            if (queued == c.limit) break;
-            examined += 1;
-            state.position = key;
-            if (state.catch_up.len > 0 and std.mem.order(u8, key, state.catch_up) == .gt) state.catch_up = "";
-            const did = switch (c.pool) {
-                .quality => (try keys.parseQuality(key)).did,
-                .rest => try keys.parseActor(key),
-            };
-            _ = self.scratch.reset(.retain_capacity);
-            self.encoded = .empty;
-            const old = try self.load(did) orelse return error.InconsistentStore;
-            if (!old.live() or old.handle.len == 0 or old.refresh_due != 0) continue;
-            if (c.pool == .rest and old.ranked()) continue;
-            if (state.catch_up.len > 0 and !old.holdsProfile()) {
-                skipped += 1;
-                continue;
-            }
-            var new = old;
-            new.refresh_due = self.now;
-            _ = try self.save(did, old, new, null);
-            queued += 1;
-        }
-        const tally = self.walk_tally.getPtr(c.pool);
-        tally.examined += examined;
-        tally.queued += queued;
-        tally.skipped += skipped;
-        if (examined == found.keys.items.len and found.keys.items.len < c.scan) {
-            state.passes += 1;
-            state.last_pass_seconds = self.now - state.started_at;
-            state.position = "";
-            state.catch_up = "";
-            tally.wrapped += 1;
-        }
-        _ = self.scratch.reset(.retain_capacity);
-        var value: std.ArrayList(u8) = .empty;
-        try state.encode(self.tmp(), &value);
-        try engine_db.put(keys.cursor(&buf, c.pool.cursor()), value.items);
-        return .{ .applied = queued > 0 };
     }
 
     fn qualitySet(self: *Batch, c: change.QualitySet) !Outcome {
