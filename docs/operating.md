@@ -830,7 +830,7 @@ under `store` and `queues` are refreshed once a minute.
 | block | holds |
 | --- | --- |
 | `store` | maintained table bytes and storage metadata; last commit |
-| `queues` | in-memory writes waiting; the profile refresh queue's oldest due time (`refresh_due_since`) and how many accounts entered and left it since the store opened; identity/refresh/tombstone totals unavailable |
+| `queues` | in-memory writes waiting; the profile refresh queue's oldest due time, for accounts with no score, which go first (`refresh_unscored_since`), and for the rest (`refresh_due_since`), and how many accounts entered and left it since the store opened; identity/refresh/tombstone totals unavailable |
 | `enrichment` | the profile refresh loop: pacing, completed, retried, not found, rate-limited, and any pause in force |
 | `control` | the policy revision held, when the Worker last confirmed it, the last index request taken, failures by kind, and `age_seconds` |
 | `corpus` | retired; counts come from committed index metadata at `/corpus` |

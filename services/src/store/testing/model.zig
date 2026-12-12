@@ -156,7 +156,16 @@ pub const Model = struct {
 
     fn wantRefresh(self: *const Model, actor: *Actor) void {
         if (actor.handle.len == 0) return;
-        actor.refresh_due = if (actor.refresh_due == 0) self.now else @min(actor.refresh_due, self.now);
+        const due = if (actor.quality_score == 0 and self.outdated(actor.*)) self.now - 1_000_000_000 else self.now;
+        actor.refresh_due = if (actor.refresh_due == 0) due else @min(actor.refresh_due, due);
+    }
+
+    fn outdated(self: *const Model, actor: Actor) bool {
+        return actor.profile_checked_at + 30 * 86_400 < self.now;
+    }
+
+    fn stir(self: *const Model, actor: *Actor) void {
+        if (actor.refresh_due <= self.now and self.outdated(actor.*)) self.wantRefresh(actor);
     }
 
     fn discover(self: *Model, did: []const u8, actor: *Actor) void {
@@ -297,6 +306,7 @@ pub const Model = struct {
                 var actor = known orelse self.fresh(c.did);
                 if (actor.status != .live) return 0;
                 self.stamp(&actor);
+                self.stir(&actor);
                 if (known == null and c.enqueue_identity) self.discover(c.did, &actor);
                 return @intFromBool(self.put(c.did, actor));
             },

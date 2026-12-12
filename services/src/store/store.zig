@@ -56,26 +56,46 @@ pub const Error = error{
 /// The ranges keyed by time: the two queues and the tombstones.
 pub const Timed = enum {
     identity,
+    /// The refresh queue's front, where `Batch.requestRefresh` files actors
+    /// no search can rank yet.
+    refresh_front,
     refresh,
     tombstone,
 
     pub fn prefix(self: Timed) keys.Prefix {
         return switch (self) {
             .identity => .identity,
-            .refresh => .refresh,
+            .refresh_front, .refresh => .refresh,
             .tombstone => .tombstone,
         };
     }
 };
+
+/// An entry at the front of the refresh queue is due this long before it was
+/// asked for, so the queue's own order puts it ahead of every other entry.
+/// The front is the part of the range below `refresh_line`, which holds
+/// while the clock reads less than 2,000,000,000 (2033). It has a floor of
+/// its own: with one for both, each arrival at the front would send the next
+/// lease over every dead key in between.
+pub const refresh_head_start = 1_000_000_000;
+pub const refresh_line = 1_000_000_000;
 
 /// Per timed range, a time below which it holds no entry. An entry leaves a
 /// queue by deletion, and the deleted key stays in the tables until a
 /// compaction reaches it, so a scan from time 0 reads every key the queue
 /// ever held: 20 MB a second on the owner's thread after ten hours of
 /// leases, 2026-11-12. The writer is the only one that adds entries, so it
-/// knows where the first one can be. Kept in memory: 0 after an open, which
-/// costs the first scan of each range the whole walk once.
+/// knows where the first one can be. Kept in memory: each is its range's start
+/// after an open, which costs the first scan of the range the whole walk once.
 pub const Floors = std.EnumArray(Timed, u64);
+
+const range_starts: Floors = .init(.{ .identity = 0, .refresh_front = 0, .refresh = refresh_line, .tombstone = 0 });
+
+/// See `Store.refreshDueSince`.
+pub const RefreshBehind = struct {
+    front: ?u64 = null,
+    line: ?u64 = null,
+};
 
 /// Actors that entered and left the refresh queue since the store opened. A
 /// lease or a new due time moves an entry without counting here, so the
@@ -89,7 +109,8 @@ pub const RefreshFlow = struct {
 /// for which that holds.
 ///
 /// `observe` on a known actor changes it only when its hourly activity
-/// stamp is due or its `hidden` flag would come out different, and it had
+/// stamp is due, its profile is to be asked for (`Batch.settledUntil`) or
+/// its `hidden` flag would come out different, and it had
 /// to read the record to learn that neither was: one point read for nearly
 /// every relay event. `save` is the only place an actor record is written,
 /// and it leaves an entry here for every live actor whose `hidden` does not
@@ -119,7 +140,7 @@ pub const Store = struct {
     options: Options,
     maintainer: maintain.Maintainer,
     domains: moderation.Domains = .empty,
-    floors: Floors = .initFill(0),
+    floors: Floors = range_starts,
     refresh_flow: RefreshFlow = .{},
     seen: Seen = .{},
     next_change: u64 = 1,
@@ -325,12 +346,17 @@ pub const Store = struct {
         return keys.timedBound(buf, range.prefix(), self.floors.get(range));
     }
 
-    /// The oldest due time a refresh entry can have, as of the last commit:
-    /// how far behind the refresh queue is. Null when nothing is due at
-    /// `now`, and after an open until the first lease finds the queue's start.
-    pub fn refreshDueSince(self: *const Store, now: u64) ?u64 {
-        const floor = self.floors.get(.refresh);
-        return if (floor == 0 or floor > now) null else floor;
+    /// When the oldest entry still due can have been asked for, as of the
+    /// last commit: how far behind each part of the refresh queue is. Null
+    /// when nothing is due at `now`, and after an open until the first lease
+    /// finds where the part begins.
+    pub fn refreshDueSince(self: *const Store, now: u64) RefreshBehind {
+        const front = self.floors.get(.refresh_front);
+        const line = self.floors.get(.refresh);
+        return .{
+            .front = if (front == 0 or front >= refresh_line) null else front + refresh_head_start,
+            .line = if (line == refresh_line or line > now) null else line,
+        };
     }
 
     /// Identity queue entries due by `until`, oldest first, at most `limit`,
@@ -649,7 +675,7 @@ pub const Batch = struct {
                 self.refresh_flow.left += @intFromBool(is == null);
             }
             if (is != null) switch (prefix) {
-                .refresh => self.lower(.refresh, new.refresh_due),
+                .refresh => self.lower(if (new.refresh_due < refresh_line) .refresh_front else .refresh, new.refresh_due),
                 .tombstone => self.lower(.tombstone, new.deleted_at),
                 else => {},
             };
@@ -687,7 +713,7 @@ pub const Batch = struct {
             return;
         }
         if (map.count() >= store.options.seen_limit and !map.contains(key)) store.seen.clear();
-        map.put(store.gpa, key, actor.last_activity_at + change.activity_interval) catch store.seen.clear();
+        map.put(store.gpa, key, @min(actor.last_activity_at + change.activity_interval, settledUntil(actor))) catch store.seen.clear();
     }
 
     /// Whether `Seen` knows a sighting of `did` now would write nothing.
@@ -705,9 +731,37 @@ pub const Batch = struct {
         if (actor.last_activity_at + change.activity_interval < self.now) actor.last_activity_at = self.now;
     }
 
+    /// Whether no fetch has settled for `actor` within `refresh_interval`.
+    fn stale(self: *const Batch, actor: Actor) bool {
+        return actor.profile_checked_at +| change.refresh_interval < self.now;
+    }
+
+    /// Queue `actor` for a profile fetch. One with no score goes to the
+    /// front, unless a recent fetch already found it has none: until it has
+    /// one, no search ranks it.
     fn requestRefresh(self: *Batch, actor: *Actor) void {
         if (actor.handle.len == 0) return;
-        actor.refresh_due = if (actor.refresh_due == 0) self.now else @min(actor.refresh_due, self.now);
+        const ahead = actor.quality_score == 0 and self.stale(actor.*);
+        const due = if (ahead) @max(1, self.now -| refresh_head_start) else self.now;
+        actor.refresh_due = if (actor.refresh_due == 0) due else @min(actor.refresh_due, due);
+    }
+
+    /// The last second for which `stirred` would leave `actor` as it is.
+    fn settledUntil(actor: Actor) u64 {
+        const never = std.math.maxInt(u64);
+        if (actor.handle.len == 0) return never;
+        const fresh_until = actor.profile_checked_at +| change.refresh_interval;
+        if (actor.quality_score == 0) {
+            if (actor.refresh_due != 0 and actor.refresh_due < refresh_line) return never;
+            return @max(fresh_until, actor.refresh_due -| 1);
+        }
+        return if (actor.refresh_due != 0) never else fresh_until;
+    }
+
+    /// The account did something. Ask for its profile when the stored one is
+    /// stale, and leave an entry a fetch holds, or is to retry, alone.
+    fn stirred(self: *Batch, actor: *Actor) void {
+        if (self.stale(actor.*) and actor.refresh_due <= self.now) self.requestRefresh(actor);
     }
 
     fn discovered(self: *Batch, enqueue: bool, actor: *Actor) ?record.QueueState {
@@ -726,6 +780,7 @@ pub const Batch = struct {
         var new = old orelse try self.fresh(c.did);
         if (!new.live()) return .{};
         self.stampActivity(&new);
+        self.stirred(&new);
         const queue = if (old == null) self.discovered(c.enqueue_identity, &new) else null;
         return self.save(c.did, old, new, queue);
     }
@@ -1060,7 +1115,9 @@ pub const Batch = struct {
 
     fn refreshLease(self: *Batch, c: change.RefreshLease) !Outcome {
         const a = self.arena.allocator();
-        const due = try self.oldest(a, .refresh, self.now, c.limit);
+        const front = try self.oldest(a, .refresh_front, refresh_line - 1, c.limit);
+        const line = try self.oldest(a, .refresh, self.now, c.limit - front.len);
+        const due = try std.mem.concat(a, read.Timed, &.{ front, line });
         for (due) |entry| {
             _ = self.scratch.reset(.retain_capacity);
             self.encoded = .empty;

@@ -295,7 +295,7 @@ pub const Health = struct {
     /// Refresh entries due now; the rest of `refresh_pending` is leased.
     refresh_due: ?u64 = null,
     /// `Store.refreshDueSince` and `Store.refresh_flow`.
-    refresh_due_since: ?u64 = null,
+    refresh_due_since: store_mod.RefreshBehind = .{},
     refresh_flow: store_mod.RefreshFlow = .{},
     walks: std.EnumArray(change.WalkPool, Walk) = .initFill(.{}),
     /// A rescore pass is under way; `cursors.score_version` is the version

@@ -110,8 +110,10 @@ pub const HealthBody = struct {
         /// Refresh entries due now, and those a fetch holds a lease on.
         refresh_due: ?u64 = null,
         refresh_leased: ?u64 = null,
-        /// No refresh entry is due from before this time; null when none is
-        /// due, or none has been leased since the store opened.
+        /// No refresh entry is due from before these times, for unscored
+        /// accounts, which go first, and for the rest; null when none is due,
+        /// or none has been leased since the store opened.
+        refresh_unscored_since: ?u64 = null,
         refresh_due_since: ?u64 = null,
         /// Actors that entered and left the refresh queue since the store
         /// opened.
@@ -506,7 +508,8 @@ pub fn healthBody(ctx: *const Context, arena: Allocator) !HealthBody {
             .refresh_pending = health.refresh_pending,
             .refresh_due = health.refresh_due,
             .refresh_leased = null,
-            .refresh_due_since = health.refresh_due_since,
+            .refresh_unscored_since = health.refresh_due_since.front,
+            .refresh_due_since = health.refresh_due_since.line,
             .refresh_entered = health.refresh_flow.entered,
             .refresh_left = health.refresh_flow.left,
             .tombstones = health.tombstones,
