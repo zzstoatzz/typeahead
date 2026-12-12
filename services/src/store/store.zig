@@ -38,7 +38,7 @@ pub const Options = struct {
     /// Unicode regexes (src/moderation-regexes.json) that Zig cannot run, so
     /// the owner supplies the predicate; without one no handle is flagged.
     handle_flagged: ?*const fn (handle: []const u8) bool = null,
-    /// Actors `Seen` remembers at most; 0 turns it off. An entry is 40
+    /// Actors `Seen` remembers at most; 0 turns it off. An entry is 48
     /// bytes, and the slot heard from about 143,000 actors an hour on
     /// 2026-11-12.
     seen_limit: usize = 1 << 18,
@@ -110,17 +110,25 @@ pub const RefreshFlow = struct {
 ///
 /// `observe` on a known actor changes it only when its hourly activity
 /// stamp is due, its profile is to be asked for (`Batch.settledUntil`) or
-/// its `hidden` flag would come out different, and it had
-/// to read the record to learn that neither was: one point read for nearly
-/// every relay event. `save` is the only place an actor record is written,
-/// and it leaves an entry here for every live actor whose `hidden` does not
-/// depend on the time (no label with an expiry) and removes the entry of
-/// every other, so an entry says what the record says. Everything is
-/// dropped when a batch aborts, because its saves did not land, when the
-/// blocked domains change, because `hidden` can then come out different,
-/// and when the map is full. In memory only: empty after an open.
+/// its `hidden` flag would come out different, and it had to read the record
+/// to learn that none was: one point read for nearly every relay event.
+/// `followed` changes it only for the second reason. `save` is the only
+/// place an actor record is written, and it leaves an entry here for every
+/// live actor and removes the entry of every other, so an entry says what
+/// the record says. `quiet_until` is 0 when `hidden` depends on the time (a
+/// label with an expiry). Everything is dropped when a batch aborts, because
+/// its saves did not land, when the blocked domains change, because `hidden`
+/// can then come out different, and when the map is full. In memory only:
+/// empty after an open.
 const Seen = struct {
-    quiet_until: std.AutoHashMapUnmanaged(Key, u64) = .empty,
+    entries: std.AutoHashMapUnmanaged(Key, Entry) = .empty,
+
+    const Entry = struct {
+        /// Through this second `observe` changes nothing.
+        quiet_until: u64 = 0,
+        /// Through this second `followed` changes nothing.
+        settled_until: u64 = 0,
+    };
 
     /// A did:plc, which is every DID but a handful.
     const Key = [32]u8;
@@ -129,8 +137,12 @@ const Seen = struct {
         return if (did.len == @sizeOf(Key)) did[0..@sizeOf(Key)].* else null;
     }
 
+    fn get(self: *const Seen, did: []const u8) ?Entry {
+        return self.entries.get(key(did) orelse return null);
+    }
+
     fn clear(self: *Seen) void {
-        self.quiet_until.clearRetainingCapacity();
+        self.entries.clearRetainingCapacity();
     }
 };
 
@@ -179,7 +191,7 @@ pub const Store = struct {
         if (self.batch_open) self.batch.release();
         self.maintainer.deinit();
         self.clearDomains();
-        self.seen.quiet_until.deinit(self.gpa);
+        self.seen.entries.deinit(self.gpa);
         self.handle.close();
         self.gpa.destroy(self);
     }
@@ -586,6 +598,7 @@ pub const Batch = struct {
         self.encoded = .empty;
         return switch (one) {
             .observe => |c| self.observe(c),
+            .followed => |did| self.followed(did),
             .profile => |c| self.profile(c),
             .identity_resolved => |c| self.identityResolved(c),
             .gone => |c| self.gone(c),
@@ -702,24 +715,34 @@ pub const Batch = struct {
 
     /// Bring `Seen` in line with the record `save` just left for `did`.
     fn remember(self: *Batch, did: []const u8, actor: Actor) void {
-        const store = self.store;
-        const key = Seen.key(did) orelse return;
-        const map = &store.seen.quiet_until;
+        const seen = &self.store.seen;
+        if (!actor.live()) {
+            if (Seen.key(did)) |key| _ = seen.entries.remove(key);
+            return;
+        }
         const timeless = for (actor.labels) |one| {
             if (one.expires.len > 0) break false;
         } else true;
-        if (store.options.seen_limit == 0 or !actor.live() or !timeless) {
-            _ = map.remove(key);
-            return;
-        }
-        if (map.count() >= store.options.seen_limit and !map.contains(key)) store.seen.clear();
-        map.put(store.gpa, key, @min(actor.last_activity_at + change.activity_interval, settledUntil(actor))) catch store.seen.clear();
+        const settled = settledUntil(actor);
+        self.note(did, .{
+            .quiet_until = if (timeless) @min(actor.last_activity_at + change.activity_interval, settled) else 0,
+            .settled_until = settled,
+        });
+    }
+
+    fn note(self: *Batch, did: []const u8, entry: Seen.Entry) void {
+        const store = self.store;
+        const key = Seen.key(did) orelse return;
+        const limit = store.options.seen_limit;
+        if (limit == 0) return;
+        if (store.seen.entries.count() >= limit and !store.seen.entries.contains(key)) store.seen.clear();
+        store.seen.entries.put(store.gpa, key, entry) catch store.seen.clear();
     }
 
     /// Whether `Seen` knows a sighting of `did` now would write nothing.
     fn quiet(self: *Batch, did: []const u8) bool {
-        const until = self.store.seen.quiet_until.get(Seen.key(did) orelse return false) orelse return false;
-        return self.now <= until;
+        const entry = self.store.seen.get(did) orelse return false;
+        return self.now <= entry.quiet_until;
     }
 
     fn queueState(self: *Batch, did: []const u8, actor: Actor) !?record.QueueState {
@@ -758,7 +781,7 @@ pub const Batch = struct {
         return if (actor.refresh_due != 0) never else fresh_until;
     }
 
-    /// The account did something. Ask for its profile when the stored one is
+    /// The account did something or was followed. Ask for its profile when the stored one is
     /// stale, and leave an entry a fetch holds, or is to retry, alone.
     fn stirred(self: *Batch, actor: *Actor) void {
         if (self.stale(actor.*) and actor.refresh_due <= self.now) self.requestRefresh(actor);
@@ -783,6 +806,18 @@ pub const Batch = struct {
         self.stirred(&new);
         const queue = if (old == null) self.discovered(c.enqueue_identity, &new) else null;
         return self.save(c.did, old, new, queue);
+    }
+
+    fn followed(self: *Batch, did: []const u8) !Outcome {
+        const held = self.store.seen.get(did);
+        if (held) |entry| if (self.now <= entry.settled_until) return .{};
+        const old = try self.load(did) orelse return .{};
+        if (!old.live()) return .{};
+        var new = old;
+        self.stirred(&new);
+        if (new.refresh_due != old.refresh_due) return self.save(did, old, new, null);
+        self.note(did, .{ .quiet_until = if (held) |entry| entry.quiet_until else 0, .settled_until = settledUntil(old) });
+        return .{};
     }
 
     fn profile(self: *Batch, c: change.Profile) !Outcome {

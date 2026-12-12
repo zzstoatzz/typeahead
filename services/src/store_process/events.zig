@@ -10,6 +10,7 @@
 //! | other profile record with any field     | `profile` adding them, discovery queued if new |
 //! | other profile record with no field we keep | `observe`, discovery queued if new          |
 //! | any other wanted record, not a delete   | `observe`, discovery queued if new             |
+//! | a new `app.bsky.graph.follow`           | also `followed`, for the account it names      |
 //! | `#identity`                             | `identity_enqueue` (identity) for a known actor; nothing for an unknown one |
 //! | indexing request (`control.zig`)        | `observe`, `identity_enqueue` (identity)       |
 //! | `#account`, inactive                    | `gone` (deleted, or deactivated for the rest)  |
@@ -42,6 +43,8 @@ pub const Changes = struct {
     /// DIDs this batch already observed. A second sight in the same commit
     /// would be a point read that changes nothing.
     observed: std.StringHashMapUnmanaged(void) = .empty,
+    /// DIDs a follow in this batch already named.
+    followed: std.StringHashMapUnmanaged(void) = .empty,
 
     pub fn items(self: *const Changes) []const Change {
         return self.list.items;
@@ -88,6 +91,7 @@ pub const Changes = struct {
     fn record(self: *Changes, did: []const u8, one: zat.firehose.RepoOp) !void {
         if (!ingest.isProfileCollection(one.collection)) {
             if (one.action != .delete) try self.observe(did, true);
+            if (one.action == .create and std.mem.eql(u8, one.collection, "app.bsky.graph.follow")) try self.follow(one.record);
             return;
         }
         // The Bluesky record at `self` is the whole profile: what it lacks
@@ -114,6 +118,16 @@ pub const Changes = struct {
         }
         try self.observed.put(self.arena, did, {});
         try self.add(.{ .profile = profile });
+    }
+
+    /// The follow's subject, unless this batch already saw it do something or
+    /// be followed, which asks the same of the store.
+    fn follow(self: *Changes, body: ?zat.cbor.Value) !void {
+        const named = (body orelse return).getString("subject") orelse return;
+        if (!validLabelDid(named) or self.observed.contains(named) or self.followed.contains(named)) return;
+        const subject = try self.arena.dupe(u8, named);
+        try self.followed.put(self.arena, subject, {});
+        try self.add(.{ .followed = subject });
     }
 
     fn said(whole: bool, field: ?[]const u8) ?[]const u8 {

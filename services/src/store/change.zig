@@ -235,6 +235,10 @@ pub const TombstonesPruned = struct {
 
 pub const Change = union(enum) {
     observe: Observe,
+    /// Another account followed this one. A known actor's profile is asked
+    /// for as its own activity would ask; nothing else changes, and an
+    /// unknown DID stays unknown.
+    followed: []const u8,
     profile: Profile,
     identity_resolved: IdentityResolved,
     gone: Gone,
@@ -352,8 +356,8 @@ pub const max_attempts = 12;
 pub const min_retry_seconds = 30;
 pub const max_retry_seconds = 86_400;
 pub const activity_interval = 3600;
-/// How old a stored profile may be before its account's next activity asks for
-/// it again.
+/// How old a stored profile may be before the account's next activity, or the
+/// next follow of it, asks for it again.
 pub const refresh_interval = 30 * 86_400;
 pub const max_cursor_bytes = 64;
 
@@ -384,7 +388,7 @@ pub fn validate(one: Change) Invalid!void {
             try part(c.handle, keys.max_handle, false);
         },
         .gone => |c| try checkDid(c.did),
-        .reactivated, .override_cleared, .hidden_refreshed => |text| try checkDid(text),
+        .followed, .reactivated, .override_cleared, .hidden_refreshed => |text| try checkDid(text),
         .label => |c| {
             try checkDid(c.did);
             try part(c.source, keys.max_label_source, true);

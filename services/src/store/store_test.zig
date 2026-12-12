@@ -691,6 +691,31 @@ test "activity asks for a profile that was never fetched or is a month old, and 
     try testing.expectEqual(ahead(t0 + 3 + month), (try f.actor(erin)).refresh_due);
 }
 
+test "a follow asks as activity does, and is remembered until it could matter again" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    const month = change.refresh_interval;
+    try testing.expect(!(try f.apply(t0, .{ .followed = dave })).applied);
+    try testing.expect(try f.store.actor(f.arena.allocator(), dave) == null);
+
+    _ = try f.apply(t0, .{ .profile = .{ .did = dave, .handle = "dave.test" } });
+    _ = try f.apply(t0, .{ .enrichment = .{ .did = dave, .source = .bsky, .quality_score = 300 } });
+    try f.reopen();
+    _ = try f.apply(t0 + 1, .{ .followed = dave });
+
+    try testing.expectEqual(t0 + month, f.store.seen.entries.get(dave[0..32].*).?.settled_until);
+    try testing.expect(!(try f.apply(t0 + month, .{ .followed = dave })).applied);
+    try testing.expectEqual(@as(u64, t0), (try f.actor(dave)).last_activity_at);
+    const asked = try f.apply(t0 + month + 1, .{ .followed = dave });
+    try testing.expect(asked.applied and asked.changed == 0);
+    try testing.expectEqual(@as(u64, t0 + month + 1), (try f.actor(dave)).refresh_due);
+    try testing.expectEqual(@as(u64, t0), (try f.actor(dave)).last_activity_at);
+
+    _ = try f.apply(t0 + month + 2, .{ .gone = .{ .did = dave, .status = .deleted } });
+    try testing.expect(!(try f.apply(t0 + month + 3, .{ .followed = dave })).applied);
+    try testing.expect(!(try f.actor(dave)).live());
+}
+
 test "an unscored account is leased before the line, and moves ahead when it was already waiting" {
     var f = try Fixture.init(.{});
     defer f.deinit();
@@ -756,7 +781,7 @@ test "what is remembered about an actor never hides a fetch its activity should 
             else => random.uintLessThan(u64, 200),
         };
         const did = ([_][]const u8{ dave, erin })[random.uintLessThan(usize, 2)];
-        const one: change.Change = switch (random.uintLessThan(u8, 12)) {
+        const one: change.Change = switch (random.uintLessThan(u8, 16)) {
             0 => .{ .profile = .{ .did = did, .handle = "h.test", .display_name = if (random.boolean()) "a" else "b" } },
             1 => .{ .enrichment = .{ .did = did, .source = .bsky, .quality_score = if (random.boolean()) 0 else 300 } },
             2 => .{ .refresh_lease = .{ .limit = 1, .lease_seconds = 300 } },
@@ -765,6 +790,7 @@ test "what is remembered about an actor never hides a fetch its activity should 
             5 => .{ .quality_set = .{ .did = did, .quality_score = if (random.boolean()) 0 else 200 } },
             6 => .{ .identity_resolved = .{ .did = did, .observed_at = now, .handle = "h.test" } },
             7 => if (random.uintLessThan(u8, 10) == 0) .{ .forgotten = did } else .{ .observe = .{ .did = did } },
+            8, 9, 10, 11 => .{ .followed = did },
             else => .{ .observe = .{ .did = did } },
         };
         _ = try remembering.apply(now, one);

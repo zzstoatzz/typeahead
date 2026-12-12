@@ -27,8 +27,12 @@ pub const Step = struct {
     cursors: []const change.CursorUpdate,
 };
 
+/// Batches between two quiet stretches long enough for every profile to go
+/// stale.
+const batches_a_stretch = 50;
+
 pub fn timeOf(seed: u64, n: u64) u64 {
-    return base_time + n * 240 + std.hash.Wyhash.hash(seed, std.mem.asBytes(&n)) % 200;
+    return base_time + n / batches_a_stretch * 2 * change.refresh_interval + n * 240 + std.hash.Wyhash.hash(seed, std.mem.asBytes(&n)) % 200;
 }
 
 pub fn flagged(handle: []const u8) bool {
@@ -140,7 +144,8 @@ const Gen = struct {
                 .{ .refresh_complete = .{ .did = subject, .lease = lease } };
         }
         return switch (self.random.uintLessThan(u8, 100)) {
-            0...11 => .{ .observe = .{ .did = subject, .enqueue_identity = self.chance(50) } },
+            0...5 => .{ .followed = subject },
+            6...11 => .{ .observe = .{ .did = subject, .enqueue_identity = self.chance(50) } },
             12...25 => .{ .profile = .{
                 .did = subject,
                 .handle = try self.handle(),
