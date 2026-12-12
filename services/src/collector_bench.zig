@@ -279,6 +279,7 @@ const Pooled = struct { cid: zat.cbor.Cid, block: zat.car.Block };
 const Collection = struct { nsid: []const u8, share: u64 };
 const wanted = [_]Collection{ .{ .nsid = "app.bsky.feed.like", .share = 60 }, .{ .nsid = "app.bsky.feed.post", .share = 22 }, .{ .nsid = "app.bsky.graph.follow", .share = 18 } };
 const unwanted = [_]Collection{ .{ .nsid = "app.bsky.feed.repost", .share = 60 }, .{ .nsid = "app.bsky.graph.listitem", .share = 20 }, .{ .nsid = "app.bsky.graph.block", .share = 10 }, .{ .nsid = "app.bsky.feed.threadgate", .share = 10 } };
+const follows = 2;
 const pool_size = 32;
 
 const Frame = struct {
@@ -367,6 +368,20 @@ const Relay = struct {
             .{ .key = "subject", .value = subject },
             .{ .key = "createdAt", .value = .{ .text = "2026-11-12T08:00:00.000Z" } },
         } });
+    }
+
+    /// A follow of any account in the corpus, each as likely as the next. Real
+    /// follows favour accounts that are followed often, so this reads more of
+    /// the store than they do.
+    fn follow(self: *Relay, a: Allocator) !Pooled {
+        const subject = didOf(self.config.seed, self.random.random().uintLessThan(u64, self.config.actors));
+        const bytes = try zat.cbor.encodeAlloc(a, .{ .map = &.{
+            .{ .key = "$type", .value = .{ .text = wanted[follows].nsid } },
+            .{ .key = "subject", .value = .{ .text = &subject } },
+            .{ .key = "createdAt", .value = .{ .text = "2026-11-12T08:00:00.000Z" } },
+        } });
+        const cid = try zat.cbor.Cid.forDagCbor(a, bytes);
+        return .{ .cid = cid, .block = .{ .cid_raw = cid.raw, .data = bytes } };
     }
 
     fn pick(r: std.Random, comptime list: []const Collection) usize {
@@ -483,7 +498,8 @@ const Relay = struct {
             });
         } else blk: {
             const which = pick(r, &wanted);
-            break :blk try self.commit(a, &self.known(), .create, wanted[which].nsid, &rkey, self.wanted_records[which][r.uintLessThan(usize, pool_size)], time);
+            const body = if (which == follows) try self.follow(a) else self.wanted_records[which][r.uintLessThan(usize, pool_size)];
+            break :blk try self.commit(a, &self.known(), .create, wanted[which].nsid, &rkey, body, time);
         };
 
         var frame: Frame = .{ .wire = plain, .plain = plain, .micros = self.micros };
