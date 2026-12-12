@@ -182,10 +182,12 @@ pub const Model = struct {
 
     fn resolved(self: *const Model, actor: *Actor, observed_at: u64, handle: []const u8, pds: []const u8) bool {
         if (actor.identity_resolved_at > observed_at) return false;
+        const before = actor.handle;
         actor.handle = orKeep(actor.handle, handle);
         actor.pds = orKeep(actor.pds, pds);
         actor.identity_resolved_at = observed_at;
-        self.wantRefresh(actor);
+        const never_asked = actor.profile_checked_at == 0 and actor.refresh_due == 0;
+        if (never_asked or !std.mem.eql(u8, before, actor.handle)) self.wantRefresh(actor);
         return true;
     }
 

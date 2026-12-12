@@ -354,7 +354,7 @@ test "an appview that answers handle.invalid leaves a valid handle and queues it
     try testing.expectEqual(store_mod.record.IdentityReason.identity, (try rig.f.queued(subject)).?.reason);
 
     try resolveTo(rig, subject, "user1.test");
-    try testing.expectEqual(@as(usize, 1), try rig.drain());
+    try testing.expectEqual(@as(usize, 0), try rig.drain());
     actor = try rig.f.live(subject);
     try testing.expectEqualStrings("user1.test", actor.handle);
     try testing.expectEqual(@as(u64, 0), actor.identity_due);
@@ -383,7 +383,7 @@ test "an appview that still serves an old handle does not overwrite the resolved
     try testing.expect(try rig.f.queued(subject) != null);
 
     try resolveTo(rig, subject, "new.techne.test");
-    try testing.expectEqual(@as(usize, 1), try rig.drain());
+    try testing.expectEqual(@as(usize, 0), try rig.drain());
     try testing.expectEqualStrings("new.techne.test", (try rig.f.live(subject)).handle);
     try testing.expect(try rig.f.queued(subject) == null);
 }
