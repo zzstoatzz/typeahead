@@ -68,7 +68,12 @@ reactivated, writes a record the store follows, or is asked for with the
 button. An identity change alone, on the relay or in the PLC directory, only
 re-verifies an account the store already holds. A PDS that rewrites every DID
 document it hosts announces each as an identity change, and creating accounts
-from those would index every dormant account on the network. Accounts already in the store are refreshed on a schedule by the same
+from those would index every dormant account on the network.
+
+A stored profile is asked for again when its account does something and the
+last answer is more than 30 days old. An account with no ranking score yet
+goes ahead of every other, since no search can rank it until it has one.
+Accounts already in the store are also refreshed on a schedule by the same
 steps: two walks, one over ranked accounts best first and one over the rest in
 DID order, each resuming where it stopped after a restart.
 

@@ -144,7 +144,8 @@ fn heartbeat(owner: *Owner) void {
         span.setAttribute("enrich_sweep_per_hour", enricher.options.sweep_per_hour);
         span.setAttribute("enrich_requests_per_second", enricher.options.requests_per_second);
     }
-    span.setAttribute("refresh_behind_seconds", if (health.refresh_due_since) |since| health.taken_at -| since else 0);
+    span.setAttribute("refresh_unscored_behind_seconds", if (health.refresh_due_since.front) |since| health.taken_at -| since else 0);
+    span.setAttribute("refresh_behind_seconds", if (health.refresh_due_since.line) |since| health.taken_at -| since else 0);
     span.setAttribute("refresh_entered", health.refresh_flow.entered);
     span.setAttribute("refresh_left", health.refresh_flow.left);
     const quality_walk = health.walks.get(.quality);

@@ -5,8 +5,9 @@ const std = @import("std");
 const keys = @import("keys.zig");
 const record = @import("record.zig");
 
-/// First sight of a DID. A known DID is left as it is, apart from its hourly
-/// activity stamp.
+/// The account did something. A known one is left as it is, apart from its
+/// hourly activity stamp, and has its profile asked for when no fetch settled
+/// in the last `refresh_interval`.
 pub const Observe = struct {
     did: []const u8,
     /// Queue the new actor for identity resolution. A known actor's queue
@@ -351,6 +352,9 @@ pub const max_attempts = 12;
 pub const min_retry_seconds = 30;
 pub const max_retry_seconds = 86_400;
 pub const activity_interval = 3600;
+/// How old a stored profile may be before its account's next activity asks for
+/// it again.
+pub const refresh_interval = 30 * 86_400;
 pub const max_cursor_bytes = 64;
 
 pub fn retryDelay(requested: u64) u64 {

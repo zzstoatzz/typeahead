@@ -15,6 +15,7 @@ pub const time = @import("time.zig");
 pub const Store = @import("store.zig").Store;
 pub const Batch = @import("store.zig").Batch;
 pub const Options = @import("store.zig").Options;
+pub const RefreshBehind = @import("store.zig").RefreshBehind;
 pub const RefreshFlow = @import("store.zig").RefreshFlow;
 pub const Reader = @import("reader.zig").Reader;
 pub const Actor = record.Actor;

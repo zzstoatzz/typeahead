@@ -16,6 +16,11 @@ const alice = "did:plc:alice";
 const bob = "did:plc:bob";
 const carol = "did:plc:carol";
 const t0 = 1_794_000_000;
+/// The due time of an unscored actor asked for at `at`.
+fn ahead(at: u64) u64 {
+    return at - store_mod.refresh_head_start;
+}
+
 const filler: [300]u8 = @splat('d');
 
 const Fixture = struct {
@@ -99,7 +104,7 @@ test "a profile update keeps the fields an event does not speak for and clears t
     try testing.expectEqualStrings("https://pds.test", stored.pds);
     try testing.expectEqualStrings("hello", stored.description);
     try testing.expectEqual(@as(u64, t0 + 5), stored.updated_at);
-    try testing.expectEqual(@as(u64, t0), stored.refresh_due);
+    try testing.expectEqual(ahead(t0), stored.refresh_due);
 
     const unchanged = try f.apply(t0 + 9, .{ .profile = .{ .did = alice, .display_name = "Alice A." } });
     try testing.expectEqual(@as(usize, 0), unchanged.changed);
@@ -507,14 +512,14 @@ test "a lease moves due refreshes ahead and settles only what still carries it" 
     try testing.expectEqual(@as(u64, 0), (try f.actor(alice)).refresh_due);
 
     _ = try f.apply(t0 + 20, .{ .profile = .{ .did = bob, .display_name = "Bob" } });
-    try testing.expectEqual(@as(u64, t0 + 20), (try f.actor(bob)).refresh_due);
+    try testing.expectEqual(ahead(t0 + 20), (try f.actor(bob)).refresh_due);
     _ = try f.apply(t0 + 30, .{ .enrichment = .{ .did = bob, .source = .bsky, .followers_count = 9, .lease = t0 + 310 } });
-    try testing.expectEqual(@as(u64, t0 + 20), (try f.actor(bob)).refresh_due);
+    try testing.expectEqual(ahead(t0 + 20), (try f.actor(bob)).refresh_due);
     try testing.expectEqual(@as(u64, 9), (try f.actor(bob)).followers_count);
     _ = try f.apply(t0 + 30, .{ .refresh_complete = .{ .did = bob, .lease = t0 + 310 } });
-    try testing.expectEqual(@as(u64, t0 + 20), (try f.actor(bob)).refresh_due);
+    try testing.expectEqual(ahead(t0 + 20), (try f.actor(bob)).refresh_due);
     _ = try f.apply(t0 + 30, .{ .refresh_retry = .{ .did = bob, .lease = t0 + 310, .due = t0 + 900 } });
-    try testing.expectEqual(@as(u64, t0 + 20), (try f.actor(bob)).refresh_due);
+    try testing.expectEqual(ahead(t0 + 20), (try f.actor(bob)).refresh_due);
 
     _ = try f.apply(t0 + 40, .{ .refresh_lease = .{ .limit = 5, .lease_seconds = 300 } });
     try testing.expectEqual(@as(u64, t0 + 340), (try f.actor(carol)).refresh_due);
@@ -606,7 +611,7 @@ test "a resolution asks for the profile only when the handle changed or none was
     _ = try f.apply(t0, .{ .observe = .{ .did = alice } });
     const first: change.IdentityResolved = .{ .did = alice, .observed_at = t0 + 1, .handle = "alice.test", .pds = "https://a.test" };
     _ = try f.apply(t0 + 1, .{ .identity_resolved = first });
-    try testing.expectEqual(@as(u64, t0 + 1), (try f.actor(alice)).refresh_due);
+    try testing.expectEqual(ahead(t0 + 1), (try f.actor(alice)).refresh_due);
 
     _ = try f.apply(t0 + 2, .{ .refresh_lease = .{ .limit = 5, .lease_seconds = 300 } });
     var again = first;
@@ -633,29 +638,144 @@ test "a resolution asks for the profile only when the handle changed or none was
 test "the refresh queue reports what entered, what left and how far behind it is" {
     var f = try Fixture.init(.{});
     defer f.deinit();
-    for ([_][]const u8{ alice, bob, carol }, 0..) |did, n| _ = try f.apply(t0 + n, .{ .profile = .{ .did = did, .handle = "a.test" } });
+    for ([_][]const u8{ alice, bob, carol, dave }, 0..) |did, n| _ = try f.apply(t0 + n, .{ .profile = .{ .did = did, .handle = "a.test" } });
     _ = try f.apply(t0 + 5, .{ .profile = .{ .did = alice, .display_name = "Alice" } });
-    try testing.expectEqual(store_mod.RefreshFlow{ .entered = 3 }, f.store.refresh_flow);
-    try testing.expectEqual(@as(?u64, null), f.store.refreshDueSince(t0 + 10));
+    for ([_][]const u8{ alice, carol }) |did| _ = try f.apply(t0 + 6, .{ .enrichment = .{ .did = did, .source = .bsky, .quality_score = 300, .next_refresh = t0 + 6 } });
+    const none: store_mod.RefreshBehind = .{};
+    try testing.expectEqual(store_mod.RefreshFlow{ .entered = 4 }, f.store.refresh_flow);
+    try testing.expectEqual(none, f.store.refreshDueSince(t0 + 10));
 
     _ = try f.apply(t0 + 10, .{ .refresh_lease = .{ .limit = 1, .lease_seconds = 300 } });
-    try testing.expectEqual(store_mod.RefreshFlow{ .entered = 3 }, f.store.refresh_flow);
-    _ = try f.apply(t0 + 20, .{ .refresh_lease = .{ .limit = 1, .lease_seconds = 300 } });
-    try testing.expectEqual(@as(?u64, t0 + 1), f.store.refreshDueSince(t0 + 20));
+    _ = try f.apply(t0 + 11, .{ .refresh_lease = .{ .limit = 2, .lease_seconds = 300 } });
+    try testing.expectEqual(store_mod.RefreshFlow{ .entered = 4 }, f.store.refresh_flow);
+    try testing.expectEqual(store_mod.RefreshBehind{ .front = t0 + 3, .line = t0 + 6 }, f.store.refreshDueSince(t0 + 11));
 
-    _ = try f.apply(t0 + 25, .{ .refresh_complete = .{ .did = alice, .lease = t0 + 310 } });
+    _ = try f.apply(t0 + 25, .{ .refresh_complete = .{ .did = alice } });
     _ = try f.apply(t0 + 26, .{ .gone = .{ .did = bob, .status = .deactivated } });
-    try testing.expectEqual(store_mod.RefreshFlow{ .entered = 3, .left = 2 }, f.store.refresh_flow);
+    try testing.expectEqual(store_mod.RefreshFlow{ .entered = 4, .left = 2 }, f.store.refresh_flow);
     {
         const batch = try f.store.begin(t0 + 27);
         _ = try batch.apply(.{ .refresh_enqueue = .{ .did = alice, .due = t0 + 27 } });
         batch.abort();
     }
-    try testing.expectEqual(store_mod.RefreshFlow{ .entered = 3, .left = 2 }, f.store.refresh_flow);
+    try testing.expectEqual(store_mod.RefreshFlow{ .entered = 4, .left = 2 }, f.store.refresh_flow);
 
     _ = try f.apply(t0 + 30, .{ .refresh_lease = .{ .limit = 5, .lease_seconds = 300 } });
     _ = try f.apply(t0 + 31, .{ .refresh_lease = .{ .limit = 5, .lease_seconds = 300 } });
-    try testing.expectEqual(@as(?u64, null), f.store.refreshDueSince(t0 + 31));
+    try testing.expectEqual(none, f.store.refreshDueSince(t0 + 31));
+}
+
+test "activity asks for a profile that was never fetched or is a month old, and for no other" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    const month = change.refresh_interval;
+    _ = try f.apply(t0, .{ .observe = .{ .did = dave } });
+    try testing.expectEqual(@as(u64, 0), (try f.actor(dave)).refresh_due);
+    _ = try f.apply(t0 + 1, .{ .profile = .{ .did = dave, .handle = "dave.test" } });
+    _ = try f.apply(t0 + 2, .{ .enrichment = .{ .did = dave, .source = .bsky, .quality_score = 300 } });
+
+    _ = try f.apply(t0 + 2 + month, .{ .observe = .{ .did = dave } });
+    try testing.expectEqual(@as(u64, 0), (try f.actor(dave)).refresh_due);
+    try testing.expectEqual(@as(u64, t0 + 2 + month), (try f.actor(dave)).last_activity_at);
+    _ = try f.apply(t0 + 3 + month, .{ .observe = .{ .did = dave } });
+    try testing.expectEqual(@as(u64, t0 + 3 + month), (try f.actor(dave)).refresh_due);
+    _ = try f.apply(t0 + 9000 + month, .{ .observe = .{ .did = dave } });
+    try testing.expectEqual(@as(u64, t0 + 3 + month), (try f.actor(dave)).refresh_due);
+
+    // A fetch that finds no score is an answer too.
+    _ = try f.apply(t0 + 1, .{ .profile = .{ .did = erin, .handle = "erin.test" } });
+    _ = try f.apply(t0 + 2, .{ .refresh_complete = .{ .did = erin } });
+    _ = try f.apply(t0 + 2 + month, .{ .observe = .{ .did = erin } });
+    try testing.expectEqual(@as(u64, 0), (try f.actor(erin)).refresh_due);
+    _ = try f.apply(t0 + 3 + month, .{ .observe = .{ .did = erin } });
+    try testing.expectEqual(ahead(t0 + 3 + month), (try f.actor(erin)).refresh_due);
+}
+
+test "an unscored account is leased before the line, and moves ahead when it was already waiting" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    for ([_][]const u8{ alice, bob }) |did| {
+        _ = try f.apply(t0, .{ .profile = .{ .did = did, .handle = "a.test" } });
+        _ = try f.apply(t0, .{ .enrichment = .{ .did = did, .source = .bsky, .quality_score = 300, .next_refresh = t0 + 1 } });
+    }
+    _ = try f.apply(t0 + 2, .{ .observe = .{ .did = dave } });
+    _ = try f.apply(t0 + 2, .{ .refresh_enqueue = .{ .did = dave, .due = t0 + 2 } });
+    _ = try f.apply(t0 + 3, .{ .identity_resolved = .{ .did = dave, .observed_at = t0 + 3, .handle = "dave.test" } });
+    try testing.expectEqual(ahead(t0 + 3), (try f.actor(dave)).refresh_due);
+    {
+        const batch = try f.store.begin(t0 + 10);
+        _ = try batch.apply(.{ .refresh_lease = .{ .limit = 2, .lease_seconds = 300 } });
+        try testing.expectEqualStrings(dave, batch.refreshLeased()[0].did);
+        try testing.expectEqualStrings(alice, batch.refreshLeased()[1].did);
+        try batch.commit();
+    }
+
+    // Activity leaves a lease and a retry alone until they lapse.
+    _ = try f.apply(t0 + 11, .{ .observe = .{ .did = dave } });
+    try testing.expectEqual(@as(u64, t0 + 310), (try f.actor(dave)).refresh_due);
+    _ = try f.apply(t0 + 12, .{ .refresh_retry = .{ .did = dave, .lease = t0 + 310, .due = t0 + 60 } });
+    _ = try f.apply(t0 + 59, .{ .observe = .{ .did = dave } });
+    try testing.expectEqual(@as(u64, t0 + 60), (try f.actor(dave)).refresh_due);
+    _ = try f.apply(t0 + 60, .{ .observe = .{ .did = dave } });
+    try testing.expectEqual(ahead(t0 + 60), (try f.actor(dave)).refresh_due);
+}
+
+test "the front of the refresh queue has a floor of its own" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    _ = try f.apply(t0, .{ .refresh_lease = .{ .limit = 5 } });
+    _ = try f.apply(t0 + 9, .{ .observe = .{ .did = alice } });
+    _ = try f.apply(t0 + 9, .{ .refresh_enqueue = .{ .did = alice, .due = t0 + 9 } });
+    _ = try f.apply(t0 + 10, .{ .refresh_lease = .{ .limit = 5 } });
+
+    // Keys no lease leaves behind, for an actor the store does not hold: a
+    // lease that scanned from before either floor would find one and fail.
+    var key: keys.Buf = undefined;
+    for ([_]u64{ t0 + 5, ahead(t0 + 5) }) |at| try f.store.db().put(try keys.timed(&key, .refresh, at, "did:plc:ghost"), "");
+    try f.store.db().commit();
+    _ = try f.apply(t0 + 20, .{ .profile = .{ .did = dave, .handle = "dave.test" } });
+    const batch = try f.store.begin(t0 + 30);
+    _ = try batch.apply(.{ .refresh_lease = .{ .limit = 5 } });
+    try testing.expectEqual(@as(usize, 1), batch.refreshLeased().len);
+    try testing.expectEqualStrings(dave, batch.refreshLeased()[0].did);
+    try batch.commit();
+}
+
+test "what is remembered about an actor never hides a fetch its activity should ask for" {
+    var remembering = try Fixture.init(.{});
+    defer remembering.deinit();
+    var reading = try Fixture.init(.{ .seen_limit = 0 });
+    defer reading.deinit();
+    var prng: std.Random.DefaultPrng = .init(20261212);
+    const random = prng.random();
+    var now: u64 = t0;
+    for (0..4000) |_| {
+        now += switch (random.uintLessThan(u8, 10)) {
+            0 => random.uintLessThan(u64, 40 * 86_400),
+            1, 2 => random.uintLessThan(u64, 4000),
+            else => random.uintLessThan(u64, 200),
+        };
+        const did = ([_][]const u8{ dave, erin })[random.uintLessThan(usize, 2)];
+        const one: change.Change = switch (random.uintLessThan(u8, 12)) {
+            0 => .{ .profile = .{ .did = did, .handle = "h.test", .display_name = if (random.boolean()) "a" else "b" } },
+            1 => .{ .enrichment = .{ .did = did, .source = .bsky, .quality_score = if (random.boolean()) 0 else 300 } },
+            2 => .{ .refresh_lease = .{ .limit = 1, .lease_seconds = 300 } },
+            3 => .{ .refresh_complete = .{ .did = did } },
+            4 => .{ .refresh_enqueue = .{ .did = did, .due = now + random.uintLessThan(u64, 2000) } },
+            5 => .{ .quality_set = .{ .did = did, .quality_score = if (random.boolean()) 0 else 200 } },
+            6 => .{ .identity_resolved = .{ .did = did, .observed_at = now, .handle = "h.test" } },
+            7 => if (random.uintLessThan(u8, 10) == 0) .{ .forgotten = did } else .{ .observe = .{ .did = did } },
+            else => .{ .observe = .{ .did = did } },
+        };
+        _ = try remembering.apply(now, one);
+        _ = try reading.apply(now, one);
+        const a = try remembering.store.actor(remembering.arena.allocator(), did) orelse continue;
+        const b = (try reading.store.actor(reading.arena.allocator(), did)).?;
+        try testing.expectEqual(b.refresh_due, a.refresh_due);
+        try testing.expectEqual(b.last_activity_at, a.last_activity_at);
+        _ = remembering.arena.reset(.retain_capacity);
+        _ = reading.arena.reset(.retain_capacity);
+    }
 }
 
 test "a lease in a batch that is dropped does not hide what it leased" {
