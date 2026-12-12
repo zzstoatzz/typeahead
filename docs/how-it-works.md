@@ -71,11 +71,11 @@ document it hosts announces each as an identity change, and creating accounts
 from those would index every dormant account on the network.
 
 A stored profile is asked for again when its account does something, or is
-followed, and the last answer is more than 30 days old. An account with no ranking score yet
-goes ahead of every other, since no search can rank it until it has one.
-Accounts already in the store are also refreshed on a schedule by the same
-steps: two walks, one over ranked accounts best first and one over the rest in
-DID order, each resuming where it stopped after a restart.
+followed, and the last answer is more than 30 days old. An account with no
+ranking score yet goes ahead of every other, since no search can rank it until
+it has one. Nothing goes through the stored accounts on a schedule, because
+there are far more of them than a slot can ask about. An account that does
+nothing and gains no follower keeps the profile it has.
 
 A profile is replaced, not merged. When an account removes its display name,
 description, avatar or banner, the next profile record on the relay or the

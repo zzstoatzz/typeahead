@@ -187,38 +187,6 @@ pub const RefreshRetry = struct {
     due: u64,
 };
 
-pub const WalkPool = enum {
-    /// The quality range: every actor a search can rank, best first.
-    quality,
-    /// The actor range, less what the quality walk covers: live actors with
-    /// a handle that are hidden or unscored.
-    rest,
-
-    pub fn cursor(self: WalkPool) keys.Cursor {
-        return switch (self) {
-            .quality => .walk_quality,
-            .rest => .walk_rest,
-        };
-    }
-};
-
-/// One step of a standing walk: request a refresh, due now, for the next
-/// actors of `pool` after the walk's stored position, and store the new
-/// position. An actor already queued is passed over. At the end of the
-/// range the walk starts again from the top.
-pub const RefreshWalk = struct {
-    pool: WalkPool,
-    /// Actors to queue at most.
-    limit: usize,
-    /// Keys to examine at most.
-    scan: usize,
-    /// A Unix time. Greater than the last one the walk acted on, it starts
-    /// the walk again from the top, passing over actors that hold no profile
-    /// field until it reaches where it was (`WalkState.catch_up`). 0 never
-    /// restarts.
-    restart: u64 = 0,
-};
-
 /// Replace one actor's quality score, from a rescore that recomputed it out
 /// of the counts the actor already holds. Nothing else about the actor
 /// changes, and an equal score writes nothing.
@@ -257,7 +225,6 @@ pub const Change = union(enum) {
     refresh_complete: RefreshComplete,
     refresh_lease: RefreshLease,
     refresh_retry: RefreshRetry,
-    refresh_walk: RefreshWalk,
     hidden_refreshed: []const u8,
     tombstones_pruned: TombstonesPruned,
     quality_set: QualitySet,
@@ -296,26 +263,6 @@ pub const RefreshJob = struct {
     pds: []const u8,
     override: record.Override,
 };
-
-pub const Walked = struct {
-    examined: u64 = 0,
-    queued: u64 = 0,
-    /// Passes completed by reaching the end of the range.
-    wrapped: u64 = 0,
-    /// Actors passed over after a restart because they hold no profile field.
-    skipped: u64 = 0,
-
-    pub fn since(self: Walked, earlier: Walked) Walked {
-        return .{
-            .examined = self.examined - earlier.examined,
-            .queued = self.queued - earlier.queued,
-            .wrapped = self.wrapped - earlier.wrapped,
-            .skipped = self.skipped - earlier.skipped,
-        };
-    }
-};
-
-pub const WalkTally = std.EnumArray(WalkPool, Walked);
 
 pub const CursorUpdate = union(enum) {
     /// The relay sequence the batch's events run up to.
@@ -419,7 +366,7 @@ pub fn validate(one: Change) Invalid!void {
         .refresh_enqueue => |c| try checkDid(c.did),
         .refresh_complete => |c| try checkDid(c.did),
         .refresh_retry => |c| try checkDid(c.did),
-        .identity_lease, .refresh_lease, .refresh_walk, .tombstones_pruned => {},
+        .identity_lease, .refresh_lease, .tombstones_pruned => {},
     }
 }
 

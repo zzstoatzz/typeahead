@@ -210,8 +210,6 @@ pub const Submission = struct {
     jobs: []const change.Job = &.{},
     /// Refreshes a `refresh_lease` change in this submission leased.
     refresh_jobs: []const change.RefreshJob = &.{},
-    /// What this submission's `refresh_walk` changes did.
-    walked: change.WalkTally = .initFill(.{}),
     summary: Summary = .{},
     waited: bool = false,
     failed: bool = false,
@@ -284,7 +282,7 @@ pub const Consumer = struct {
 /// Refreshed by the owner, so reading it never waits on the store.
 pub const Health = struct {
     /// 0 until the first refresh. Queue and filesystem totals remain unknown;
-    /// health reads cursors, walk positions and maintained storage metadata.
+    /// health reads cursors and maintained storage metadata.
     taken_at: u64 = 0,
     cursors: store_mod.read.Cursors = .{},
     plc_cursor: [change.max_cursor_bytes]u8 = undefined,
@@ -297,7 +295,6 @@ pub const Health = struct {
     /// `Store.refreshDueSince` and `Store.refresh_flow`.
     refresh_due_since: store_mod.RefreshBehind = .{},
     refresh_flow: store_mod.RefreshFlow = .{},
-    walks: std.EnumArray(change.WalkPool, Walk) = .initFill(.{}),
     /// A rescore pass is under way; `cursors.score_version` is the version
     /// every stored score follows.
     rescore_running: bool = false,
@@ -314,26 +311,6 @@ pub const Health = struct {
     }
 };
 
-/// Where a refresh walk stands, without the allocation its key needs.
-pub const Walk = struct {
-    started_at: u64 = 0,
-    passes: u64 = 0,
-    last_pass_seconds: u64 = 0,
-    /// The score the quality walk has reached; 0 at the top of a pass.
-    score: f32 = 0,
-    /// The restart stamp last acted on, and whether the walk is still short
-    /// of where that restart found it.
-    restarted: u64 = 0,
-    catching_up: bool = false,
-    did: [max_walk_did]u8 = undefined,
-    did_len: usize = 0,
-
-    pub fn position(self: *const Walk) []const u8 {
-        return self.did[0..self.did_len];
-    }
-};
-
-const max_walk_did = 96;
 const max_consumers = 8;
 const max_consumer_name = 32;
 
@@ -668,8 +645,6 @@ pub const Owner = struct {
             submission.refresh_jobs = &.{};
             const jobs_before = batch.leased().len;
             const refresh_before = batch.refreshLeased().len;
-            var walked_before: change.WalkTally = undefined;
-            for (std.enums.values(change.WalkPool)) |pool| walked_before.set(pool, batch.walked(pool));
             for (submission.changes) |one| {
                 const was_live = switch (one) {
                     .gone => |c| if (store.actor(self.scratch.allocator(), c.did) catch null) |actor| actor.live() else false,
@@ -720,7 +695,6 @@ pub const Owner = struct {
                 }
                 submission.refresh_jobs = jobs;
             }
-            for (std.enums.values(change.WalkPool)) |pool| submission.walked.set(pool, batch.walked(pool).since(walked_before.get(pool)));
             total.applied += submission.summary.applied;
             total.changed += submission.summary.changed;
             total.created += submission.summary.created;
@@ -1110,7 +1084,7 @@ pub const Owner = struct {
     }
 
     /// What the snapshot takes from point reads and the engine's own
-    /// counters: cursors, walks, table statistics.
+    /// counters: cursors, table statistics.
     fn readState(self: *Owner, fresh: *Health) !void {
         _ = self.scratch.reset(.retain_capacity);
         fresh.cursors = try self.store.cursors(self.scratch.allocator());
@@ -1123,29 +1097,6 @@ pub const Owner = struct {
         fresh.rescore_running = self.rescore == .running;
         fresh.dormant = self.dormant;
         fresh.reverify = self.reverify;
-        for (std.enums.values(change.WalkPool)) |pool| {
-            const state = try store_mod.read.walkState(self.store.db(), self.scratch.allocator(), pool.cursor());
-            var walk: Walk = .{
-                .started_at = state.started_at,
-                .passes = state.passes,
-                .last_pass_seconds = state.last_pass_seconds,
-                .restarted = state.restarted,
-                .catching_up = state.catch_up.len > 0,
-            };
-            if (state.position.len > 0) {
-                const did = switch (pool) {
-                    .quality => blk: {
-                        const parsed = try keys.parseQuality(state.position);
-                        walk.score = parsed.score;
-                        break :blk parsed.did;
-                    },
-                    .rest => try keys.parseActor(state.position),
-                };
-                walk.did_len = @min(did.len, max_walk_did);
-                @memcpy(walk.did[0..walk.did_len], did[0..walk.did_len]);
-            }
-            fresh.walks.set(pool, walk);
-        }
         fresh.maintenance = self.store.stats();
     }
 

@@ -138,24 +138,12 @@ fn heartbeat(owner: *Owner) void {
         span.setAttribute("enrich_last_success_at", s.last_success_at.load(.monotonic));
         span.setAttribute("enrich_backoff_until", s.backoff_until.load(.monotonic));
         span.setAttribute("enrich_backed_up", s.backed_up.load(.monotonic));
-        span.setAttribute("enrich_walk_queued", s.walk_queued.load(.monotonic));
-        span.setAttribute("enrich_sweep_queued", s.sweep_queued.load(.monotonic));
-        span.setAttribute("enrich_walk_per_hour", enricher.options.walk_per_hour);
-        span.setAttribute("enrich_sweep_per_hour", enricher.options.sweep_per_hour);
         span.setAttribute("enrich_requests_per_second", enricher.options.requests_per_second);
     }
     span.setAttribute("refresh_unscored_behind_seconds", if (health.refresh_due_since.front) |since| health.taken_at -| since else 0);
     span.setAttribute("refresh_behind_seconds", if (health.refresh_due_since.line) |since| health.taken_at -| since else 0);
     span.setAttribute("refresh_entered", health.refresh_flow.entered);
     span.setAttribute("refresh_left", health.refresh_flow.left);
-    const quality_walk = health.walks.get(.quality);
-    const rest_walk = health.walks.get(.rest);
-    span.setAttribute("walk_quality_passes", quality_walk.passes);
-    span.setAttribute("walk_quality_score", @as(f64, quality_walk.score));
-    span.setAttribute("walk_quality_last_pass_seconds", quality_walk.last_pass_seconds);
-    span.setAttribute("walk_rest_passes", rest_walk.passes);
-    span.setAttribute("walk_rest_position", rest_walk.position());
-    span.setAttribute("walk_rest_last_pass_seconds", rest_walk.last_pass_seconds);
 
     span.setAttribute("commits", c.commits.load(.monotonic));
     span.setAttribute("changes_applied", c.changes_applied.load(.monotonic));

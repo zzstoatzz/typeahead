@@ -4,10 +4,11 @@
 //!
 //! One step:
 //!
-//! 1. Feed and lease, in one commit: a step of the quality walk and, when
-//!    the queue is not backed up, of the rest walk, then a lease of up to 25
-//!    due entries. Profile and identity writes queue their actor themselves,
-//!    which is how new and re-touched actors arrive.
+//! 1. Lease up to 25 due entries. Nothing here fills the queue: the store
+//!    files an actor when its handle changes, when it is new, and when it
+//!    does something or is followed and its profile is stale
+//!    (`change.refresh_interval`). So the work follows what the network
+//!    does, and an account nobody touches costs nothing.
 //! 2. Ask the appview's `getProfiles` for the leased DIDs.
 //! 3. A profile that came back becomes an `enrichment` from Bluesky, with
 //!    the response's labels as the labeler's answer. It is the whole
@@ -67,17 +68,6 @@ const Value = std.json.Value;
 const log = std.log.scoped(.enrich);
 
 pub const get_profiles_max = 25;
-/// Keys a walk step examines for each actor it may queue.
-pub const quality_scan_factor = 4;
-pub const rest_scan_factor = 8;
-
-/// Seconds one pass of a walk takes: its pool at the hourly rate, or every
-/// key of its range at the rate a step examines them, whichever is longer.
-pub fn walkPeriod(pool: u64, range: u64, per_hour: u64, scan_factor: u64) ?u64 {
-    if (per_hour == 0) return null;
-    return @max(pool * 3600 / per_hour, range * 3600 / (per_hour * scan_factor));
-}
-
 pub const Options = struct {
     appview_url: []const u8 = "https://public.api.bsky.app",
     blacksky_url: []const u8 = "https://api.blacksky.community",
@@ -86,13 +76,6 @@ pub const Options = struct {
     /// Each gap between requests is stretched by up to this fraction.
     jitter: f64 = 0.2,
     lease_seconds: u64 = 300,
-    /// Actors the quality walk queues an hour.
-    walk_per_hour: u64 = 20_000,
-    /// Actors the rest walk queues an hour, while the queue keeps up.
-    sweep_per_hour: u64 = 10_000,
-    /// A Unix time; a value greater than the one a walk last acted on starts
-    /// both walks again from the top (`RefreshWalk.restart`). 0 never does.
-    walk_restart: u64 = 0,
     backoff_seconds: u64 = 30,
     backoff_max_seconds: u64 = 900,
     /// How long the loop waits when nothing is due.
@@ -150,10 +133,6 @@ pub const Stats = struct {
     /// Batches split after a 400.
     split: std.atomic.Value(u64) = .init(0),
     commit_failed: std.atomic.Value(u64) = .init(0),
-    walk_queued: std.atomic.Value(u64) = .init(0),
-    sweep_queued: std.atomic.Value(u64) = .init(0),
-    walk_skipped: std.atomic.Value(u64) = .init(0),
-    sweep_skipped: std.atomic.Value(u64) = .init(0),
     /// Unix seconds.
     last_success_at: std.atomic.Value(u64) = .init(0),
     last_request_at: std.atomic.Value(u64) = .init(0),
@@ -242,9 +221,6 @@ pub const Enricher = struct {
     next_request_ms: i64 = 0,
     blocked_until_ms: i64 = 0,
     failures: u32 = 0,
-    fed_at_ms: ?i64 = null,
-    walk_tokens: f64 = 0,
-    sweep_tokens: f64 = 0,
 
     fn now(self: *Enricher) i64 {
         return self.timer.now_ms(self.timer.context);
@@ -406,40 +382,13 @@ pub const Enricher = struct {
         return if (whole or field.len > 0) field else null;
     }
 
-    /// The walk steps this step owes, by the time since the last one.
-    fn feeds(self: *Enricher, arena: Allocator, list: *std.ArrayList(Change)) !void {
-        const at = self.now();
-        const elapsed_hours = @as(f64, @floatFromInt(@max(0, at - (self.fed_at_ms orelse at)))) / 3_600_000;
-        self.fed_at_ms = at;
-        const most: f64 = 4 * get_profiles_max;
-        self.walk_tokens = @min(most, self.walk_tokens + elapsed_hours * @as(f64, @floatFromInt(self.options.walk_per_hour)));
-        self.sweep_tokens = @min(most, self.sweep_tokens + elapsed_hours * @as(f64, @floatFromInt(self.options.sweep_per_hour)));
-        if (self.walk_tokens >= get_profiles_max) {
-            const limit: usize = @intFromFloat(self.walk_tokens);
-            self.walk_tokens -= @floatFromInt(limit);
-            try list.append(arena, .{ .refresh_walk = .{ .pool = .quality, .limit = limit, .scan = limit * quality_scan_factor, .restart = self.options.walk_restart } });
-        }
-        if (self.sweep_tokens >= get_profiles_max and !self.stats.backed_up.load(.monotonic)) {
-            const limit: usize = @intFromFloat(self.sweep_tokens);
-            self.sweep_tokens -= @floatFromInt(limit);
-            try list.append(arena, .{ .refresh_walk = .{ .pool = .rest, .limit = limit, .scan = limit * rest_scan_factor, .restart = self.options.walk_restart } });
-        }
-    }
-
-    /// Feed, lease, fetch and report once.
+    /// Lease, fetch and report once.
     pub fn step(self: *Enricher) !Step {
         const leasing = try Submission.create(self.gpa);
         defer leasing.destroy();
         const arena = leasing.arena.allocator();
-        var asks: std.ArrayList(Change) = .empty;
-        try self.feeds(arena, &asks);
-        try asks.append(arena, .{ .refresh_lease = .{ .limit = get_profiles_max, .lease_seconds = self.options.lease_seconds } });
-        leasing.changes = asks.items;
+        leasing.changes = &.{.{ .refresh_lease = .{ .limit = get_profiles_max, .lease_seconds = self.options.lease_seconds } }};
         try self.owner.call(leasing);
-        _ = self.stats.walk_queued.fetchAdd(leasing.walked.get(.quality).queued, .monotonic);
-        _ = self.stats.sweep_queued.fetchAdd(leasing.walked.get(.rest).queued, .monotonic);
-        _ = self.stats.walk_skipped.fetchAdd(leasing.walked.get(.quality).skipped, .monotonic);
-        _ = self.stats.sweep_skipped.fetchAdd(leasing.walked.get(.rest).skipped, .monotonic);
         const jobs = leasing.refresh_jobs;
         self.stats.backed_up.store(jobs.len == get_profiles_max, .monotonic);
         if (jobs.len == 0) return .idle;
@@ -507,7 +456,7 @@ pub const Enricher = struct {
     }
 
     pub fn run(self: *Enricher) void {
-        log.info("enriching at up to {d} requests/s; quality walk {d}/h, rest walk {d}/h", .{ self.options.requests_per_second, self.options.walk_per_hour, self.options.sweep_per_hour });
+        log.info("enriching at up to {d} requests/s", .{self.options.requests_per_second});
         while (!self.stopping.load(.acquire)) {
             const outcome = self.step() catch |err| blk: {
                 if (err == error.OwnerStopped) return;
@@ -573,10 +522,3 @@ pub const WallTimer = struct {
         return true;
     }
 };
-
-test "a walk's period is its pool at the rate, or its range at the scan rate" {
-    try std.testing.expectEqual(@as(?u64, 7443), walkPeriod(41_355, 41_355, 20_000, quality_scan_factor));
-    try std.testing.expectEqual(@as(?u64, 4_752_000), walkPeriod(13_200_000, 13_200_000, 10_000, rest_scan_factor));
-    try std.testing.expectEqual(@as(?u64, 594_000), walkPeriod(500_000, 13_200_000, 10_000, rest_scan_factor));
-    try std.testing.expectEqual(@as(?u64, null), walkPeriod(5, 5, 0, rest_scan_factor));
-}

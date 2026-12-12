@@ -199,7 +199,7 @@ const Rig = struct {
     }
 };
 
-const quiet: enrich.Options = .{ .requests_per_second = 2, .walk_per_hour = 0, .sweep_per_hour = 0 };
+const quiet: enrich.Options = .{ .requests_per_second = 2 };
 const counts = "\"handle\":\"fresh.test\",\"displayName\":\"Fresh\",\"followersCount\":1234,\"followsCount\":321,\"postsCount\":4567,\"createdAt\":\"2024-01-01T00:00:00.000Z\"";
 
 test "due entries are fetched twenty-five at a time and settled" {
@@ -229,7 +229,7 @@ test "due entries are fetched twenty-five at a time and settled" {
 }
 
 test "a burst of due entries never exceeds the configured request rate" {
-    const rig = try Rig.create(.{ .requests_per_second = 4, .jitter = 0.5, .walk_per_hour = 0, .sweep_per_hour = 0 });
+    const rig = try Rig.create(.{ .requests_per_second = 4, .jitter = 0.5 });
     defer rig.destroy();
     for (0..400) |n| {
         const subject = try rig.seed(n);
@@ -405,7 +405,7 @@ test "an appview's handle for an actor without one is verified, not written" {
 }
 
 test "handle disagreements queue no more identity work than the backlog limit, and leave queued work alone" {
-    const rig = try Rig.create(.{ .requests_per_second = 2, .walk_per_hour = 0, .sweep_per_hour = 0, .handle_check = .{ .backlog_limit = 3 } });
+    const rig = try Rig.create(.{ .requests_per_second = 2, .handle_check = .{ .backlog_limit = 3 } });
     defer rig.destroy();
     const waiting = try rig.seed(0);
     _ = try rig.f.commit(&.{
@@ -462,7 +462,7 @@ test "handle disagreements queue no more identity work than the backlog limit, a
 }
 
 test "a request that teaches nothing reschedules its entries and backs the loop off" {
-    const rig = try Rig.create(.{ .requests_per_second = 2, .jitter = 0, .walk_per_hour = 0, .sweep_per_hour = 0, .backoff_seconds = 30, .backoff_max_seconds = 100 });
+    const rig = try Rig.create(.{ .requests_per_second = 2, .jitter = 0, .backoff_seconds = 30, .backoff_max_seconds = 100 });
     defer rig.destroy();
     for (0..3) |n| try rig.known(try rig.seed(n), counts);
     const w = rig.world;
@@ -516,7 +516,7 @@ test "a request that teaches nothing reschedules its entries and backs the loop 
 }
 
 test "the loop waits out a pause before its next request" {
-    const rig = try Rig.create(.{ .requests_per_second = 2, .jitter = 0, .walk_per_hour = 0, .sweep_per_hour = 0, .backoff_seconds = 30 });
+    const rig = try Rig.create(.{ .requests_per_second = 2, .jitter = 0, .backoff_seconds = 30 });
     defer rig.destroy();
     for (0..30) |n| try rig.known(try rig.seed(n), counts);
     try rig.world.scripted.append(rig.f.arena.allocator(), .{ .status = 429 });
@@ -674,74 +674,8 @@ test "leased entries are due again after a restart and nothing is lost" {
     for (0..40) |n| try testing.expectEqual(@as(u64, 1234), (try rig.f.live(rig.did(n))).followers_count);
 }
 
-test "the walks queue ranked actors at their hourly rate and the rest only while the queue keeps up" {
-    const rig = try Rig.create(.{ .requests_per_second = 2, .jitter = 0, .walk_per_hour = 3600, .sweep_per_hour = 1800 });
-    defer rig.destroy();
-    var seeds: std.ArrayList(Change) = .empty;
-    const a = rig.f.arena.allocator();
-    for (0..120) |n| {
-        const subject = rig.did(n);
-        try rig.known(subject, counts);
-        try seeds.append(a, .{ .profile = .{ .did = subject, .handle = try std.fmt.allocPrint(a, "w{d}.test", .{n}), .pds = "https://pds.test" } });
-        try seeds.append(a, if (n < 80) .{ .enrichment = .{ .did = subject, .source = .bsky, .quality_score = @floatFromInt(1000 - n) } } else .{ .refresh_complete = .{ .did = subject } });
-    }
-    _ = try rig.f.commit(seeds.items, null);
-    try testing.expectEqual(@as(usize, 0), try rig.queued());
-
-    try testing.expectEqual(enrich.Step.idle, try rig.steps(1));
-    _ = World.sleepMs(rig.world, 30_000);
-    try testing.expectEqual(enrich.Step.worked, try rig.steps(1));
-    try testing.expectEqual(@as(u64, 30), rig.load(&rig.enricher.stats.walk_queued));
-    try testing.expectEqual(@as(u64, 0), rig.load(&rig.enricher.stats.sweep_queued));
-    try testing.expectEqual(@as(u64, 25), rig.load(&rig.enricher.stats.leased));
-    try testing.expect(rig.enricher.stats.backed_up.load(.monotonic));
-    try testing.expectEqual(@as(u64, harness.t0 + 30), (try rig.f.live(rig.did(0))).profile_checked_at);
-    try testing.expectEqual(@as(u64, harness.t0), (try rig.f.live(rig.did(40))).profile_checked_at);
-
-    _ = World.sleepMs(rig.world, 60_000);
-    try testing.expectEqual(enrich.Step.worked, try rig.steps(1));
-    try testing.expect(rig.enricher.stats.backed_up.load(.monotonic));
-    try testing.expectEqual(@as(u64, 0), rig.load(&rig.enricher.stats.sweep_queued));
-    _ = try rig.drain();
-    try testing.expectEqual(@as(u64, 40), rig.load(&rig.enricher.stats.sweep_queued));
-    for (0..120) |n| try testing.expect((try rig.f.live(rig.did(n))).profile_checked_at >= harness.t0 + 30);
-    try testing.expectEqual(@as(usize, 0), try rig.queued());
-    const health = blk: {
-        _ = try rig.f.commit(&.{}, null);
-        rig.f.advance(61);
-        _ = rig.f.owner.turn(0);
-        break :blk rig.f.owner.health();
-    };
-    try testing.expect(health.walks.get(.quality).score > 0);
-    try testing.expectEqual(@as(u64, 1), health.walks.get(.rest).passes);
-}
-
-test "a restart stamp reaches the walks and their health" {
-    const rig = try Rig.create(.{ .requests_per_second = 2, .jitter = 0, .walk_per_hour = 3600, .sweep_per_hour = 0, .walk_restart = harness.t0 });
-    defer rig.destroy();
-    var seeds: std.ArrayList(Change) = .empty;
-    const a = rig.f.arena.allocator();
-    for (0..10) |n| {
-        const subject = rig.did(n);
-        try rig.known(subject, counts);
-        try seeds.append(a, .{ .profile = .{ .did = subject, .handle = try std.fmt.allocPrint(a, "r{d}.test", .{n}) } });
-        try seeds.append(a, .{ .enrichment = .{ .did = subject, .source = .bsky, .quality_score = @floatFromInt(1000 - n) } });
-    }
-    _ = try rig.f.commit(seeds.items, null);
-    try testing.expectEqual(enrich.Step.idle, try rig.steps(1));
-    _ = World.sleepMs(rig.world, 30_000);
-    try testing.expectEqual(enrich.Step.worked, try rig.steps(1));
-    const health = blk: {
-        _ = try rig.f.commit(&.{}, null);
-        rig.f.advance(61);
-        _ = rig.f.owner.turn(0);
-        break :blk rig.f.owner.health();
-    };
-    try testing.expectEqual(@as(u64, harness.t0), health.walks.get(.quality).restarted);
-}
-
 test "health reports progress without scanning for queue or corpus totals" {
-    const rig = try Rig.create(.{ .requests_per_second = 2, .jitter = 0, .walk_per_hour = 7200, .sweep_per_hour = 7200 });
+    const rig = try Rig.create(.{ .requests_per_second = 2, .jitter = 0 });
     defer rig.destroy();
     const a = rig.f.arena.allocator();
     var seeds: std.ArrayList(Change) = .empty;
@@ -752,8 +686,9 @@ test "health reports progress without scanning for queue or corpus totals" {
         try seeds.append(a, if (n < 30) .{ .enrichment = .{ .did = subject, .source = .bsky, .quality_score = @floatFromInt(1000 - n) } } else .{ .refresh_complete = .{ .did = subject } });
     }
     _ = try rig.f.commit(seeds.items, null);
-    _ = try rig.steps(1);
+    try testing.expectEqual(enrich.Step.idle, try rig.steps(1));
     _ = World.sleepMs(rig.world, 20_000);
+    for (0..50) |n| _ = try rig.f.commit(&.{.{ .refresh_enqueue = .{ .did = rig.did(n), .due = rig.f.now() } }}, null);
     try testing.expectEqual(enrich.Step.worked, try rig.steps(1));
     rig.f.advance(61);
     _ = rig.f.owner.turn(0);
@@ -773,15 +708,6 @@ test "health reports progress without scanning for queue or corpus totals" {
     try testing.expectEqual(@as(u64, 1), loop.requests);
     try testing.expectEqual(@as(u64, 0), loop.failed + loop.rate_limited + loop.retried);
     try testing.expect(loop.last_success_at >= harness.t0 + 20 and loop.backed_up);
-    try testing.expectEqual(@as(u64, 7200), loop.quality_walk.per_hour);
-    try testing.expectEqual(@as(u64, 30), loop.quality_walk.queued);
-    try testing.expectEqual(@as(u64, 1), loop.quality_walk.passes);
-    try testing.expect(loop.quality_walk.pool == null);
-    try testing.expect(loop.quality_walk.period_seconds == null);
-    try testing.expectEqual(@as(u64, 20), loop.rest_walk.queued);
-    try testing.expectEqual(@as(u64, 1), loop.rest_walk.passes);
-    try testing.expect(loop.rest_walk.pool == null);
-    try testing.expect(loop.rest_walk.period_seconds == null);
     try testing.expect(body.queues.refresh_due == null);
     try testing.expect(body.queues.refresh_leased == null);
     try testing.expect(body.queues.refresh_pending == null);
@@ -871,7 +797,7 @@ fn again(rig: *Rig, subject: []const u8) !void {
 }
 
 test "Bluesky's appview clears the fields an account no longer has, and keeps counts it reports as zero" {
-    const rig = try Rig.create(.{ .walk_per_hour = 0, .sweep_per_hour = 0 });
+    const rig = try Rig.create(.{});
     defer rig.destroy();
     const subject = try rig.seed(1);
     try rig.known(subject, full);
@@ -894,7 +820,7 @@ test "Bluesky's appview clears the fields an account no longer has, and keeps co
 }
 
 test "a failed or empty answer clears nothing" {
-    const rig = try Rig.create(.{ .walk_per_hour = 0, .sweep_per_hour = 0, .backoff_seconds = 1, .backoff_max_seconds = 1 });
+    const rig = try Rig.create(.{ .backoff_seconds = 1, .backoff_max_seconds = 1 });
     defer rig.destroy();
     const subject = try rig.seed(1);
     try rig.known(subject, full);
@@ -919,7 +845,7 @@ test "a failed or empty answer clears nothing" {
 }
 
 test "Blacksky and a PDS record clear only what they are trusted to say" {
-    const rig = try Rig.create(.{ .walk_per_hour = 0, .sweep_per_hour = 0 });
+    const rig = try Rig.create(.{});
     defer rig.destroy();
     const a = rig.f.arena.allocator();
     const on_black = try rig.seed(1);

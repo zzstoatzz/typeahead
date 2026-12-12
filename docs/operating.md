@@ -376,9 +376,10 @@ minutes on a machine resized to `performance-4x` with 8 GB for the round
 (`fly machine update <machine> --vm-size performance-4x --vm-memory 8192`, and
 back to `shared-cpu-4x` with 2048 after). The store resumes from the cursors
 in the snapshot, so a snapshot older than the relay keeps events for leaves a
-gap that the PLC directory and the scheduled refresh close over time; prefer
-the newest snapshot. Wait for `standby` to report the slot fit and for a
-clean latency round before flipping to it.
+gap. The PLC directory closes it for handles. A profile change lost in it stays
+lost until the account does something once its profile is 30 days old, so prefer
+the newest snapshot. Wait for `standby` to report the slot fit and for a clean
+latency round before flipping to it.
 
 ## Moderation
 
@@ -731,29 +732,6 @@ bunx cf workers secrets delete EMERGENCY_PROXY_BSKY --worker typeahead
 ```
 
 Restore search first, with a [failover](#fail-over), and diagnose afterwards.
-
-## Refresh every account again
-
-The two profile walks resume where they stopped, so a change to what a refresh
-writes reaches an account only when its walk comes round to it. To start both
-walks again from the top, deploy with a new restart stamp, standby first, as
-in [upgrade the slots](#upgrade-the-slots):
-
-```sh
-fly deploy . --config deploy/slot/fly.toml -a <standby app> -e ENRICH_WALK_RESTART=$(date +%s)
-```
-
-Use the same stamp on the other slot. A walk acts on a stamp once, the first
-time it sees one greater than the last, so a later deploy without it, or a
-restart, does not repeat the pass. Each slot's store keeps its own walks.
-
-Until a walk is back where the restart found it, it passes over accounts that
-hold no display name, description, avatar or banner: it refreshed those in the
-pass the restart cut short, and a refresh has nothing of their profile to
-clear. The request rate stays as it is; the walk only spends it on the
-accounts that need it. In `/health` on port 8082, each walk under
-`enrichment` reports `restarted`, `catching_up` while it is short of that
-point, and `skipped`, the accounts passed over since the process started.
 
 ## Remove accounts that never did anything
 
