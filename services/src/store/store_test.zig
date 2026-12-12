@@ -600,6 +600,36 @@ test "an entry queued for a time before the last lease is still leased" {
     try testing.expectEqual(@as(u64, 1), try f.count(.tombstone));
 }
 
+test "a resolution asks for the profile only when the handle changed or none was ever fetched" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    _ = try f.apply(t0, .{ .observe = .{ .did = alice } });
+    const first: change.IdentityResolved = .{ .did = alice, .observed_at = t0 + 1, .handle = "alice.test", .pds = "https://a.test" };
+    _ = try f.apply(t0 + 1, .{ .identity_resolved = first });
+    try testing.expectEqual(@as(u64, t0 + 1), (try f.actor(alice)).refresh_due);
+
+    _ = try f.apply(t0 + 2, .{ .refresh_lease = .{ .limit = 5, .lease_seconds = 300 } });
+    var again = first;
+    again.observed_at = t0 + 3;
+    _ = try f.apply(t0 + 3, .{ .identity_resolved = again });
+    try testing.expectEqual(@as(u64, t0 + 302), (try f.actor(alice)).refresh_due);
+    _ = try f.apply(t0 + 4, .{ .refresh_complete = .{ .did = alice, .lease = t0 + 302 } });
+
+    again.observed_at = t0 + 5;
+    again.pds = "https://b.test";
+    try testing.expect((try f.apply(t0 + 5, .{ .identity_resolved = again })).applied);
+    try testing.expectEqualStrings("https://b.test", (try f.actor(alice)).pds);
+    _ = try f.apply(t0 + 6, .{ .identity_enqueue = .{ .did = alice, .reason = .plc } });
+    _ = try f.apply(t0 + 7, .{ .identity_complete = .{ .did = alice, .generation = 1, .observed_at = t0 + 7, .outcome = .{ .resolved = .{ .handle = "alice.test" } } } });
+    try testing.expectEqual(@as(u64, t0 + 7), (try f.actor(alice)).identity_resolved_at);
+    try testing.expectEqual(@as(u64, 0), try f.count(.refresh));
+
+    again.observed_at = t0 + 8;
+    again.handle = "renamed.test";
+    _ = try f.apply(t0 + 8, .{ .identity_resolved = again });
+    try testing.expectEqual(@as(u64, t0 + 8), (try f.actor(alice)).refresh_due);
+}
+
 test "the refresh queue reports what entered, what left and how far behind it is" {
     var f = try Fixture.init(.{});
     defer f.deinit();

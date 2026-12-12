@@ -747,12 +747,16 @@ pub const Batch = struct {
         return self.save(c.did, old, new, queue);
     }
 
+    /// Take in what a resolution found. It asks for the profile only when the
+    /// handle changed or no fetch has settled yet: most resolutions confirm
+    /// what is stored, and a DID document says nothing of a profile.
     fn resolve(self: *Batch, actor: *Actor, observed_at: u64, handle: []const u8, pds: []const u8) bool {
         if (actor.identity_resolved_at > observed_at) return false;
+        const renamed = handle.len > 0 and !std.mem.eql(u8, handle, actor.handle);
         actor.handle = keep(actor.handle, handle);
         actor.pds = keep(actor.pds, pds);
         actor.identity_resolved_at = observed_at;
-        self.requestRefresh(actor);
+        if (renamed or (actor.profile_checked_at == 0 and actor.refresh_due == 0)) self.requestRefresh(actor);
         return true;
     }
 
