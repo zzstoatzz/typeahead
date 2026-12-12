@@ -310,6 +310,12 @@ pub const Model = struct {
                 if (known == null and c.enqueue_identity) self.discover(c.did, &actor);
                 return @intFromBool(self.put(c.did, actor));
             },
+            .followed => |did| {
+                var actor = self.liveActor(did) orelse return 0;
+                const before = actor.refresh_due;
+                self.stir(&actor);
+                return if (actor.refresh_due == before) 0 else @intFromBool(self.put(did, actor));
+            },
             .profile => |c| {
                 const known = self.actors.get(c.did);
                 if (known == null and c.known_only) return 0;

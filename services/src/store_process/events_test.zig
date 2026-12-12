@@ -32,6 +32,18 @@ fn profile(f: *Fixture, did: []const u8, record: zat.cbor.Value) !zat.FirehoseEv
     return .{ .commit = .{ .seq = 0, .repo = did, .rev = "", .time = stamp, .ops = ops } };
 }
 
+fn follow(f: *Fixture, did: []const u8, action: zat.firehose.CommitAction, body: ?zat.cbor.Value) !zat.FirehoseEvent {
+    const ops = try f.arena.allocator().dupe(zat.firehose.RepoOp, &.{
+        .{ .action = action, .collection = "app.bsky.graph.follow", .rkey = "3k", .record = body },
+    });
+    return .{ .commit = .{ .seq = 0, .repo = did, .rev = "", .time = stamp, .ops = ops } };
+}
+
+fn naming(f: *Fixture, subject: []const u8) !zat.cbor.Value {
+    const fields = try f.arena.allocator().dupe(zat.cbor.Value.MapEntry, &.{.{ .key = "subject", .value = .{ .text = subject } }});
+    return .{ .map = fields };
+}
+
 const named: zat.cbor.Value = .{ .map = &.{
     .{ .key = "displayName", .value = .{ .text = "New" } },
     .{ .key = "description", .value = .{ .text = "about me" } },
@@ -341,6 +353,39 @@ test "#identity signals coalesce into one entry per DID and bump its generation"
     const b = (try f.queued(bob)).?;
     try testing.expectEqual(@as(u64, 1), b.generation);
     try testing.expectEqual(store_mod.record.IdentityReason.account, b.reason);
+}
+
+test "a follow asks for the profile of the account it names, and creates none" {
+    const f = try Fixture.create(.{});
+    defer f.destroy();
+    try know(f, &.{ alice, bob });
+    for ([_][]const u8{ alice, bob }) |did| {
+        _ = try f.commit(&.{.{ .identity_resolved = .{ .did = did, .observed_at = f.now(), .handle = "h.test" } }}, null);
+        _ = try f.commit(&.{.{ .refresh_complete = .{ .did = did } }}, null);
+    }
+    try hear(f, 1, &.{try follow(f, carol, .create, try naming(f, bob))});
+    try testing.expectEqual(@as(u64, 0), (try f.live(bob)).refresh_due);
+
+    f.advance(store_mod.change.refresh_interval + 1);
+    try hear(f, 2, &.{
+        try follow(f, carol, .delete, null),
+        try follow(f, carol, .create, null),
+        try follow(f, carol, .create, named),
+        try follow(f, carol, .create, try naming(f, "did:plc:nonsense")),
+        try follow(f, carol, .create, try naming(f, "did:plc:dddddddddddddddddddddddd")),
+        try follow(f, carol, .create, try naming(f, bob)),
+        try follow(f, carol, .create, try naming(f, bob)),
+    });
+    try testing.expect((try f.live(bob)).refresh_due != 0);
+    try testing.expect((try f.live(bob)).last_activity_at < f.now());
+    try testing.expectEqual(@as(u64, 0), (try f.live(alice)).refresh_due);
+    try testing.expect(try f.actor("did:plc:dddddddddddddddddddddddd") == null);
+    try testing.expect((try f.live(carol)).last_activity_at == f.now());
+
+    var changes = f.changes();
+    try changes.firehose(post(bob));
+    try changes.firehose(try follow(f, carol, .create, try naming(f, bob)));
+    try testing.expectEqual(@as(usize, 2), changes.items().len);
 }
 
 test "discovery enqueues only actors this batch created" {
