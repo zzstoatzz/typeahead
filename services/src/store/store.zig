@@ -77,6 +77,14 @@ pub const Timed = enum {
 /// costs the first scan of each range the whole walk once.
 pub const Floors = std.EnumArray(Timed, u64);
 
+/// Actors that entered and left the refresh queue since the store opened. A
+/// lease or a new due time moves an entry without counting here, so the
+/// difference is how far the queue grew or shrank, with no scan of it.
+pub const RefreshFlow = struct {
+    entered: u64 = 0,
+    left: u64 = 0,
+};
+
 /// Known actors that a sighting cannot change yet, each with the last second
 /// for which that holds.
 ///
@@ -112,6 +120,7 @@ pub const Store = struct {
     maintainer: maintain.Maintainer,
     domains: moderation.Domains = .empty,
     floors: Floors = .initFill(0),
+    refresh_flow: RefreshFlow = .{},
     seen: Seen = .{},
     next_change: u64 = 1,
     broken: bool = false,
@@ -181,7 +190,7 @@ pub const Store = struct {
     pub fn begin(self: *Store, now: u64) Error!*Batch {
         if (self.broken) return error.StoreBroken;
         if (self.batch_open) return error.BatchOpen;
-        self.batch = .{ .store = self, .now = now, .arena = .init(self.gpa), .scratch = .init(self.gpa), .floors = self.floors };
+        self.batch = .{ .store = self, .now = now, .arena = .init(self.gpa), .scratch = .init(self.gpa), .floors = self.floors, .refresh_flow = self.refresh_flow };
         self.batch_open = true;
         return &self.batch;
     }
@@ -316,6 +325,14 @@ pub const Store = struct {
         return keys.timedBound(buf, range.prefix(), self.floors.get(range));
     }
 
+    /// The oldest due time a refresh entry can have, as of the last commit:
+    /// how far behind the refresh queue is. Null when nothing is due at
+    /// `now`, and after an open until the first lease finds the queue's start.
+    pub fn refreshDueSince(self: *const Store, now: u64) ?u64 {
+        const floor = self.floors.get(.refresh);
+        return if (floor == 0 or floor > now) null else floor;
+    }
+
     /// Identity queue entries due by `until`, oldest first, at most `limit`,
     /// read from the range's floor as of the last commit.
     pub fn identityDue(self: *Store, arena: std.mem.Allocator, until: u64, limit: usize) ![]const read.Timed {
@@ -403,6 +420,7 @@ pub const Batch = struct {
     /// store's when the batch commits and are dropped when it aborts, so a
     /// floor never rests on a scan of changes that did not land.
     floors: Floors,
+    refresh_flow: RefreshFlow,
 
     fn release(self: *Batch) void {
         self.arena.deinit();
@@ -514,6 +532,7 @@ pub const Batch = struct {
         }
         store.next_change = next;
         store.floors = self.floors;
+        store.refresh_flow = self.refresh_flow;
         self.release();
     }
 
@@ -625,6 +644,10 @@ pub const Batch = struct {
             if (was != null and is != null and std.mem.eql(u8, was.?, is.?)) continue;
             if (was) |key| try engine_db.del(key);
             if (is) |key| try engine_db.put(key, "");
+            if (prefix == .refresh) {
+                self.refresh_flow.entered += @intFromBool(was == null);
+                self.refresh_flow.left += @intFromBool(is == null);
+            }
             if (is != null) switch (prefix) {
                 .refresh => self.lower(.refresh, new.refresh_due),
                 .tombstone => self.lower(.tombstone, new.deleted_at),

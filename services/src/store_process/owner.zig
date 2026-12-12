@@ -294,6 +294,9 @@ pub const Health = struct {
     refresh_pending: ?u64 = null,
     /// Refresh entries due now; the rest of `refresh_pending` is leased.
     refresh_due: ?u64 = null,
+    /// `Store.refreshDueSince` and `Store.refresh_flow`.
+    refresh_due_since: ?u64 = null,
+    refresh_flow: store_mod.RefreshFlow = .{},
     walks: std.EnumArray(change.WalkPool, Walk) = .initFill(.{}),
     /// A rescore pass is under way; `cursors.score_version` is the version
     /// every stored score follows.
@@ -1149,6 +1152,8 @@ pub const Owner = struct {
     fn refreshHealth(self: *Owner, at: u64) !void {
         var fresh: Health = .{ .taken_at = at };
         try self.readState(&fresh);
+        fresh.refresh_due_since = self.store.refreshDueSince(at);
+        fresh.refresh_flow = self.store.refresh_flow;
 
         self.health_lock.lockUncancelable(self.io);
         defer self.health_lock.unlock(self.io);

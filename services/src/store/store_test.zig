@@ -600,6 +600,34 @@ test "an entry queued for a time before the last lease is still leased" {
     try testing.expectEqual(@as(u64, 1), try f.count(.tombstone));
 }
 
+test "the refresh queue reports what entered, what left and how far behind it is" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    for ([_][]const u8{ alice, bob, carol }, 0..) |did, n| _ = try f.apply(t0 + n, .{ .profile = .{ .did = did, .handle = "a.test" } });
+    _ = try f.apply(t0 + 5, .{ .profile = .{ .did = alice, .display_name = "Alice" } });
+    try testing.expectEqual(store_mod.RefreshFlow{ .entered = 3 }, f.store.refresh_flow);
+    try testing.expectEqual(@as(?u64, null), f.store.refreshDueSince(t0 + 10));
+
+    _ = try f.apply(t0 + 10, .{ .refresh_lease = .{ .limit = 1, .lease_seconds = 300 } });
+    try testing.expectEqual(store_mod.RefreshFlow{ .entered = 3 }, f.store.refresh_flow);
+    _ = try f.apply(t0 + 20, .{ .refresh_lease = .{ .limit = 1, .lease_seconds = 300 } });
+    try testing.expectEqual(@as(?u64, t0 + 1), f.store.refreshDueSince(t0 + 20));
+
+    _ = try f.apply(t0 + 25, .{ .refresh_complete = .{ .did = alice, .lease = t0 + 310 } });
+    _ = try f.apply(t0 + 26, .{ .gone = .{ .did = bob, .status = .deactivated } });
+    try testing.expectEqual(store_mod.RefreshFlow{ .entered = 3, .left = 2 }, f.store.refresh_flow);
+    {
+        const batch = try f.store.begin(t0 + 27);
+        _ = try batch.apply(.{ .refresh_enqueue = .{ .did = alice, .due = t0 + 27 } });
+        batch.abort();
+    }
+    try testing.expectEqual(store_mod.RefreshFlow{ .entered = 3, .left = 2 }, f.store.refresh_flow);
+
+    _ = try f.apply(t0 + 30, .{ .refresh_lease = .{ .limit = 5, .lease_seconds = 300 } });
+    _ = try f.apply(t0 + 31, .{ .refresh_lease = .{ .limit = 5, .lease_seconds = 300 } });
+    try testing.expectEqual(@as(?u64, null), f.store.refreshDueSince(t0 + 31));
+}
+
 test "a lease in a batch that is dropped does not hide what it leased" {
     var f = try Fixture.init(.{});
     defer f.deinit();
