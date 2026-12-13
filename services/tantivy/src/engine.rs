@@ -1148,7 +1148,7 @@ impl Engine {
             (!a.exact, !(pds_first && a.local))
                 .cmp(&(!b.exact, !(pds_first && b.local)))
                 .then_with(|| boost::cmp_effective(b_score, b_bonus, a_score, a_bonus))
-                .then_with(|| a.rank[8..].cmp(&b.rank[8..]))
+                .then_with(|| a.rank[9..].cmp(&b.rank[9..]))
         });
         candidates.truncate(limit);
         let mut actors = Vec::with_capacity(candidates.len());
