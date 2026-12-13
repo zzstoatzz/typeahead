@@ -673,6 +673,7 @@ pub const Batch = struct {
         for (derived) |prefix| {
             const was = try derivedKey(&old_buf, prefix, did, old);
             const is = try derivedKey(&new_buf, prefix, did, new);
+            if (was == null and is == null) continue;
             if (was != null and is != null and std.mem.eql(u8, was.?, is.?)) continue;
             if (was) |key| try engine_db.del(key);
             if (is) |key| try engine_db.put(key, "");

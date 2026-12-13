@@ -652,6 +652,7 @@ test "the refresh queue reports what entered, what left and how far behind it is
 
     _ = try f.apply(t0 + 25, .{ .refresh_complete = .{ .did = alice } });
     _ = try f.apply(t0 + 26, .{ .gone = .{ .did = bob, .status = .deactivated } });
+    _ = try f.apply(t0 + 26 + change.activity_interval, .{ .observe = .{ .did = alice } });
     try testing.expectEqual(store_mod.RefreshFlow{ .entered = 4, .left = 2 }, f.store.refresh_flow);
     {
         const batch = try f.store.begin(t0 + 27);
