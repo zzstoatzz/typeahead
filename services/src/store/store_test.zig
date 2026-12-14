@@ -1170,6 +1170,26 @@ const Seen = struct {
     }
 };
 
+test "a reader's metadata size follows the tables it has refreshed to" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const layout: engine.Layout = .{ .block_bytes = 512, .cache_bytes = 0 };
+    const writer = try Store.open(testing.allocator, testing.io, tmp.dir, "store", .{ .layout = layout });
+    defer writer.close();
+    _ = try writer.apply(t0, .{ .observe = .{ .did = "did:plc:0001" } }, .{ .relay = 1 });
+    try writer.maintainer.flush();
+    const reader = try Reader.open(testing.allocator, testing.io, tmp.dir, "store", layout);
+    defer reader.close();
+    const one = reader.metadata_bytes.load(.monotonic);
+
+    _ = try writer.apply(t0, .{ .observe = .{ .did = "did:plc:0002" } }, .{ .relay = 2 });
+    try writer.maintainer.flush();
+    try testing.expectEqual(one, reader.metadata_bytes.load(.monotonic));
+    try reader.refresh();
+    try testing.expect(reader.metadata_bytes.load(.monotonic) > one);
+    try testing.expectEqual(reader.db().residentMetadataBytes(), reader.metadata_bytes.load(.monotonic));
+}
+
 test "a reader sees whole commits after a refresh and scans across collected tables" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
@@ -1191,6 +1211,9 @@ test "a reader sees whole commits after a refresh and scans across collected tab
     defer reader.close();
     try testing.expectEqual(@as(usize, 200), (try reader.byHandle(arena.allocator(), "H.TEST")).len);
     try testing.expectError(error.ReadOnly, reader.db().put("a", "b"));
+
+    try testing.expect(reader.metadata_bytes.load(.monotonic) > 0);
+    try testing.expectEqual(reader.db().residentMetadataBytes(), reader.metadata_bytes.load(.monotonic));
 
     const staged = try writer.begin(t0);
     _ = try staged.apply(.{ .observe = .{ .did = "did:plc:9000" } });
