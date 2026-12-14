@@ -99,7 +99,7 @@ def answer(host, target):
             return response(302, "", extra="Location: https://plc.directory/elsewhere\r\n")
         if kind == "pclo":
             return CUT
-        return response(200, document(did, kind), "application/did+ld+json")
+        return response(200, document(did, kind), "application/did+ld+json", f'ETag: "cid-{did[8:]}"\r\n')
     if host == "cloudflare-dns.com":
         query = parse_qs(url.query)
         name, kind_of = query["name"][0], query["type"][0]

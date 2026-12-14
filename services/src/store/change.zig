@@ -142,6 +142,10 @@ pub const IdentityEnqueue = struct {
     /// hosts announces each one this way, and an account heard of only so
     /// has never been seen to do anything.
     known_only: bool = false,
+    /// The PLC operation the signal reports, by its CID. Nothing is queued
+    /// when the actor's stored identity was read from the document that very
+    /// operation made.
+    operation: []const u8 = "",
 };
 
 pub const IdentityLease = struct {
@@ -157,6 +161,9 @@ pub const IdentityResult = struct {
     /// actor's latest is dropped whole; null skips that check.
     ticket: ?u64 = null,
     pds: []const u8 = "",
+    /// The CID of the PLC operation that made the document this was read
+    /// from, when the result needs no second look.
+    operation: []const u8 = "",
     outcome: union(enum) {
         resolved: struct { handle: []const u8 = "" },
         retry: struct { attempts: u64, delay_seconds: u64, reason: []const u8 = "" },

@@ -19,6 +19,9 @@ pub const Config = struct {
     inline_sweep: bool = false,
     /// Never remove an actor record, so the actor range keeps its size.
     keep_actors: bool = false,
+    /// Name PLC operations. What the store remembers of them does not outlive
+    /// the process, so a harness that kills it cannot compare the result.
+    operations: bool = false,
 };
 
 pub const Step = struct {
@@ -55,6 +58,10 @@ const associations = [_][]const u8{ "", "{}", "{\"lists\":3}", "{\"chat\":{\"all
 const scores = [_]f32{ 0, 0, 0.5, 12.25, 294.6, 294.6, 812.37, 1000 };
 const label_values = [_][]const u8{ "!hide", "!takedown", "!suspend", "spam", "!no-unauthenticated", "porn" };
 const reasons = [_][]const u8{ "", "manual review", "spam farm" };
+/// Few, so that a signal often names the operation an actor was read from.
+const operation_a: [59]u8 = @splat('a');
+const operation_b: [59]u8 = @splat('b');
+const operations = [_][]const u8{ "", &operation_a, &operation_b };
 const errors = [_][]const u8{ "HTTP 503", "timeout", "" };
 
 const Gen = struct {
@@ -77,6 +84,10 @@ const Gen = struct {
 
     fn chance(self: *Gen, percent: u8) bool {
         return self.random.uintLessThan(u8, 100) < percent;
+    }
+
+    fn operation(self: *Gen) []const u8 {
+        return if (self.config.operations) self.pick([]const u8, &operations) else "";
     }
 
     fn did(self: *Gen) ![]const u8 {
@@ -200,13 +211,14 @@ const Gen = struct {
                 .next_refresh = if (self.chance(30)) null else self.now + self.random.uintLessThan(u64, 5000),
                 .lease = if (self.chance(70)) null else self.now - 300 + self.random.uintLessThan(u64, 3000),
             } },
-            69...74 => .{ .identity_enqueue = .{ .did = subject, .reason = self.pick(record.IdentityReason, std.enums.values(record.IdentityReason)), .known_only = self.chance(30) } },
+            69...74 => .{ .identity_enqueue = .{ .did = subject, .reason = self.pick(record.IdentityReason, std.enums.values(record.IdentityReason)), .known_only = self.chance(30), .operation = self.operation() } },
             75...77 => .{ .identity_lease = .{ .limit = 1 + self.random.uintLessThan(usize, 6), .lease_seconds = 300 } },
             78...84 => .{ .identity_complete = .{
                 .did = subject,
                 .generation = 1 + self.random.uintLessThan(u64, 3),
                 .observed_at = self.now - self.random.uintLessThan(u64, 2000),
                 .pds = self.pick([]const u8, &hosts),
+                .operation = self.operation(),
                 .outcome = if (self.chance(55))
                     .{ .resolved = .{ .handle = try self.handle() } }
                 else

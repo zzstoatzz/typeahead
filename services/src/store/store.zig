@@ -42,6 +42,11 @@ pub const Options = struct {
     /// bytes, and the slot heard from about 143,000 actors an hour on
     /// 2026-11-12.
     seen_limit: usize = 1 << 18,
+    /// Actors `Sources` remembers at most; 0 turns it off. The default takes
+    /// 3 MB when full. The PLC export reports an operation within a minute of the
+    /// lookup its `#identity` caused, and a slot made 660 a minute on
+    /// 2026-12-14.
+    sources_limit: usize = 1 << 14,
 };
 
 pub const Error = error{
@@ -194,6 +199,45 @@ const Tickets = struct {
     }
 };
 
+/// The PLC operation each recently resolved actor's stored identity was read
+/// from, by CID.
+///
+/// The relay and the PLC export report the same operation, and the first
+/// report's lookup reads the document the second would ask for. The directory
+/// names the operation a document was made by, so whether it is the same one
+/// is settled by name. That no older document replaces it afterwards is for
+/// `Tickets` to see to. `identityComplete` is the only place an entry
+/// is made, and `save` removes it when what was read is replaced. Dropped
+/// when a batch aborts and when the map is full, and empty after an open: a
+/// missing entry costs one lookup.
+const Sources = struct {
+    entries: std.AutoHashMapUnmanaged(Seen.Key, Cid) = .empty,
+
+    /// A CIDv1 of a SHA-256 in base32, the only form the directory uses.
+    const Cid = [59]u8;
+
+    fn is(self: *const Sources, did: []const u8, operation: []const u8) bool {
+        if (operation.len == 0) return false;
+        const held = self.entries.get(Seen.key(did) orelse return false) orelse return false;
+        return std.mem.eql(u8, &held, operation);
+    }
+
+    fn set(self: *Sources, gpa: std.mem.Allocator, limit: usize, did: []const u8, operation: []const u8) void {
+        if (limit == 0 or operation.len != @sizeOf(Cid)) return;
+        const key = Seen.key(did) orelse return;
+        if (self.entries.count() >= limit and !self.entries.contains(key)) self.clear();
+        self.entries.put(gpa, key, operation[0..@sizeOf(Cid)].*) catch self.clear();
+    }
+
+    fn forget(self: *Sources, did: []const u8) void {
+        if (Seen.key(did)) |key| _ = self.entries.remove(key);
+    }
+
+    fn clear(self: *Sources) void {
+        self.entries.clearRetainingCapacity();
+    }
+};
+
 pub const Store = struct {
     gpa: std.mem.Allocator,
     handle: *engine.Handle,
@@ -204,6 +248,7 @@ pub const Store = struct {
     refresh_flow: RefreshFlow = .{},
     seen: Seen = .{},
     tickets: Tickets = .{},
+    sources: Sources = .{},
     next_change: u64 = 1,
     broken: bool = false,
     batch_open: bool = false,
@@ -242,6 +287,7 @@ pub const Store = struct {
         self.clearDomains();
         self.seen.entries.deinit(self.gpa);
         self.tickets.deinit(self.gpa);
+        self.sources.entries.deinit(self.gpa);
         self.handle.close();
         self.gpa.destroy(self);
     }
@@ -529,6 +575,7 @@ pub const Batch = struct {
             store.broken = true;
         };
         store.seen.clear();
+        store.sources.clear();
         self.release();
     }
 
@@ -759,6 +806,8 @@ pub const Batch = struct {
         if (content_changed) try self.markChanged(did);
         self.remember(did, new);
         if (!new.live()) self.store.tickets.drop(self.store.gpa, did);
+        const same_identity = if (old) |o| new.live() and new.identity_resolved_at == o.identity_resolved_at and std.mem.eql(u8, new.handle, o.handle) and std.mem.eql(u8, new.pds, o.pds) else false;
+        if (!same_identity) self.store.sources.forget(did);
         return .{ .applied = true, .changed = @intFromBool(content_changed), .created = old == null };
     }
 
@@ -1119,6 +1168,7 @@ pub const Batch = struct {
         if (old != null and c.reason == .discovered) return .{};
         var new = old orelse try self.fresh(c.did);
         if (!new.live()) return .{};
+        if (new.identity_due == 0 and self.store.sources.is(c.did, c.operation)) return .{};
         var state: record.QueueState = .{ .reason = c.reason, .enqueued_at = self.now };
         if (try self.queueState(c.did, new)) |queued| {
             state = queued;
@@ -1177,6 +1227,7 @@ pub const Batch = struct {
         }
         var outcome = try self.save(c.did, old, new, if (current and new.identity_due != 0) state else null);
         outcome.applied = applied or current;
+        if (applied) self.store.sources.set(self.store.gpa, self.store.options.sources_limit, c.did, c.operation);
         return outcome;
     }
 

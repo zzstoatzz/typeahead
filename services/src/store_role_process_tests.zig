@@ -21,6 +21,7 @@ const store_mod = @import("store/root.zig");
 const store_harness = @import("store/testing/harness.zig");
 const identity = @import("identity.zig");
 const label_tail = @import("label_tail.zig");
+const plc_tail = @import("plc_tail.zig");
 const identity_work = @import("store_process/identity_work.zig");
 const intake_mod = @import("store_process/intake.zig");
 const owner_mod = @import("store_process/owner.zig");
@@ -203,9 +204,10 @@ const Role = struct {
         };
         if (at.labeler < n) try self.sink.commit(&wires, @intCast(n));
 
-        const dids = [_][]const u8{ try didOf(arena, random.uintLessThan(usize, universe)), try didOf(arena, random.uintLessThan(usize, universe)) };
+        var operations: [2]plc_tail.Operation = undefined;
+        for (&operations) |*op| op.* = .{ .did = try didOf(arena, random.uintLessThan(usize, universe)), .cid = "" };
         var buf: [24]u8 = undefined;
-        if (at.plc < n) try self.plc.apply(.{ .dids = &dids, .operations = dids.len, .next = tails.isoSeconds(&buf, harness.t0 + n) });
+        if (at.plc < n) try self.plc.apply(.{ .operations = &operations, .lines = operations.len, .next = tails.isoSeconds(&buf, harness.t0 + n) });
 
         _ = try self.resolveDue(arena);
     }

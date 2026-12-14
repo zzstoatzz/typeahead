@@ -32,6 +32,7 @@ const store = @import("../store/root.zig");
 const ingest = @import("../ingest.zig");
 const identity = @import("../identity.zig");
 const label_tail = @import("../label_tail.zig");
+const plc_tail = @import("../plc_tail.zig");
 const handle_policy = @import("handle_policy.zig");
 const Allocator = std.mem.Allocator;
 const Change = store.Change;
@@ -147,13 +148,19 @@ pub const Changes = struct {
     }
 
     /// The did:plc subjects of one PLC export page. The store ignores the
-    /// ones it does not hold.
-    pub fn plc(self: *Changes, dids: []const []const u8) !void {
-        var seen: std.StringHashMapUnmanaged(void) = .empty;
-        for (dids) |did| {
-            const slot = try seen.getOrPut(self.arena, did);
-            if (slot.found_existing) continue;
-            try self.add(.{ .identity_enqueue = .{ .did = try self.arena.dupe(u8, did), .reason = .plc } });
+    /// ones it does not hold. An account with one operation here is named with
+    /// it, so the store can tell whether it has read that one's document; one
+    /// with several is always looked up.
+    pub fn plc(self: *Changes, operations: []const plc_tail.Operation) !void {
+        var seen: std.StringHashMapUnmanaged(usize) = .empty;
+        for (operations) |op| {
+            const slot = try seen.getOrPut(self.arena, op.did);
+            if (slot.found_existing) {
+                self.list.items[slot.value_ptr.*].identity_enqueue.operation = "";
+                continue;
+            }
+            slot.value_ptr.* = self.list.items.len;
+            try self.add(.{ .identity_enqueue = .{ .did = try self.arena.dupe(u8, op.did), .reason = .plc, .operation = try self.arena.dupe(u8, op.cid) } });
         }
     }
 
@@ -213,7 +220,8 @@ pub fn validLabelDid(did: []const u8) bool {
 }
 
 /// What one resolved job reports, with the handle the policy admits. Strings
-/// are borrowed from the job and the observation.
+/// are borrowed from the job and the observation. Only a verified result names
+/// its operation: another handle may verify on a later look at the document.
 pub fn completion(job: *const identity.Job, seen: identity.Observation) Change {
     const observed_at: u64 = @intCast(@max(seen.observed_at, 0));
     return .{ .identity_complete = switch (seen.outcome) {
@@ -223,6 +231,7 @@ pub fn completion(job: *const identity.Job, seen: identity.Observation) Change {
             .ticket = job.ticket,
             .observed_at = observed_at,
             .pds = r.pds orelse "",
+            .operation = if (r.handle_verified) seen.operation else "",
             .outcome = .{ .resolved = .{ .handle = handle_policy.admitted(r.handle orelse "", r.handle_verified) } },
         },
         .retry => |r| .{

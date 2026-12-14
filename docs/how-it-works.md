@@ -68,7 +68,11 @@ reactivated, writes a record the store follows, or is asked for with the
 button. An identity change alone, on the relay or in the PLC directory, only
 re-verifies an account the store already holds. A PDS that rewrites every DID
 document it hosts announces each as an identity change, and creating accounts
-from those would index every dormant account on the network.
+from those would index every dormant account on the network. The relay and the
+PLC directory usually report the same operation seconds apart. The directory
+names the operation each document was made by, so the store looks the account
+up for the first report and passes over the second when the document it read
+was made by that same operation.
 
 A stored profile is asked for again when its account does something, or is
 followed, and the last answer is more than 30 days old. An account with no

@@ -57,7 +57,7 @@ fn run(plan: Plan) !Result {
     errdefer std.debug.print("model test failed: seed {d}, batch {d} of {d}\n", .{ plan.seed, n, plan.batches });
     while (n <= plan.batches) : (n += 1) {
         _ = arena.reset(.retain_capacity);
-        const step = try workload.batch(arena.allocator(), .{ .seed = plan.seed }, n, plan.batch_size);
+        const step = try workload.batch(arena.allocator(), .{ .seed = plan.seed, .operations = true }, n, plan.batch_size);
         try harness.applyStepOwing(store, &model, step, &result.tally);
         try harness.sweepDomains(gpa, store, &model, step, 16, &result.tally);
         _ = try store.maintainStep();
@@ -79,6 +79,7 @@ fn run(plan: Plan) !Result {
             result.compactions += stats.compactions;
             store.close();
             store = try Store.open(gpa, io, tmp.dir, "store", harness.options(null));
+            model.sources.clearRetainingCapacity();
             result.reopens += 1;
         }
         if (n % plan.verify_every == 0 or n == plan.batches) {

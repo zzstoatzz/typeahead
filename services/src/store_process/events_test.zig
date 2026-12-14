@@ -7,6 +7,7 @@ const zat = @import("zat");
 const store_mod = @import("../store/root.zig");
 const identity = @import("../identity.zig");
 const label_tail = @import("../label_tail.zig");
+const plc_tail = @import("../plc_tail.zig");
 const events = @import("events.zig");
 const harness = @import("testing.zig");
 const Fixture = harness.Fixture;
@@ -81,6 +82,10 @@ fn jobOf(leased: store_mod.change.Job) identity.Job {
 fn settle(f: *Fixture, leased: store_mod.change.Job, observed_at: u64, outcome: identity.Outcome) !void {
     const job = jobOf(leased);
     _ = try f.commit(&.{events.completion(&job, .{ .observed_at = @intCast(observed_at), .outcome = outcome })}, null);
+}
+
+fn operation(did: []const u8, cid: []const u8) plc_tail.Operation {
+    return .{ .did = did, .cid = cid };
 }
 
 fn frame(uri: []const u8, val: []const u8, seq: i64) label_tail.Wire {
@@ -674,12 +679,62 @@ test "PLC operations re-request resolution only for accounts already held" {
     try hear(f, 1, &.{post(alice)});
     try settle(f, (try lease(f, 10))[0], f.now(), .{ .resolved = .{} });
     var changes = f.changes();
-    try changes.plc(&.{ alice, bob, alice });
+    try changes.plc(&.{ operation(alice, "one"), operation(bob, "two"), operation(alice, "three") });
     try testing.expectEqual(@as(usize, 2), changes.items().len);
     _ = try f.commit(changes.items(), .{ .plc = "2026-10-31T00:00:00.000Z" });
     try testing.expectEqual(store_mod.record.IdentityReason.plc, (try f.queued(alice)).?.reason);
     try testing.expect(try f.actor(bob) == null);
     try testing.expectEqualStrings("2026-10-31T00:00:00.000Z", (try f.cursors()).plc.?);
+}
+
+test "a PLC export page names the one operation it has for an account" {
+    const f = try Fixture.create(.{});
+    defer f.destroy();
+    var changes = f.changes();
+    try changes.plc(&.{ operation(alice, "one"), operation(bob, "two"), operation(alice, "three") });
+    try testing.expectEqualStrings("", changes.items()[0].identity_enqueue.operation);
+    try testing.expectEqualStrings("two", changes.items()[1].identity_enqueue.operation);
+}
+
+test "the export's report of an operation already read is passed over, and no late answer undoes it" {
+    const before: [59]u8 = @splat('a');
+    const after: [59]u8 = @splat('b');
+    const held = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+    const old: identity.Outcome = .{ .resolved = .{ .handle = "old.example", .handle_verified = true, .pds = "https://old.example" } };
+    for ([_]identity.Outcome{ old, .{ .retry = .{ .pds = "https://old.example", .delay_seconds = 60, .@"error" = "handle_unverified" } } }) |late| {
+        const f = try Fixture.create(.{});
+        defer f.destroy();
+        try know(f, &.{held});
+        try hear(f, 1, &.{signal(held)});
+        const slow = jobOf((try lease(f, 10))[0]);
+        try hear(f, 2, &.{signal(held)});
+        const quick = jobOf((try lease(f, 10))[0]);
+        const observed_at: i64 = @intCast(f.now());
+        _ = try f.commit(&.{events.completion(&quick, .{ .observed_at = observed_at, .operation = &after, .outcome = .{ .resolved = .{ .handle = "new.example", .handle_verified = true, .pds = "https://new.example" } } })}, null);
+
+        var changes = f.changes();
+        try changes.plc(&.{operation(held, &after)});
+        _ = try f.commit(changes.items(), null);
+        try testing.expect(try f.queued(held) == null);
+
+        _ = try f.commit(&.{events.completion(&slow, .{ .observed_at = observed_at, .operation = &before, .outcome = late })}, null);
+        try testing.expectEqualStrings("new.example", (try f.live(held)).handle);
+        try testing.expectEqualStrings("https://new.example", (try f.live(held)).pds);
+
+        changes = f.changes();
+        try changes.plc(&.{operation(held, &before)});
+        _ = try f.commit(changes.items(), null);
+        try testing.expect(try f.queued(held) != null);
+    }
+}
+
+test "only a verified result names the operation it was read from" {
+    const job: identity.Job = .{ .did = identity.Did.fromSlice(alice).?, .gen = 1, .attempts = 3, .ticket = 1 };
+    for ([_]bool{ true, false }) |verified| {
+        const outcome = identity.decide(.{ .handle = "alice.test", .verified = verified }, job.attempts);
+        const result = events.completion(&job, .{ .observed_at = 1, .outcome = outcome, .operation = "one" });
+        try testing.expectEqualStrings(if (verified) "one" else "", result.identity_complete.operation);
+    }
 }
 
 test "the PLC cursor only moves forward" {
