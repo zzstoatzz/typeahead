@@ -249,7 +249,7 @@ test "#identity for an account the store does not hold creates nothing" {
 test "#identity rides the cursor-protected batch as durable identity work" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 7, &.{signal(alice)});
     try testing.expectEqual(@as(?u64, 7), (try f.cursors()).relay);
     const state = (try f.queued(alice)).?;
@@ -344,7 +344,7 @@ test "a gone account ignores what it emits until it is reactivated" {
 test "#identity signals coalesce into one entry per DID and bump its generation" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 1, &.{signal(alice)});
     try hear(f, 2, &.{ signal(alice), account(bob, true, null) });
     const a = (try f.queued(alice)).?;
@@ -404,7 +404,7 @@ test "discovery enqueues only actors this batch created" {
 test "discovery never resets a pending entry's backoff" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 1, &.{signal(alice)});
     const jobs = try lease(f, 10);
     try settle(f, jobs[0], f.now(), .{ .retry = .{ .delay_seconds = 3600, .@"error" = "did_unavailable" } });
@@ -437,7 +437,7 @@ test "a lease hides its work until it lapses, so a crashed resolver's work retur
 test "a resolved result writes the identity and settles its generation" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 1, &.{signal(alice)});
     const jobs = try lease(f, 10);
     try settle(f, jobs[0], f.now(), .{ .resolved = .{ .handle = "alice.example", .handle_verified = true, .pds = "https://pds.example" } });
@@ -454,7 +454,7 @@ test "a resolved result writes the identity and settles its generation" {
 test "a signal that arrives during resolution survives the older completion" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 1, &.{signal(alice)});
     const jobs = try lease(f, 10);
     try hear(f, 2, &.{signal(alice)});
@@ -468,7 +468,7 @@ test "a signal that arrives during resolution survives the older completion" {
 test "an older observation never overwrites a newer one" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 1, &.{signal(alice)});
     const newer = f.now();
     try settle(f, (try lease(f, 10))[0], newer, .{ .resolved = .{ .pds = "https://new.example" } });
@@ -505,7 +505,7 @@ test "unverified and quarantined handles are not written; handle.invalid is" {
 test "a new verified handle replaces the old one; a sighting keeps it" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 1, &.{signal(alice)});
     try settle(f, (try lease(f, 10))[0], f.now(), .{ .resolved = .{ .handle = "moltrust.bsky.social", .handle_verified = true } });
     try hear(f, 2, &.{signal(alice)});
@@ -521,7 +521,7 @@ test "a new verified handle replaces the old one; a sighting keeps it" {
 test "a PDS migration replaces the old host and a lookup without one preserves it" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     for ([_][]const u8{ "https://old.example", "https://new.example" }, 1..) |pds, seq| {
         try hear(f, seq, &.{signal(alice)});
         f.advance(1);
@@ -537,7 +537,7 @@ test "a PDS migration replaces the old host and a lookup without one preserves i
 test "a retry keeps the entry, records the PDS it learned, and clamps the delay" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 1, &.{signal(alice)});
     try settle(f, (try lease(f, 10))[0], f.now(), .{ .retry = .{ .pds = "https://pds.example", .delay_seconds = 10 * 86_400, .@"error" = "handle_unverified" } });
     try testing.expectEqualStrings("handle_unverified", (try f.queued(alice)).?.last_error);
@@ -548,7 +548,7 @@ test "a retry keeps the entry, records the PDS it learned, and clamps the delay"
 test "work that keeps failing is abandoned after its attempt budget" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 1, &.{signal(alice)});
     var attempts: u64 = 0;
     while (try f.queued(alice) != null) {
@@ -565,7 +565,7 @@ test "work that keeps failing is abandoned after its attempt budget" {
 test "a result the key layout cannot hold is refused without writing anything" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 1, &.{signal(alice)});
     const job = (try lease(f, 10))[0];
     const long: [254]u8 = @splat('a');
