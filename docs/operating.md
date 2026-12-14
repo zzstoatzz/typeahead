@@ -843,7 +843,8 @@ under `store` and `queues` are refreshed once a minute.
 | `corpus` | retired; counts come from committed index metadata at `/corpus` |
 
 `/store/*` reads through the writer's handle, between commits, and answers 503
-only while that handle is being reopened. Unknown health totals stay absent; they do not become zero or trigger a scan.
+only while that handle is being reopened. `/store/handle` answers the first 100
+holders of a handle and sets `truncated` when there are more. Unknown health totals stay absent; they do not become zero or trigger a scan.
 
 A `control` block whose `state` is `misconfigured` means the slot has no
 usable `SLOT_CONTROL_SECRET`. The slot serves with the policy it has.

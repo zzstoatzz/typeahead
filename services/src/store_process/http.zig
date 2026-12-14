@@ -5,14 +5,15 @@
 //! |------------------------------------------------------|-----------------------------------------|
 //! | `GET /health`                                        | `HealthBody`, no auth                   |
 //! | `GET /store/actor?did=`                              | `{"actor": ActorBody}` or 404           |
-//! | `GET /store/handle?handle=`                          | `{"actors": [ActorBody]}`               |
+//! | `GET /store/handle?handle=`                          | `HoldersBody`                           |
 //!
 //! `/store/*` needs `Authorization: Bearer $STORE_READ_SECRET` and answers
 //! 404 when no secret is configured.
 //!
 //! Every `/store/*` read goes through the owner's handle (`Owner.acquire`),
-//! one actor or one page of a handle's holders at a time, so it holds a
-//! commit back for at most one bounded read and sees whole commits only. A
+//! and one request is one read: an actor, or up to `max_holders` holders of
+//! a handle. It sees whole commits only, waits for the owner's turn to end,
+//! and holds the next one back until it has read. A
 //! handle of its own would keep a third copy of the table metadata, which
 //! grows with the store, in memory for an endpoint that is asked by hand.
 //! While the store is being reopened the answer is 503.
@@ -681,10 +682,26 @@ fn readActor(owner: *Owner, arena: Allocator, did: []const u8) !?Actor {
 /// The most holders of one handle that are answered.
 pub const max_holders = 100;
 
-fn readHolders(owner: *Owner, arena: Allocator, handle: []const u8) ![]const []const u8 {
+pub const HoldersBody = struct {
+    /// In ascending DID order.
+    actors: []const ActorBody,
+    /// Whether more accounts hold the handle than are answered.
+    truncated: bool,
+};
+
+const Holder = struct { did: []const u8, actor: Actor };
+
+/// The first holders of `handle`, one more than is answered when there are
+/// more, read between the same two commits.
+fn readHolders(owner: *Owner, arena: Allocator, handle: []const u8) ![]const Holder {
     const store = try owner.acquire();
     defer owner.release();
-    return store.byHandle(arena, handle, max_holders);
+    const dids = try store.byHandle(arena, handle, max_holders + 1);
+    var holders: std.ArrayList(Holder) = try .initCapacity(arena, dids.len);
+    for (dids) |did| {
+        if (try store.actor(arena, did)) |actor| holders.appendAssumeCapacity(.{ .did = did, .actor = actor });
+    }
+    return holders.items;
 }
 
 fn unread(arena: Allocator, err: anyerror) !Response {
@@ -715,13 +732,11 @@ pub fn respond(ctx: *const Context, arena: Allocator, method: std.http.Method, t
     if (std.mem.eql(u8, path, "/store/handle")) {
         const handle = try single(arena, query, "handle") orelse return failure(arena, .bad_request, "handle is required");
         if (handle.len > store_mod.keys.max_handle) return failure(arena, .bad_request, "handle is too long");
-        const dids = readHolders(ctx.owner, arena, handle) catch |err| return unread(arena, err);
-        var bodies: std.ArrayList(ActorBody) = .empty;
-        for (dids) |did| {
-            const found = readActor(ctx.owner, arena, did) catch |err| return unread(arena, err);
-            if (found) |actor| try bodies.append(arena, try actorBody(arena, did, actor));
-        }
-        return json(arena, .ok, .{ .actors = bodies.items });
+        const holders = readHolders(ctx.owner, arena, handle) catch |err| return unread(arena, err);
+        const answered = holders[0..@min(holders.len, max_holders)];
+        const bodies = try arena.alloc(ActorBody, answered.len);
+        for (bodies, answered) |*body, holder| body.* = try actorBody(arena, holder.did, holder.actor);
+        return json(arena, .ok, HoldersBody{ .actors = bodies, .truncated = holders.len > max_holders });
     }
     return failure(arena, .not_found, "not found");
 }
