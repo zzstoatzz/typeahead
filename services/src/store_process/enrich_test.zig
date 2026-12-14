@@ -190,7 +190,7 @@ const Rig = struct {
     fn holders(self: *Rig, handle: []const u8) !usize {
         const store = try self.f.owner.acquire();
         defer self.f.owner.release();
-        return (try store.byHandle(self.f.arena.allocator(), handle)).len;
+        return (try store.byHandle(self.f.arena.allocator(), handle, std.math.maxInt(usize))).len;
     }
 
     fn load(self: *const Rig, counter: *const std.atomic.Value(u64)) u64 {

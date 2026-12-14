@@ -393,8 +393,8 @@ pub const Store = struct {
         return read.walk(self.db(), arena, after_did, limit);
     }
 
-    pub fn byHandle(self: *Store, arena: std.mem.Allocator, handle: []const u8) ![]const []const u8 {
-        return read.byHandle(self.db(), arena, handle);
+    pub fn byHandle(self: *Store, arena: std.mem.Allocator, handle: []const u8, limit: usize) ![]const []const u8 {
+        return read.byHandle(self.db(), arena, handle, limit);
     }
 
     pub fn timed(self: *Store, arena: std.mem.Allocator, prefix: keys.Prefix, after: ?read.Timed, until: u64, limit: usize) ![]const read.Timed {

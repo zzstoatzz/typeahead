@@ -692,6 +692,9 @@ fn readActor(reader: *store_mod.Reader, arena: Allocator, did: []const u8) !?Act
     }
 }
 
+/// The most holders of one handle that are answered.
+pub const max_holders = 100;
+
 /// Answer one request. `target` is the request target with its query.
 pub fn respond(ctx: *const Context, arena: Allocator, method: std.http.Method, target: []const u8, authorization: ?[]const u8) !Response {
     const split = std.mem.indexOfScalar(u8, target, '?');
@@ -716,7 +719,7 @@ pub fn respond(ctx: *const Context, arena: Allocator, method: std.http.Method, t
     if (std.mem.eql(u8, path, "/store/handle")) {
         const handle = try single(arena, query, "handle") orelse return failure(arena, .bad_request, "handle is required");
         if (handle.len > store_mod.keys.max_handle) return failure(arena, .bad_request, "handle is too long");
-        const dids = try reader.byHandle(arena, handle);
+        const dids = try reader.byHandle(arena, handle, max_holders);
         var bodies: std.ArrayList(ActorBody) = .empty;
         for (dids) |did| {
             if (try readActor(reader, arena, did)) |actor| try bodies.append(arena, try actorBody(arena, did, actor));
