@@ -146,6 +146,54 @@ const Seen = struct {
     }
 };
 
+/// The latest identity lease of each actor that has one unanswered, by ticket.
+///
+/// Two lookups of one actor overlap when a signal arrives during the first,
+/// and the first may finish last with an older document. The queue entry
+/// cannot tell: it is gone once the second has settled it, its generation
+/// starts over with the next entry, and the times of two observations can be
+/// equal. So a lease replaces the ticket of the one before it, and only the
+/// answer that carries the actor's ticket is taken. An actor that stops being
+/// live loses its ticket with its queue entry: what it is asked for when it
+/// returns is a new question. In memory only: no lookup
+/// outlives the process, and one that outlives a reopened store is dropped and
+/// leased again when its lease lapses.
+const Tickets = struct {
+    latest: std.StringHashMapUnmanaged(u64) = .empty,
+
+    /// Shared by every store of the process, so one reopened under running
+    /// lookups never issues a ticket they hold.
+    var issued: std.atomic.Value(u64) = .init(0);
+
+    fn issue(self: *Tickets, gpa: std.mem.Allocator, did: []const u8) !u64 {
+        const slot = try self.latest.getOrPut(gpa, did);
+        if (!slot.found_existing) slot.key_ptr.* = gpa.dupe(u8, did) catch |err| {
+            self.latest.removeByPtr(slot.key_ptr);
+            return err;
+        };
+        slot.value_ptr.* = issued.fetchAdd(1, .monotonic) + 1;
+        return slot.value_ptr.*;
+    }
+
+    fn holds(self: *const Tickets, did: []const u8, ticket: u64) bool {
+        return self.latest.get(did) == ticket;
+    }
+
+    fn retire(self: *Tickets, gpa: std.mem.Allocator, did: []const u8, ticket: u64) void {
+        if (self.holds(did, ticket)) self.drop(gpa, did);
+    }
+
+    fn drop(self: *Tickets, gpa: std.mem.Allocator, did: []const u8) void {
+        if (self.latest.fetchRemove(did)) |removed| gpa.free(removed.key);
+    }
+
+    fn deinit(self: *Tickets, gpa: std.mem.Allocator) void {
+        var it = self.latest.keyIterator();
+        while (it.next()) |key| gpa.free(key.*);
+        self.latest.deinit(gpa);
+    }
+};
+
 pub const Store = struct {
     gpa: std.mem.Allocator,
     handle: *engine.Handle,
@@ -155,6 +203,7 @@ pub const Store = struct {
     floors: Floors = range_starts,
     refresh_flow: RefreshFlow = .{},
     seen: Seen = .{},
+    tickets: Tickets = .{},
     next_change: u64 = 1,
     broken: bool = false,
     batch_open: bool = false,
@@ -192,6 +241,7 @@ pub const Store = struct {
         self.maintainer.deinit();
         self.clearDomains();
         self.seen.entries.deinit(self.gpa);
+        self.tickets.deinit(self.gpa);
         self.handle.close();
         self.gpa.destroy(self);
     }
@@ -451,6 +501,9 @@ pub const Batch = struct {
     changed_set: std.StringHashMapUnmanaged(void) = .empty,
     jobs: std.ArrayList(change.Job) = .empty,
     refresh_jobs: std.ArrayList(change.RefreshJob) = .empty,
+    /// Leases this batch answers. Their tickets are retired when it commits,
+    /// so after an abort the same answers can be given again.
+    answered: std.ArrayList(struct { did: []const u8, ticket: u64 }) = .empty,
     domains_dirty: bool = false,
     encoded: std.ArrayList(u8) = .empty,
     /// The store's floors as this batch leaves them. They replace the
@@ -565,6 +618,7 @@ pub const Batch = struct {
         store.next_change = next;
         store.floors = self.floors;
         store.refresh_flow = self.refresh_flow;
+        for (self.answered.items) |one| store.tickets.retire(store.gpa, one.did, one.ticket);
         self.release();
     }
 
@@ -704,6 +758,7 @@ pub const Batch = struct {
         }
         if (content_changed) try self.markChanged(did);
         self.remember(did, new);
+        if (!new.live()) self.store.tickets.drop(self.store.gpa, did);
         return .{ .applied = true, .changed = @intFromBool(content_changed), .created = old == null };
     }
 
@@ -1087,12 +1142,16 @@ pub const Batch = struct {
             var new = old;
             new.identity_due = self.now + c.lease_seconds;
             _ = try self.save(entry.did, old, new, state);
-            try self.jobs.append(self.arena.allocator(), .{ .did = entry.did, .generation = state.generation, .attempts = state.attempts, .reason = state.reason });
+            try self.jobs.append(self.arena.allocator(), .{ .did = entry.did, .generation = state.generation, .attempts = state.attempts, .reason = state.reason, .ticket = try self.store.tickets.issue(self.store.gpa, entry.did) });
         }
         return .{ .applied = due.len > 0 };
     }
 
     fn identityComplete(self: *Batch, c: change.IdentityResult) !Outcome {
+        if (c.ticket) |ticket| {
+            if (!self.store.tickets.holds(c.did, ticket)) return .{};
+            try self.answered.append(self.arena.allocator(), .{ .did = try self.arena.allocator().dupe(u8, c.did), .ticket = ticket });
+        }
         const old = try self.load(c.did) orelse return .{};
         if (!old.live()) return .{};
         var new = old;

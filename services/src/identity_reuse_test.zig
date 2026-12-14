@@ -50,7 +50,7 @@ fn describe(buf: []u8, job: identity.Job, outcome: identity.Outcome) ![]const u8
 fn expectCase(resolver: *identity.Resolver, case: Case, n: u64) !void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const job: identity.Job = .{ .did = stub_mod.did(case.kind, n), .gen = 1, .attempts = case.attempts };
+    const job: identity.Job = .{ .did = stub_mod.did(case.kind, n), .gen = 1, .attempts = case.attempts, .ticket = 1 };
     var buf: [256]u8 = undefined;
     try testing.expectEqualStrings(case.expected, try describe(&buf, job, resolver.observe(arena.allocator(), job).outcome));
 }
@@ -185,7 +185,7 @@ test "idle connections stay within the bound over hundreds of handle hosts and c
     defer pool.deinit(testing.io);
     try pool.start(testing.io);
     const hosts = 400;
-    for (0..hosts) |n| try pool.put(testing.io, .{ .did = stub_mod.did("okay", n), .gen = n, .attempts = 1 });
+    for (0..hosts) |n| try pool.put(testing.io, .{ .did = stub_mod.did("okay", n), .gen = n, .attempts = 1, .ticket = n });
     try pool.shutdown(testing.io);
     try testing.expectEqual(@as(u32, 0), sweep.failed.load(.monotonic));
 

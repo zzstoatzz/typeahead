@@ -220,6 +220,7 @@ pub fn completion(job: *const identity.Job, seen: identity.Observation) Change {
         .resolved => |r| .{
             .did = job.did.slice(),
             .generation = job.gen,
+            .ticket = job.ticket,
             .observed_at = observed_at,
             .pds = r.pds orelse "",
             .outcome = .{ .resolved = .{ .handle = handle_policy.admitted(r.handle orelse "", r.handle_verified) } },
@@ -227,6 +228,7 @@ pub fn completion(job: *const identity.Job, seen: identity.Observation) Change {
         .retry => |r| .{
             .did = job.did.slice(),
             .generation = job.gen,
+            .ticket = job.ticket,
             .observed_at = observed_at,
             .pds = r.pds orelse "",
             .outcome = .{ .retry = .{ .attempts = job.attempts, .delay_seconds = @intCast(@max(r.delay_seconds, 0)), .reason = r.@"error" } },

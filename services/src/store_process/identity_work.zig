@@ -58,7 +58,7 @@ pub const Work = struct {
                 log.warn("leased an unusable did ({d} bytes)", .{leased.did.len});
                 continue;
             };
-            out[n] = .{ .did = did, .gen = leased.generation, .attempts = std.math.cast(u32, leased.attempts) orelse std.math.maxInt(u32) };
+            out[n] = .{ .did = did, .gen = leased.generation, .attempts = std.math.cast(u32, leased.attempts) orelse std.math.maxInt(u32), .ticket = leased.ticket };
             n += 1;
         }
         return n;

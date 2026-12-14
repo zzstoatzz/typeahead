@@ -85,7 +85,7 @@ pub fn main(init: std.process.Init) !void {
             break :blk @as(u64, @intFromFloat(u * u * @as(f64, @floatFromInt(distinct))));
         };
         const kind = only_kind orelse if (account % 7 == 0) "cust" else "okay";
-        try pool.put(init.io, .{ .did = stub_mod.did(kind, account), .gen = 1, .attempts = 1 });
+        try pool.put(init.io, .{ .did = stub_mod.did(kind, account), .gen = 1, .attempts = 1, .ticket = 1 });
     }
     try pool.shutdown(init.io);
     const wall = @as(f64, @floatFromInt(started.durationTo(Io.Clock.awake.now(init.io)).toNanoseconds())) / 1e9;
