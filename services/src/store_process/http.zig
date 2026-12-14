@@ -10,12 +10,12 @@
 //! `/store/*` needs `Authorization: Bearer $STORE_READ_SECRET` and answers
 //! 404 when no secret is configured.
 //!
-//! Every `/store/*` read goes through a read-only handle on the store,
-//! refreshed per request. It takes no lock the owner takes, so a read
-//! cannot hold a commit back; it sees whole commits, as of the
-//! refresh. The handle keeps table metadata of its own. The role opens it
-//! after the index bridge and the upstream consumers are running, and until
-//! then a `/store/*` request with the right bearer is answered 503.
+//! Every `/store/*` read goes through the owner's handle (`Owner.acquire`),
+//! one actor or one page of a handle's holders at a time, so it holds a
+//! commit back for at most one bounded read and sees whole commits only. A
+//! handle of its own would keep a third copy of the table metadata, which
+//! grows with the store, in memory for an endpoint that is asked by hand.
+//! While the store is being reopened the answer is 503.
 
 const std = @import("std");
 const authority = @import("authority_score.zig");
@@ -85,8 +85,7 @@ pub const ConsumerBody = struct { name: []const u8, position: u64, seen_at: u64 
 pub const LevelBody = struct { tables: usize, bytes: u64 };
 
 /// What the process holds. `store.resident_metadata_bytes` is the writer's
-/// copy of the table metadata; the two other handles on the store keep one
-/// each.
+/// copy of the table metadata; the bridge's handle keeps one of its own.
 pub const MemoryBody = struct {
     rss_anon_kb: u64,
     /// The live heap: the bytes asked for, then the slots and the pages that
@@ -96,10 +95,9 @@ pub const MemoryBody = struct {
     heap_large_bytes: u64,
     /// 0 while the handle is not open.
     bridge_metadata_bytes: u64,
-    reads_metadata_bytes: u64,
 };
 
-pub fn memoryBody(bridge_reader: ?*const store_mod.Reader, reader: ?*const store_mod.Reader) MemoryBody {
+pub fn memoryBody(bridge_reader: ?*const store_mod.Reader) MemoryBody {
     const heap = memory.heap();
     return .{
         .rss_anon_kb = ingest.getRssAnonKB(),
@@ -107,7 +105,6 @@ pub fn memoryBody(bridge_reader: ?*const store_mod.Reader, reader: ?*const store
         .heap_small_bytes = heap.small_bytes,
         .heap_large_bytes = heap.large_bytes,
         .bridge_metadata_bytes = if (bridge_reader) |r| load(&r.metadata_bytes) else 0,
-        .reads_metadata_bytes = if (reader) |r| load(&r.metadata_bytes) else 0,
     };
 }
 
@@ -434,10 +431,6 @@ pub fn bridgeBody(arena: Allocator, bridge: *Bridge) !BridgeBody {
 
 pub const Context = struct {
     owner: *Owner,
-    /// The handle `/store/*` reads through. Used by one thread at a time.
-    /// Null until the role has opened it, which it does after the index
-    /// bridge and the upstream consumers are running.
-    reader: ?*store_mod.Reader,
     intake: *const intake_mod.Signals,
     labels_ignored: *const std.atomic.Value(u64),
     read_secret: ?[]const u8,
@@ -478,7 +471,7 @@ pub fn healthBody(ctx: *const Context, arena: Allocator) !HealthBody {
     const reactivated = load(&c.actors_reactivated);
     return .{
         .rss_kb = ingest.getRssKB(),
-        .memory = memoryBody(ctx.bridge_reader, ctx.reader),
+        .memory = memoryBody(ctx.bridge_reader),
         .relay = .{
             .cursor = health.cursors.relay,
             .handed_cursor = load(&ctx.intake.handed_cursor),
@@ -679,21 +672,25 @@ pub fn authorized(secret: []const u8, header: ?[]const u8) bool {
     return diff == 0;
 }
 
-/// A point read through the reader. The owner can collect a table the
-/// reader's snapshot still names; a refresh finds the table that replaced it.
-fn readActor(reader: *store_mod.Reader, arena: Allocator, did: []const u8) !?Actor {
-    var attempts: usize = 0;
-    while (true) : (attempts += 1) {
-        return reader.actor(arena, did) catch |err| {
-            if (err != error.Missing or attempts == 8) return err;
-            try reader.refresh();
-            continue;
-        };
-    }
+fn readActor(owner: *Owner, arena: Allocator, did: []const u8) !?Actor {
+    const store = try owner.acquire();
+    defer owner.release();
+    return store.actor(arena, did);
 }
 
 /// The most holders of one handle that are answered.
 pub const max_holders = 100;
+
+fn readHolders(owner: *Owner, arena: Allocator, handle: []const u8) ![]const []const u8 {
+    const store = try owner.acquire();
+    defer owner.release();
+    return store.byHandle(arena, handle, max_holders);
+}
+
+fn unread(arena: Allocator, err: anyerror) !Response {
+    if (err != error.StoreBroken) return err;
+    return failure(arena, .service_unavailable, "the store is not open");
+}
 
 /// Answer one request. `target` is the request target with its query.
 pub fn respond(ctx: *const Context, arena: Allocator, method: std.http.Method, target: []const u8, authorization: ?[]const u8) !Response {
@@ -706,23 +703,23 @@ pub fn respond(ctx: *const Context, arena: Allocator, method: std.http.Method, t
     const secret = ctx.read_secret orelse return failure(arena, .not_found, "not found");
     if (!authorized(secret, authorization)) return failure(arena, .unauthorized, "unauthorized");
 
-    const reader = ctx.reader orelse return failure(arena, .service_unavailable, "the store reader is not open yet");
-    try reader.refresh();
     if (method != .GET) return failure(arena, .method_not_allowed, "method not allowed");
 
     if (std.mem.eql(u8, path, "/store/actor")) {
         const did = try single(arena, query, "did") orelse return failure(arena, .bad_request, "did is required");
         store_mod.keys.validDid(did) catch return failure(arena, .bad_request, "invalid did");
-        const actor = try readActor(reader, arena, did) orelse return failure(arena, .not_found, "not found");
+        const found = readActor(ctx.owner, arena, did) catch |err| return unread(arena, err);
+        const actor = found orelse return failure(arena, .not_found, "not found");
         return json(arena, .ok, .{ .actor = try actorBody(arena, did, actor) });
     }
     if (std.mem.eql(u8, path, "/store/handle")) {
         const handle = try single(arena, query, "handle") orelse return failure(arena, .bad_request, "handle is required");
         if (handle.len > store_mod.keys.max_handle) return failure(arena, .bad_request, "handle is too long");
-        const dids = try reader.byHandle(arena, handle, max_holders);
+        const dids = readHolders(ctx.owner, arena, handle) catch |err| return unread(arena, err);
         var bodies: std.ArrayList(ActorBody) = .empty;
         for (dids) |did| {
-            if (try readActor(reader, arena, did)) |actor| try bodies.append(arena, try actorBody(arena, did, actor));
+            const found = readActor(ctx.owner, arena, did) catch |err| return unread(arena, err);
+            if (found) |actor| try bodies.append(arena, try actorBody(arena, did, actor));
         }
         return json(arena, .ok, .{ .actors = bodies.items });
     }

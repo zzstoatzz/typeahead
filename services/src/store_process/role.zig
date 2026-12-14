@@ -47,20 +47,16 @@ pub const Stage = enum {
     /// The relay, the labeler, the PLC export and the identity work are
     /// following. Offline, nothing is started here.
     intake_started,
-    /// `/store/*` has its handle.
-    reader_opened,
 };
 
 pub const State = struct {
     owner: *Owner,
-    reader_open: bool,
     corpus_scans: u64,
 };
 
 pub const Options = struct {
     /// How long after the start the process does only what feeds the
-    /// index: the owner leaves its scans (`owner.Options.startup_seconds`)
-    /// and the `/store/*` handle is not opened.
+    /// index: the owner leaves its scans (`owner.Options.startup_seconds`).
     startup_seconds: u64 = 30,
     context: ?*anyopaque = null,
     /// Called as each stage is reached, on the thread that reached it.
@@ -199,14 +195,13 @@ fn heartbeat(owner: *Owner) void {
     }
     span.setAttribute("control_misconfigured", self.config.control == .misconfigured);
     span.setAttribute("last_commit_at", c.last_commit_at.load(.monotonic));
-    const held = http.memoryBody(self.bridge_reader, self.reader.load(.acquire));
+    const held = http.memoryBody(self.bridge_reader);
     span.setAttribute("rss_kb", ingest.getRssKB());
     span.setAttribute("rss_anon_kb", held.rss_anon_kb);
     span.setAttribute("heap_requested_bytes", held.heap_requested_bytes);
     span.setAttribute("heap_small_bytes", held.heap_small_bytes);
     span.setAttribute("heap_large_bytes", held.heap_large_bytes);
     span.setAttribute("bridge_metadata_bytes", held.bridge_metadata_bytes);
-    span.setAttribute("reads_metadata_bytes", held.reads_metadata_bytes);
     span.setAttribute("mem_available_kb", ingest.getMemAvailableKB());
 }
 
@@ -217,8 +212,6 @@ const Role = struct {
     options: Options,
     started: Io.Timestamp,
     owner: *Owner,
-    /// The handle `/store/*` reads through, once `late` has opened it.
-    reader: std.atomic.Value(?*store_mod.Reader) = .init(null),
     /// The relay cursor the store held when it was opened, read before
     /// the owner's first turn so the relay consumer never waits on one.
     stored_relay: ?u64,
@@ -241,22 +234,8 @@ const Role = struct {
         const report = self.options.on_stage orelse return;
         report(self.options.context, stage, .{
             .owner = self.owner,
-            .reader_open = self.reader.load(.acquire) != null,
             .corpus_scans = 0,
         });
-    }
-
-    /// What waits until the index is fed: the `/store/*` handle, whose
-    /// open reads every table's metadata.
-    fn late(self: *Role) void {
-        self.io.sleep(Io.Duration.fromSeconds(@intCast(self.options.startup_seconds)), .awake) catch return;
-        const reader = store_mod.Reader.open(self.allocator, self.io, Io.Dir.cwd(), self.config.store_dir, self.owner.options.store.layout) catch |err| {
-            if (stopping()) return;
-            log.err("store reader open failed: {s}, exiting for restart", .{@errorName(err)});
-            fatal.exitForRestart();
-        };
-        self.reader.store(reader, .release);
-        self.reached(.reader_opened);
     }
 
     fn relay(self: *Role) void {
@@ -330,7 +309,6 @@ fn serveOne(self: *Role, stream: Io.net.Stream) void {
     const target = a.dupe(u8, request.head.target) catch return;
     const context: http.Context = .{
         .owner = self.owner,
-        .reader = self.reader.load(.acquire),
         .intake = &self.intake.signals,
         .labels_ignored = &self.labels.ignored,
         .read_secret = self.config.read_secret,
@@ -412,7 +390,6 @@ pub fn run(allocator: std.mem.Allocator, io: Io, listener: *Io.net.Server, confi
         .work = undefined,
     };
     defer self.intake.deinit();
-    defer if (self.reader.load(.acquire)) |reader| reader.close();
     self.work = .{ .gpa = allocator, .io = io, .owner = owner, .resolver = &self.resolver };
     role = &self;
     defer role = null;
@@ -513,7 +490,6 @@ pub fn run(allocator: std.mem.Allocator, io: Io, listener: *Io.net.Server, confi
 
     if (self.enricher) |starting| try tasks.concurrent(io, enrich.Enricher.run, .{starting});
     if (self.controller) |starting| try tasks.concurrent(io, control.Controller.run, .{starting});
-    try tasks.concurrent(io, Role.late, .{&self});
 
     while (true) {
         const stream = listener.accept(io) catch |err| switch (err) {

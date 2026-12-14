@@ -17,7 +17,6 @@ const Seen = struct {
     /// Whether the owner had taken a counted health snapshot.
     counted: bool,
     trimmed: u64,
-    reader_open: bool,
     corpus_scans: u64,
 };
 
@@ -41,12 +40,11 @@ const Recorder = struct {
             .hold = state.owner.options.startup_seconds,
             .counted = state.owner.health().taken_at != 0,
             .trimmed = state.owner.counters.changes_trimmed.load(.monotonic),
-            .reader_open = state.reader_open,
             .corpus_scans = state.corpus_scans,
         };
         self.len += 1;
         self.owner = state.owner;
-        if (at == .reader_opened) self.finished.set(self.io);
+        if (at == .intake_started) self.finished.set(self.io);
     }
 
     fn stoppedHook(context: ?*anyopaque) void {
@@ -85,7 +83,7 @@ fn seed(path: []const u8) !void {
     try testing.expect(!submission.failed);
 }
 
-test "the role feeds the index and follows upstream before it counts, trims, opens the read handle or scans, and stops once the owner has" {
+test "the role feeds the index and follows upstream before it counts, trims or scans, and stops once the owner has" {
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -117,17 +115,15 @@ test "the role feeds the index and follows upstream before it counts, trims, ope
     thread.join();
     try running.result;
 
-    const stages = [_]role.Stage{ .store_opened, .bridge_started, .intake_started, .reader_opened };
+    const stages = [_]role.Stage{ .store_opened, .bridge_started, .intake_started };
     try testing.expectEqual(stages.len, recorder.len);
     for (stages, recorder.seen[0..recorder.len]) |want, seen| try testing.expectEqual(want, seen.stage);
-    for (recorder.seen[0..3]) |seen| {
+    for (recorder.seen[0..recorder.len]) |seen| {
         try testing.expectEqual(running.options.startup_seconds, seen.hold);
         try testing.expect(!seen.counted);
         try testing.expectEqual(@as(u64, 0), seen.trimmed);
-        try testing.expect(!seen.reader_open);
+        try testing.expectEqual(@as(u64, 0), seen.corpus_scans);
     }
-    try testing.expect(recorder.seen[3].reader_open);
-    for (recorder.seen[0..recorder.len]) |seen| try testing.expectEqual(@as(u64, 0), seen.corpus_scans);
 
     try testing.expectEqual(@as(u32, 1), recorder.stopped.load(.monotonic));
     try testing.expect(recorder.owner_stopped);
