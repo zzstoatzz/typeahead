@@ -483,6 +483,82 @@ test "an answer lost with its batch can be given again, once" {
     try testing.expectEqual(@as(u32, 0), f.store.tickets.latest.count());
 }
 
+fn readFrom(did: []const u8, observed_at: u64, handle: []const u8, operation: []const u8) change.Change {
+    return .{ .identity_complete = .{ .did = did, .generation = 1, .observed_at = observed_at, .pds = "https://pds.test", .operation = operation, .outcome = .{ .resolved = .{ .handle = handle } } } };
+}
+
+test "what the store remembers of operations stays within its limit" {
+    var f = try Fixture.init(.{ .sources_limit = 2 });
+    defer f.deinit();
+    const cid: [59]u8 = @splat('a');
+    for ([_][]const u8{ "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb", "did:plc:cccccccccccccccccccccccc" }, [_]u32{ 1, 2, 1 }) |did, held| {
+        _ = try f.apply(t0, .{ .observe = .{ .did = did } });
+        _ = try f.apply(t0, readFrom(did, t0, "a.test", &cid));
+        try testing.expectEqual(held, f.store.sources.entries.count());
+    }
+}
+
+test "a signal is passed over only for the operation the stored identity was read from" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    const did = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+    const first: [59]u8 = @splat('a');
+    const second: [59]u8 = @splat('b');
+    const Queues = struct {
+        fn check(fixture: *Fixture, expected: bool, operation: []const u8) !void {
+            var batch = try fixture.store.begin(t0 + 100);
+            const outcome = try batch.apply(.{ .identity_enqueue = .{ .did = did, .reason = .plc, .operation = operation } });
+            try batch.commit();
+            try testing.expectEqual(expected, outcome.applied);
+            try testing.expectEqual(expected, (try fixture.actor(did)).identity_due != 0);
+            if (expected) {
+                const queued = try fixture.store.timed(fixture.arena.allocator(), .identity, null, std.math.maxInt(u64), 10);
+                const state = (try read.queueState(fixture.store.db(), fixture.arena.allocator(), queued[0])).?;
+                // Settle it without learning anything, so nothing is queued and what was read stands.
+                _ = try fixture.apply(t0 + 100, .{ .identity_complete = .{ .did = did, .generation = state.generation, .observed_at = 0, .outcome = .{ .retry = .{ .attempts = change.max_attempts, .delay_seconds = 0 } } } });
+            }
+        }
+    };
+    _ = try f.apply(t0, .{ .observe = .{ .did = did } });
+    _ = try f.apply(t0 + 10, readFrom(did, t0 + 10, "a.test", &first));
+    try Queues.check(&f, false, &first);
+    try Queues.check(&f, true, &second);
+    try Queues.check(&f, true, "");
+    try Queues.check(&f, false, &first);
+
+    // An older document that lands late in the same second replaces what was read.
+    _ = try f.apply(t0 + 11, readFrom(did, t0 + 10, "old.test", ""));
+    try testing.expectEqualStrings("old.test", (try f.actor(did)).handle);
+    try Queues.check(&f, true, &first);
+
+    // One refused as older than what is stored changes nothing.
+    _ = try f.apply(t0 + 20, readFrom(did, t0 + 20, "b.test", &second));
+    _ = try f.apply(t0 + 21, readFrom(did, t0 + 19, "a.test", &first));
+    try Queues.check(&f, false, &second);
+    try Queues.check(&f, true, &first);
+
+    // A later look that could not verify the handle is what the store now knows.
+    _ = try f.apply(t0 + 30, .{ .identity_complete = .{ .did = did, .generation = 1, .observed_at = t0 + 30, .pds = "https://pds.test", .outcome = .{ .retry = .{ .attempts = 1, .delay_seconds = 60 } } } });
+    try Queues.check(&f, true, &second);
+
+    // Work already queued is brought forward as ever.
+    _ = try f.apply(t0 + 40, readFrom(did, t0 + 40, "b.test", &second));
+    _ = try f.apply(t0 + 41, .{ .identity_enqueue = .{ .did = did, .reason = .identity } });
+    try Queues.check(&f, true, &second);
+    try Queues.check(&f, false, &second);
+
+    // What an aborted batch read was never stored.
+    var batch = try f.store.begin(t0 + 50);
+    _ = try batch.apply(readFrom(did, t0 + 50, "a.test", &first));
+    batch.abort();
+    try Queues.check(&f, true, &first);
+
+    _ = try f.apply(t0 + 60, readFrom(did, t0 + 60, "a.test", &first));
+    try Queues.check(&f, false, &first);
+    try f.reopen();
+    try Queues.check(&f, true, &first);
+}
+
 test "the refresh queue takes the earliest request and empties on completion" {
     var f = try Fixture.init(.{});
     defer f.deinit();

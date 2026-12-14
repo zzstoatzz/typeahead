@@ -64,11 +64,11 @@ pub const PlcTail = struct {
     /// Commit one page: identity work for the accounts we hold, and the
     /// cursor past the page.
     pub fn apply(self: *PlcTail, page: plc_tail.Page) !void {
-        if (page.operations == 0) return;
+        if (page.lines == 0) return;
         const submission = try Submission.create(self.gpa);
         defer submission.destroy();
         var changes: events.Changes = .{ .arena = submission.arena.allocator() };
-        try changes.plc(page.dids);
+        try changes.plc(page.operations);
         submission.changes = changes.items();
         submission.cursor = .{ .plc = page.next };
         try self.owner.call(submission);
@@ -80,7 +80,7 @@ pub const PlcTail = struct {
         const page = try plc_tail.fetchPage(arena.allocator(), plc, cursor.items);
         try self.apply(page);
         try plc_tail.advance(self.gpa, cursor, page);
-        return page.operations;
+        return page.lines;
     }
 
     pub fn run(self: *PlcTail) void {

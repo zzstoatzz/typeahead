@@ -52,7 +52,11 @@ fn expectCase(resolver: *identity.Resolver, case: Case, n: u64) !void {
     defer arena.deinit();
     const job: identity.Job = .{ .did = stub_mod.did(case.kind, n), .gen = 1, .attempts = case.attempts, .ticket = 1 };
     var buf: [256]u8 = undefined;
-    try testing.expectEqualStrings(case.expected, try describe(&buf, job, resolver.observe(arena.allocator(), job).outcome));
+    const seen = resolver.observe(arena.allocator(), job);
+    try testing.expectEqualStrings(case.expected, try describe(&buf, job, seen.outcome));
+    var tag_buf: [64]u8 = undefined;
+    const answered = !std.mem.startsWith(u8, case.expected, "retry did_unavailable");
+    try testing.expectEqualStrings(if (answered) try std.fmt.bufPrint(&tag_buf, "cid-{s}", .{job.did.slice()[8..]}) else "", seen.operation);
 }
 
 const Fixture = struct {

@@ -36,6 +36,9 @@ pub const Model = struct {
     flagged: ?*const fn ([]const u8) bool = null,
     actors: std.StringArrayHashMapUnmanaged(Actor) = .empty,
     queue: std.StringHashMapUnmanaged(record.QueueState) = .empty,
+    /// The PLC operation an actor's identity was last read from. Forgotten
+    /// with the store's own when it reopens.
+    sources: std.StringHashMapUnmanaged([]const u8) = .empty,
     labels: std.StringArrayHashMapUnmanaged(std.ArrayList(Row)) = .empty,
     overrides: std.StringArrayHashMapUnmanaged(record.PolicyEntry) = .empty,
     domains: std.StringArrayHashMapUnmanaged(record.PolicyEntry) = .empty,
@@ -141,6 +144,8 @@ pub const Model = struct {
             @field(new, name) = self.own(@field(new, name));
         }
         new.labels = self.ownLabels(new.labels);
+        const reread = if (old) |o| o.identity_resolved_at != new.identity_resolved_at or !std.mem.eql(u8, o.handle, new.handle) or !std.mem.eql(u8, o.pds, new.pds) else true;
+        if (reread or new.status != .live) _ = self.sources.remove(did);
         self.actors.put(self.mem(), self.own(did), new) catch @panic("out of memory");
         return changed;
     }
@@ -422,6 +427,7 @@ pub const Model = struct {
                 if (known != null and c.reason == .discovered) return 0;
                 var actor = known orelse self.fresh(c.did);
                 if (actor.status != .live) return 0;
+                if (!self.queue.contains(c.did)) if (self.sources.get(c.did)) |operation| if (std.mem.eql(u8, operation, c.operation)) return 0;
                 if (self.queue.getPtr(c.did)) |state| {
                     state.generation += 1;
                     state.attempts = 0;
@@ -450,16 +456,17 @@ pub const Model = struct {
             .identity_complete => |c| {
                 var actor = self.liveActor(c.did) orelse return 0;
                 const current = if (self.queue.get(c.did)) |state| state.generation == c.generation else false;
+                var took = false;
                 switch (c.outcome) {
                     .resolved => |r| {
-                        _ = self.resolved(&actor, c.observed_at, r.handle, c.pds);
+                        took = self.resolved(&actor, c.observed_at, r.handle, c.pds);
                         if (current) {
                             actor.identity_due = 0;
                             _ = self.queue.remove(c.did);
                         }
                     },
                     .retry => |r| {
-                        if (c.pds.len > 0) _ = self.resolved(&actor, c.observed_at, "", c.pds);
+                        if (c.pds.len > 0) took = self.resolved(&actor, c.observed_at, "", c.pds);
                         if (current) {
                             if (r.attempts >= 12) {
                                 actor.identity_due = 0;
@@ -471,7 +478,9 @@ pub const Model = struct {
                         }
                     },
                 }
-                return @intFromBool(self.put(c.did, actor));
+                const altered = self.put(c.did, actor);
+                if (took and c.operation.len > 0) self.sources.put(self.mem(), self.own(c.did), self.own(c.operation)) catch @panic("out of memory");
+                return @intFromBool(altered);
             },
             .refresh_enqueue => |c| {
                 var actor = self.liveActor(c.did) orelse return 0;

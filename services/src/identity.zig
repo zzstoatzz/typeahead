@@ -104,6 +104,8 @@ pub const Lookup = struct {
     pds: ?[]const u8 = null,
     /// true iff `handle` resolved back to this DID
     verified: bool = false,
+    /// CID of the PLC operation the document was made by; empty for did:web
+    operation: []const u8 = "",
 };
 
 pub const Outcome = union(enum) {
@@ -119,7 +121,8 @@ pub const Outcome = union(enum) {
     },
 };
 
-pub const Observation = struct { observed_at: i64, outcome: Outcome };
+/// `operation` is `Lookup.operation`.
+pub const Observation = struct { observed_at: i64, outcome: Outcome, operation: []const u8 = "" };
 
 pub fn unavailableDelay(attempts: u32) i64 {
     const doublings = @min(attempts -| 1, 20);
@@ -209,7 +212,7 @@ pub const Resolver = struct {
                 log.info("handle unverified after retries {s}: {s}", .{ did_slice, lookup.?.handle.? });
             },
         }
-        return .{ .observed_at = observed_at, .outcome = outcome };
+        return .{ .observed_at = observed_at, .outcome = outcome, .operation = if (lookup) |l| l.operation else "" };
     }
 
     /// Resolve the DID document from its authority and verify its handle.
@@ -232,10 +235,10 @@ pub const Resolver = struct {
     }
 
     fn lookupWith(arena: Allocator, did: zat.Did, did_resolver: *zat.DidResolver, handle_resolver: *zat.HandleResolver) !Lookup {
-        var doc = try did_resolver.resolve(did);
+        var out: Lookup = .{};
+        var doc = if (did.method() == .plc) try plcDocument(arena, did, did_resolver, &out.operation) else try did_resolver.resolve(did);
         defer doc.deinit();
 
-        var out: Lookup = .{};
         if (doc.pdsEndpoint()) |pds| out.pds = try arena.dupe(u8, pds);
         const claimed = firstHandle(doc.handles) orelse return out;
         out.handle = try std.ascii.allocLowerString(arena, claimed.str());
@@ -247,6 +250,30 @@ pub const Resolver = struct {
         defer handle_resolver.allocator.free(resolved);
         out.verified = mem.eql(u8, resolved, did.raw);
         return out;
+    }
+
+    /// `DidResolver.resolve` for a did:plc, and which operation the document
+    /// was made by: the directory answers with its CID as the ETag.
+    fn plcDocument(arena: Allocator, did: zat.Did, did_resolver: *zat.DidResolver, operation: *[]const u8) !zat.DidDocument {
+        const transport = &did_resolver.transport;
+        const url = try std.fmt.allocPrint(arena, "{s}/{s}", .{ did_resolver.plc_url, did.raw });
+        var response = try transport.fetch(.{
+            .url = url,
+            .max_response_size = 1024 * 1024,
+            .on_redirect = .refuse,
+            .capture_headers = &.{"etag"},
+        });
+        defer transport.allocator.free(response.body);
+        defer response.headers.deinit(transport.allocator);
+        if (response.status != .ok) return error.DidResolutionFailed;
+        if (response.headers.get("etag")) |tag| operation.* = try arena.dupe(u8, entityTag(tag));
+        return zat.DidDocument.parse(did_resolver.allocator, response.body);
+    }
+
+    /// What an ETag names, without its quotes or a weak tag's prefix.
+    fn entityTag(tag: []const u8) []const u8 {
+        const quoted = if (mem.startsWith(u8, tag, "W/")) tag[2..] else tag;
+        return mem.trim(u8, quoted, "\"");
     }
 
     fn configure(self: *Resolver, did_resolver: *zat.DidResolver, handle_resolver: *zat.HandleResolver) !void {
@@ -471,4 +498,8 @@ test "firstHandle skips non-handle alsoKnownAs entries" {
     try testing.expectEqualStrings("alice.example.com", firstHandle(&handles).?.str());
     const none = [_][]const u8{"https://example.com/profile"};
     try testing.expect(firstHandle(&none) == null);
+}
+
+test "an ETag names the same thing quoted, weak or bare" {
+    for ([_][]const u8{ "\"one\"", "W/\"one\"", "one" }) |tag| try std.testing.expectEqualStrings("one", Resolver.entityTag(tag));
 }
