@@ -355,3 +355,25 @@ test "label frames land in the store with the stream cursor they reach" {
     try testing.expectEqual(@as(u64, 1), sink.ignored.load(.monotonic));
     try testing.expectEqual(@as(usize, 0), handler.pending.items.len);
 }
+
+fn awaitCursor(tail: *tails.PlcTail, out: *std.ArrayList(u8)) void {
+    tail.awaitCursor(out, .fromMilliseconds(1)) catch {};
+}
+
+test "the plc tail waits out a store that is being reopened instead of ending" {
+    const f = try Fixture.create(.{});
+    defer f.destroy();
+    _ = try f.commit(&.{}, .{ .plc = stamp });
+    var tail: tails.PlcTail = .{ .gpa = testing.allocator, .io = testing.io, .owner = f.owner };
+    var cursor: std.ArrayList(u8) = .empty;
+    defer cursor.deinit(testing.allocator);
+
+    f.owner.opened = false;
+    const waiting = try std.Thread.spawn(.{}, awaitCursor, .{ &tail, &cursor });
+    try testing.io.sleep(.fromMilliseconds(20), .awake);
+    f.owner.store_lock.lockUncancelable(testing.io);
+    f.owner.opened = true;
+    f.owner.store_lock.unlock(testing.io);
+    waiting.join();
+    try testing.expectEqualStrings(stamp, cursor.items);
+}

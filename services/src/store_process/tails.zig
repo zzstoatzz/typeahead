@@ -49,6 +49,18 @@ pub const PlcTail = struct {
         try out.appendSlice(self.gpa, stored orelse isoSeconds(&buf, self.owner.now() -| plc_bootstrap_seconds));
     }
 
+    /// `startCursor`, tried again every `rest` until the store answers: it
+    /// refuses readers while it is reopened, and the tail runs only once.
+    pub fn awaitCursor(self: *PlcTail, out: *std.ArrayList(u8), rest: Io.Duration) Io.Cancelable!void {
+        while (true) {
+            return self.startCursor(out) catch |err| {
+                log.warn("plc cursor unavailable: {s}", .{@errorName(err)});
+                try self.io.sleep(rest, .awake);
+                continue;
+            };
+        }
+    }
+
     /// Commit one page: identity work for the accounts we hold, and the
     /// cursor past the page.
     pub fn apply(self: *PlcTail, page: plc_tail.Page) !void {
@@ -79,10 +91,7 @@ pub const PlcTail = struct {
 
         var cursor: std.ArrayList(u8) = .empty;
         defer cursor.deinit(self.gpa);
-        self.startCursor(&cursor) catch |err| {
-            log.warn("plc cursor unavailable: {s}", .{@errorName(err)});
-            return;
-        };
+        self.awaitCursor(&cursor, .fromSeconds(plc_tail.FAILURE_BACKOFF_SECS)) catch return;
         log.info("tailing plc export after {s}", .{cursor.items});
 
         while (true) {
