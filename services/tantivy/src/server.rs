@@ -423,6 +423,7 @@ async fn status(State(app): State<App>) -> Response {
     value["pds_unknown_actor_count"] =
         json!(g.metadata.pds_missing_actor_count + g.metadata.pds_invalid_actor_count);
     value["prefix_count"] = Value::Null;
+    value["memory"] = json!(crate::memory::latest());
     value["expiry_coverage_ready"] = json!(g.metadata.expiry_coverage.as_ref().is_some_and(
         |coverage| coverage.ready(
             g.metadata.input_actors,
@@ -691,6 +692,7 @@ pub async fn serve(
         "{}",
         json!({"event":"listening","address":listen,"ready":app.engine.ready()})
     );
+    crate::memory::report();
     if let Some(admin) = admin {
         if app.admin_secret.is_some() {
             let router = Router::new()
