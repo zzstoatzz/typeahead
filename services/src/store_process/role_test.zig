@@ -131,3 +131,78 @@ test "the role feeds the index and follows upstream before it counts, trims or s
     defer reopened.close();
     try testing.expectEqual(@as(?u64, 41), reopened.health().cursors.relay);
 }
+
+/// One request on a connection of its own.
+const Asking = struct {
+    address: Io.net.IpAddress,
+    path: []const u8,
+    status: ?u16 = null,
+    done: Io.Event = .unset,
+
+    fn run(self: *Asking) void {
+        defer self.done.set(testing.io);
+        self.status = self.ask() catch null;
+    }
+
+    fn ask(self: *Asking) !u16 {
+        const io = testing.io;
+        const stream = try self.address.connect(io, .{ .mode = .stream });
+        defer stream.close(io);
+        var out: [256]u8 = undefined;
+        var writer = stream.writer(io, &out);
+        try writer.interface.print("GET {s} HTTP/1.1\r\nHost: store\r\nAuthorization: Bearer asked\r\nConnection: close\r\n\r\n", .{self.path});
+        try writer.interface.flush();
+        var in: [256]u8 = undefined;
+        var reader = stream.reader(io, &in);
+        const head = try reader.interface.takeDelimiterInclusive('\n');
+        return std.fmt.parseInt(u16, head["HTTP/1.1 ".len..][0..3], 10);
+    }
+};
+
+test "health answers while a read waits for the store and while a client says nothing" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/store", .{tmp.sub_path});
+    try seed(path);
+
+    var address: Io.net.IpAddress = .{ .ip4 = .{ .bytes = .{ 127, 0, 0, 1 }, .port = 0 } };
+    var listener = try address.listen(io, .{ .reuse_address = true });
+    defer listener.deinit(io);
+
+    var recorder: Recorder = .{ .io = io };
+    var stop: std.atomic.Value(bool) = .init(false);
+    var running: Running = .{
+        .listener = &listener,
+        .config = .{ .store_dir = path, .offline = true, .read_secret = "asked" },
+        .options = .{ .context = &recorder, .on_stage = Recorder.stage, .stop = &stop },
+    };
+    const thread = try std.Thread.spawn(.{}, Running.run, .{&running});
+    recorder.finished.waitUncancelable(io);
+
+    const silent = try listener.socket.address.connect(io, .{ .mode = .stream });
+    const owner = recorder.owner.?;
+    _ = try owner.acquire();
+    var read: Asking = .{ .address = listener.socket.address, .path = "/store/actor?did=did:plc:alice" };
+    const reading = try std.Thread.spawn(.{}, Asking.run, .{&read});
+    var health: Asking = .{ .address = listener.socket.address, .path = "/health" };
+    const checking = try std.Thread.spawn(.{}, Asking.run, .{&health});
+    const answered = if (health.done.waitTimeout(io, .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } })) |_| true else |_| false;
+    const read_waited = !read.done.isSet();
+    owner.release();
+    reading.join();
+    checking.join();
+
+    // The silent client is still connected: the stop does not wait for it.
+    stop.store(true, .release);
+    const wake = try listener.socket.address.connect(io, .{ .mode = .stream });
+    wake.close(io);
+    thread.join();
+    silent.close(io);
+    try running.result;
+    try testing.expect(answered);
+    try testing.expect(read_waited);
+    try testing.expectEqual(@as(?u16, 200), health.status);
+    try testing.expectEqual(@as(?u16, 200), read.status);
+}

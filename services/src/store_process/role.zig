@@ -227,6 +227,7 @@ const Role = struct {
     controller: ?*control.Controller = null,
     bridge_stop: std.atomic.Value(bool) = .init(false),
     stopping: std.atomic.Value(bool) = .init(false),
+    connected: std.atomic.Value(u32) = .init(0),
 
     fn reached(self: *Role, stage: Stage) void {
         const elapsed = self.started.untilNow(self.io, .awake);
@@ -278,6 +279,20 @@ const Role = struct {
             fatal.exitForRestart();
         }
     }
+
+    /// Answer `stream` on a thread of its own, so a read waiting for the
+    /// store, or a client that sends nothing, never holds `/health` back.
+    fn accept(self: *Role, connections: *Io.Group, stream: Io.net.Stream) void {
+        if (self.connected.fetchAdd(1, .monotonic) < max_connections) {
+            if (connections.concurrent(self.io, connection, .{ self, stream })) |_| return else |_| {}
+        }
+        self.connection(stream);
+    }
+
+    fn connection(self: *Role, stream: Io.net.Stream) void {
+        defer _ = self.connected.fetchSub(1, .monotonic);
+        serveOne(self, stream);
+    }
 };
 
 fn setSocketTimeout(fd: std.posix.fd_t, seconds: u32) !void {
@@ -285,6 +300,10 @@ fn setSocketTimeout(fd: std.posix.fd_t, seconds: u32) !void {
     try std.posix.setsockopt(fd, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, &timeout);
     try std.posix.setsockopt(fd, std.posix.SOL.SOCKET, std.posix.SO.SNDTIMEO, &timeout);
 }
+
+/// Connections answered at once. One more is answered on the accepting
+/// thread, which holds up the ones after it.
+const max_connections = 16;
 
 fn serveOne(self: *Role, stream: Io.net.Stream) void {
     defer stream.close(self.io);
@@ -491,6 +510,9 @@ pub fn run(allocator: std.mem.Allocator, io: Io, listener: *Io.net.Server, confi
     if (self.enricher) |starting| try tasks.concurrent(io, enrich.Enricher.run, .{starting});
     if (self.controller) |starting| try tasks.concurrent(io, control.Controller.run, .{starting});
 
+    // Canceled before anything a request reads goes away.
+    var connections: Io.Group = .init;
+    defer connections.cancel(io);
     while (true) {
         const stream = listener.accept(io) catch |err| switch (err) {
             error.SocketNotListening => break,
@@ -503,7 +525,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, listener: *Io.net.Server, confi
             stream.close(io);
             break;
         };
-        serveOne(&self, stream);
+        self.accept(&connections, stream);
     }
 
     log.info("SIGTERM received, stopping the store role", .{});
