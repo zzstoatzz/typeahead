@@ -80,6 +80,8 @@ pub const Job = struct {
     gen: u64,
     /// leases taken, including this one
     attempts: u32,
+    /// the store's name for this lease; see `store/change.zig`
+    ticket: u64,
 };
 
 /// Outcome counters, served on the store's /health.

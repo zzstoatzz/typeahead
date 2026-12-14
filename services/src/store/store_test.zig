@@ -465,6 +465,24 @@ test "the identity queue coalesces signals, leases by due time and settles by ge
     try testing.expectEqual(@as(u64, t0 + 85), (try f.actor(bob)).identity_resolved_at);
 }
 
+test "an answer lost with its batch can be given again, once" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    _ = try f.apply(t0, .{ .observe = .{ .did = alice, .enqueue_identity = true } });
+    var batch = try f.store.begin(t0);
+    _ = try batch.apply(.{ .identity_lease = .{ .limit = 1 } });
+    const ticket = batch.leased()[0].ticket;
+    try batch.commit();
+    const answer: change.Change = .{ .identity_complete = .{ .did = alice, .generation = 1, .observed_at = t0, .ticket = ticket, .outcome = .{ .resolved = .{ .handle = "alice.test" } } } };
+    batch = try f.store.begin(t0);
+    try testing.expect((try batch.apply(answer)).applied);
+    batch.abort();
+    try testing.expect((try f.apply(t0, answer)).applied);
+    try testing.expectEqualStrings("alice.test", (try f.actor(alice)).handle);
+    try testing.expect(!(try f.apply(t0, answer)).applied);
+    try testing.expectEqual(@as(u32, 0), f.store.tickets.latest.count());
+}
+
 test "the refresh queue takes the earliest request and empties on completion" {
     var f = try Fixture.init(.{});
     defer f.deinit();

@@ -75,7 +75,7 @@ fn lease(f: *Fixture, limit: usize) ![]const store_mod.change.Job {
 }
 
 fn jobOf(leased: store_mod.change.Job) identity.Job {
-    return .{ .did = identity.Did.fromSlice(leased.did).?, .gen = leased.generation, .attempts = @intCast(leased.attempts) };
+    return .{ .did = identity.Did.fromSlice(leased.did).?, .gen = leased.generation, .attempts = @intCast(leased.attempts), .ticket = leased.ticket };
 }
 
 fn settle(f: *Fixture, leased: store_mod.change.Job, observed_at: u64, outcome: identity.Outcome) !void {
@@ -479,6 +479,98 @@ test "an older observation never overwrites a newer one" {
     try testing.expectEqualStrings("https://new.example", actor.pds);
     try testing.expectEqual(newer, actor.identity_resolved_at);
     try testing.expect(try f.queued(alice) == null);
+}
+
+test "a lookup overtaken by a later one is dropped, even from the same second" {
+    const old: identity.Outcome = .{ .resolved = .{ .handle = "old.example", .handle_verified = true, .pds = "https://old.example" } };
+    const new: identity.Outcome = .{ .resolved = .{ .handle = "new.example", .handle_verified = true, .pds = "https://new.example" } };
+    for ([_]identity.Outcome{ old, .{ .retry = .{ .pds = "https://old.example", .delay_seconds = 60, .@"error" = "handle_unverified" } } }) |late| {
+        const f = try Fixture.create(.{});
+        defer f.destroy();
+        try know(f, &.{alice});
+        try hear(f, 1, &.{signal(alice)});
+        const first = (try lease(f, 10))[0];
+        try hear(f, 2, &.{signal(alice)});
+        const second = (try lease(f, 10))[0];
+        try settle(f, second, f.now(), new);
+        try testing.expect(try f.queued(alice) == null);
+        try settle(f, first, f.now(), late);
+        try testing.expectEqualStrings("new.example", (try f.live(alice)).handle);
+        try testing.expectEqualStrings("https://new.example", (try f.live(alice)).pds);
+
+        // Nor does it settle the next entry, whose generation is its own again.
+        try hear(f, 3, &.{signal(alice)});
+        try testing.expectEqual(first.generation, (try f.queued(alice)).?.generation);
+        try settle(f, first, f.now(), late);
+        try testing.expectEqual(@as(u64, 0), (try f.queued(alice)).?.attempts);
+        try testing.expectEqual(f.now(), (try f.actor(alice)).?.identity_due);
+        const third = (try lease(f, 10))[0];
+        try settle(f, first, f.now(), late);
+        try testing.expectEqualStrings("https://new.example", (try f.live(alice)).pds);
+        try settle(f, third, f.now(), new);
+        try testing.expect(try f.queued(alice) == null);
+    }
+}
+
+test "a lookup overtaken by a later lease is dropped though it finishes first" {
+    const f = try Fixture.create(.{});
+    defer f.destroy();
+    try know(f, &.{alice});
+    try hear(f, 1, &.{signal(alice)});
+    const first = (try lease(f, 10))[0];
+    try hear(f, 2, &.{signal(alice)});
+    const second = (try lease(f, 10))[0];
+    try settle(f, first, f.now(), .{ .resolved = .{ .handle = "old.example", .handle_verified = true } });
+    try testing.expectEqualStrings("", (try f.live(alice)).handle);
+    try settle(f, second, f.now(), .{ .resolved = .{ .handle = "new.example", .handle_verified = true } });
+    try testing.expectEqualStrings("new.example", (try f.live(alice)).handle);
+}
+
+test "an answer and the next lease in one batch leave the next lease standing" {
+    const f = try Fixture.create(.{});
+    defer f.destroy();
+    try know(f, &.{alice});
+    try hear(f, 1, &.{signal(alice)});
+    const first = jobOf((try lease(f, 10))[0]);
+    const next = (try f.commit(&.{
+        events.completion(&first, .{ .observed_at = @intCast(f.now()), .outcome = .{ .resolved = .{ .handle = "old.example", .handle_verified = true } } }),
+        .{ .identity_enqueue = .{ .did = alice, .reason = .identity } },
+        .{ .identity_lease = .{ .limit = 1 } },
+    }, null)).jobs[0];
+    try settle(f, next, f.now(), .{ .resolved = .{ .handle = "new.example", .handle_verified = true } });
+    try testing.expectEqualStrings("new.example", (try f.live(alice)).handle);
+    try testing.expect(try f.queued(alice) == null);
+}
+
+test "a lookup from before an account went does not answer for its return" {
+    const f = try Fixture.create(.{});
+    defer f.destroy();
+    try know(f, &.{alice});
+    try hear(f, 1, &.{signal(alice)});
+    const first = (try lease(f, 10))[0];
+    try hear(f, 2, &.{account(alice, false, .deactivated)});
+    try hear(f, 3, &.{account(alice, true, null)});
+    try settle(f, first, f.now(), .{ .resolved = .{ .handle = "old.example", .handle_verified = true } });
+    try testing.expectEqualStrings("", (try f.live(alice)).handle);
+    try testing.expect(try f.queued(alice) != null);
+    try settle(f, (try lease(f, 10))[0], f.now(), .{ .resolved = .{ .handle = "new.example", .handle_verified = true } });
+    try testing.expectEqualStrings("new.example", (try f.live(alice)).handle);
+}
+
+test "a lookup that outlives its store is dropped and its work returns" {
+    const f = try Fixture.create(.{});
+    defer f.destroy();
+    try know(f, &.{alice});
+    try hear(f, 1, &.{signal(alice)});
+    const first = (try lease(f, 10))[0];
+    try f.restart();
+    try settle(f, first, f.now(), .{ .resolved = .{ .handle = "old.example", .handle_verified = true } });
+    try testing.expectEqualStrings("", (try f.live(alice)).handle);
+    f.advance(300);
+    const again = (try lease(f, 10))[0];
+    try testing.expect(again.ticket != first.ticket);
+    try settle(f, again, f.now(), .{ .resolved = .{ .handle = "new.example", .handle_verified = true } });
+    try testing.expectEqualStrings("new.example", (try f.live(alice)).handle);
 }
 
 test "unverified and quarantined handles are not written; handle.invalid is" {

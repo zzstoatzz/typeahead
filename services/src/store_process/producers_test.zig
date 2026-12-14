@@ -276,6 +276,8 @@ test "leased identity work is resolved against the store's own queue" {
 
     try work.report(jobs[0], .{ .observed_at = @intCast(f.now()), .outcome = identity.decide(.{ .handle = "alice.example", .pds = "https://pds.example", .verified = true }, 1) });
     try work.report(jobs[1], .{ .observed_at = @intCast(f.now()), .outcome = identity.decide(.{ .handle = "bob.example", .pds = "https://pds.example", .verified = false }, 1) });
+    // Answered once, so a second answer to the same lease is refused.
+    try work.report(jobs[0], .{ .observed_at = @intCast(f.now()), .outcome = identity.decide(.{ .handle = "old.example", .pds = "https://pds.example", .verified = true }, 1) });
     running.stop();
 
     try testing.expectEqualStrings("alice.example", (try f.live(alice)).handle);

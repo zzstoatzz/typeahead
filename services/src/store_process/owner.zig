@@ -34,7 +34,8 @@
 //!   waiting readers a few milliseconds to take it (`yieldToReaders`).
 //! - A commit that fails leaves the store handle unusable. The owner closes
 //!   and reopens it and applies the same submissions again, which is safe
-//!   because every change is idempotent to replay; after
+//!   because every change is idempotent to replay (an identity answer is
+//!   dropped, and its work leased again when the lease lapses); after
 //!   `max_consecutive_failures` it gives up through `on_fatal`.
 //!
 //! Lock order: `store_lock` before `queue_lock`; the other locks are leaves.

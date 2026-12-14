@@ -153,6 +153,9 @@ pub const IdentityResult = struct {
     did: []const u8,
     generation: u64,
     observed_at: u64,
+    /// The `Job.ticket` this answers. A result whose ticket is no longer the
+    /// actor's latest is dropped whole; null skips that check.
+    ticket: ?u64 = null,
     pds: []const u8 = "",
     outcome: union(enum) {
         resolved: struct { handle: []const u8 = "" },
@@ -252,6 +255,8 @@ pub const Job = struct {
     generation: u64,
     attempts: u64,
     reason: record.IdentityReason,
+    /// Names this lease alone, for as long as the process lives.
+    ticket: u64,
 };
 
 /// A leased refresh, with what the fetcher needs from the record.
