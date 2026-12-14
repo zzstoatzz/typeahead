@@ -478,7 +478,7 @@ pub const Owner = struct {
     // -- readers --
 
     /// The store, for reading only, until `release`. Blocks the owner, so
-    /// read and let go.
+    /// read and let go. `error.StoreBroken` while the store is reopened.
     pub fn acquire(self: *Owner) !*Store {
         _ = self.readers_waiting.fetchAdd(1, .monotonic);
         self.store_lock.lockUncancelable(self.io);
@@ -823,9 +823,18 @@ pub const Owner = struct {
             self.store.close();
             self.opened = false;
         }
-        self.store = try Store.open(self.gpa, self.io, self.root, self.path, self.options.store);
+        self.store = try self.openUnlocked();
         self.opened = true;
         try self.resumeSweeps();
+    }
+
+    /// Opening reads every table's metadata, so the lock is let go for it:
+    /// readers find `opened` false and are refused instead of held.
+    fn openUnlocked(self: *Owner) !*Store {
+        self.store_lock.unlock(self.io);
+        defer self.store_lock.lockUncancelable(self.io);
+        self.yieldToReaders();
+        return Store.open(self.gpa, self.io, self.root, self.path, self.options.store);
     }
 
     fn failQueued(self: *Owner) void {

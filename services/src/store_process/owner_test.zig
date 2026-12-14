@@ -542,3 +542,36 @@ test "a reader gets the store within a few turns of an owner that never rests" {
     }
     try testing.expect(longest <= 10);
 }
+
+/// Fails one step, once a reader is waiting for the store.
+const FailOnce = struct {
+    owner: ?*owner_mod.Owner = null,
+    failed: bool = false,
+
+    fn step(context: ?*anyopaque, _: *Store) anyerror!maintain.Pressure {
+        const self: *FailOnce = @ptrCast(@alignCast(context.?));
+        const owner = self.owner orelse return .none;
+        if (self.failed) return .none;
+        while (owner.readers_waiting.load(.monotonic) == 0) try testing.io.sleep(.fromMilliseconds(1), .awake);
+        self.failed = true;
+        return error.StoreBroken;
+    }
+};
+
+test "a reader waiting when the store breaks is refused instead of held through the reopen" {
+    var fail: FailOnce = .{};
+    const f = try Fixture.create(.{ .maintenance = .{ .context = &fail, .step = FailOnce.step } });
+    defer f.destroy();
+    _ = try f.commit(&.{.{ .observe = .{ .did = alice } }}, .{ .relay = 1 });
+    fail.owner = f.owner;
+    var running = try harness.Running.start(f);
+    defer running.stop();
+    while (f.owner.store_lock.tryLock()) {
+        f.owner.store_lock.unlock(testing.io);
+        try testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    try testing.expectError(error.StoreBroken, f.owner.acquire());
+    running.stop();
+    try testing.expectEqual(@as(u64, 1), f.owner.counters.reopens.load(.monotonic));
+    _ = try f.live(alice);
+}
