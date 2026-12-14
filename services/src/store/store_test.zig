@@ -55,7 +55,7 @@ const Fixture = struct {
     }
 
     fn handleDids(self: *Fixture, handle: []const u8) ![]const []const u8 {
-        return self.store.byHandle(self.arena.allocator(), handle);
+        return self.store.byHandle(self.arena.allocator(), handle, std.math.maxInt(usize));
     }
 
     fn logged(self: *Fixture) ![]const read.ChangeEntry {
@@ -1209,7 +1209,7 @@ test "a reader sees whole commits after a refresh and scans across collected tab
 
     const reader = try Reader.open(testing.allocator, testing.io, tmp.dir, "store", layout);
     defer reader.close();
-    try testing.expectEqual(@as(usize, 200), (try reader.byHandle(arena.allocator(), "H.TEST")).len);
+    try testing.expectEqual(@as(usize, 200), (try reader.byHandle(arena.allocator(), "H.TEST", 201)).len);
     try testing.expectError(error.ReadOnly, reader.db().put("a", "b"));
 
     try testing.expect(reader.metadata_bytes.load(.monotonic) > 0);

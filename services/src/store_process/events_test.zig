@@ -448,7 +448,7 @@ test "a resolved result writes the identity and settles its generation" {
     try testing.expect(try f.queued(alice) == null);
     const store = try f.owner.acquire();
     defer f.owner.release();
-    try testing.expectEqualStrings(alice, (try store.byHandle(f.arena.allocator(), "ALICE.example"))[0]);
+    try testing.expectEqualStrings(alice, (try store.byHandle(f.arena.allocator(), "ALICE.example", 2))[0]);
 }
 
 test "a signal that arrives during resolution survives the older completion" {
@@ -515,7 +515,7 @@ test "a new verified handle replaces the old one; a sighting keeps it" {
     try testing.expectEqualStrings("moltrust.ch", (try f.live(alice)).handle);
     const store = try f.owner.acquire();
     defer f.owner.release();
-    try testing.expectEqual(@as(usize, 0), (try store.byHandle(f.arena.allocator(), "moltrust.bsky.social")).len);
+    try testing.expectEqual(@as(usize, 0), (try store.byHandle(f.arena.allocator(), "moltrust.bsky.social", 1)).len);
 }
 
 test "a PDS migration replaces the old host and a lookup without one preserves it" {

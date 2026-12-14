@@ -84,6 +84,20 @@ test "the read endpoints answer 503 and health answers while no reader is open" 
     try testing.expectEqual(std.http.Status.ok, (try surface.get("/health", null)).status);
 }
 
+test "a read sees the last commit, and a handle many accounts hold is answered with a bounded page" {
+    const f = try seeded();
+    defer f.destroy();
+    var surface = try Surface.open(f);
+    defer surface.close();
+    const Many = struct { actors: []const http.ActorBody };
+    for (0..http.max_holders + 1) |n| {
+        const did = try std.fmt.allocPrint(f.arena.allocator(), "did:plc:{d:0>24}", .{n});
+        _ = try f.commit(&.{.{ .profile = .{ .did = did, .handle = "shared.example" } }}, null);
+        const held = (try surface.parsed(Many, "/store/handle?handle=shared.example")).actors;
+        try testing.expectEqual(@min(n + 1, http.max_holders), held.len);
+    }
+}
+
 test "an actor is read by DID and by handle without case" {
     const f = try seeded();
     defer f.destroy();
