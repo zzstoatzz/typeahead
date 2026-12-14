@@ -4,7 +4,7 @@ export { normalizePds } from "../pds";
 import type { Env } from "../types";
 import { CORS_HEADERS, BSKY_TYPEAHEAD_URL } from "../types";
 import { json, sanitize } from "../utils";
-import { recordMetric, recordCacheHit, recordTrafficSource } from "../stats/metrics";
+import { trafficDomain } from "../stats/metrics";
 import { recordStats } from "../stats/stats-store";
 import { retainedBackendTiming } from "../server-timing";
 import { trace } from "../worker-tracing";
@@ -97,24 +97,20 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
   const limit = limitParam;
   const t0 = Date.now();
   const term = sanitize(q);
-  // One search, counted once and for the app that sent it, however it is
-  // answered. The all-time total on /stats and the per-app totals are the
-  // same searches only while every path records both.
-  const counted = (record: typeof recordMetric) => {
-    recordStats(ctx, env, (store, now) => record(store, now - t0, now));
-    recordStats(ctx, env, (store, now) => recordTrafficSource(store, request, now));
-  };
+  // counted once, however the search is answered
+  const counted = (answeredBy: "engine" | "cache") =>
+    recordStats(ctx, env, (tally, now) => tally.search(trafficDomain(request), now - t0, answeredBy, now));
   if (!term) {
-    counted(recordMetric);
+    counted("engine");
     return json({ actors: [] });
   }
 
   if (env.EMERGENCY_PROXY_BSKY) {
-    counted(recordMetric);
+    counted("engine");
     return trace(ctx.tracing, "search.bluesky-fallback", () => blueskyFallback(term, limit));
   }
   if (!env.SEARCH_BACKEND_URL) {
-    counted(recordMetric);
+    counted("engine");
     return json({ error: "SearchUnavailable", message: "Search is unavailable", cause: "SearchBackendUnconfigured" }, 503, { "Cache-Control": "no-store" });
   }
 
@@ -134,7 +130,7 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
   const cached = await trace(ctx.tracing, "search.cache.lookup", () => cache.match(cacheKey));
   span?.setAttribute("typeahead.cache", cached ? "hit" : "miss");
   if (cached) {
-    counted(recordCacheHit);
+    counted("cache");
     const response = await trace(ctx.tracing, "search.cache.response", () => filterIdentityResponse(cached, "actors"));
     response.headers.set("Server-Timing", `cache;desc="hit";dur=${Date.now() - t0}`);
     return response;
@@ -244,6 +240,6 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
 
     return response;
   } finally {
-    counted(recordMetric);
+    counted("engine");
   }
 }

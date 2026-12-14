@@ -30,7 +30,7 @@ test("/first renders live, keeps today's first places once, and keeps nothing fo
   if (!built.success) throw new Error(built.logs.join("\n"));
   const mf = new Miniflare({ workers: [
     { name: "public", modules: true, script: await built.outputs[0]!.text(), compatibilityDate: "2026-10-29", d1Databases: ["STATS_DB"],
-      bindings: { SEARCH_BACKEND_URL: "https://backend.test", SEARCH_CACHE_GENERATION: "test-1" }, serviceBindings: { SEARCH_TRANSPORT: "engine" }, outboundService: "bluesky" },
+      bindings: { SEARCH_BACKEND_URL: "https://backend.test", SEARCH_CACHE_GENERATION: "test-1", STATS_WINDOW_MS: "0" }, serviceBindings: { SEARCH_TRANSPORT: "engine" }, outboundService: "bluesky" },
     { name: "engine", modules: true, script: ENGINE },
     { name: "bluesky", modules: true, script: BLUESKY },
   ] });
@@ -99,8 +99,9 @@ test("/first renders live, keeps today's first places once, and keeps nothing fo
     expect((await get("/first?q=%20")).headers.get("Location")).toBe("/first");
     expect((await get(`/first/${"x".repeat(65)}`)).headers.get("Location")).toBe("/first");
 
-    const counted = await d1.prepare("SELECT hits FROM traffic_sources WHERE domain = 'typeahead-first'").first<{ hits: number }>();
-    expect(counted?.hits).toBeGreaterThanOrEqual(26);
+    const counted = () => d1.prepare("SELECT coalesce(sum(hits), 0) AS hits FROM traffic_sources WHERE domain = 'typeahead-first'").first<{ hits: number }>();
+    for (let attempt = 0; attempt < 50 && (await counted())!.hits < 26; attempt++) await Bun.sleep(20);
+    expect((await counted())!.hits).toBeGreaterThanOrEqual(26);
   } finally {
     await mf.dispose();
     await rm(directory, { recursive: true, force: true });

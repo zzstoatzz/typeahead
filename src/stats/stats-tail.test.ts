@@ -4,6 +4,8 @@ import { tailStartBucket, withTail } from "./stats-tail";
 test("the tail starts at the top of the hour the KV copy was written", () => {
   const materialized = Date.UTC(2026, 10, 1, 14, 7, 30);
   expect(tailStartBucket(materialized) * 300_000).toBe(Date.UTC(2026, 10, 1, 14, 0, 0));
+  // a copy made just past the hour may lack the counts of the last seconds before it
+  expect(tailStartBucket(Date.UTC(2026, 10, 1, 15, 0, 2)) * 300_000).toBe(Date.UTC(2026, 10, 1, 14, 0, 0));
   const now = Date.UTC(2026, 10, 1, 14, 38);
   expect(tailStartBucket(undefined, now) * 300_000).toBe(Date.UTC(2026, 10, 1, 13, 0, 0));
 });

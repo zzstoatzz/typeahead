@@ -2,6 +2,10 @@ export interface Env {
   IMAGE_RENDERER: Fetcher;
   CONTROL_DB: D1Database;
   STATS_DB?: D1Database;
+  /// How long an isolate gathers statistics before it writes them, at most
+  /// 20000: a write must finish within the 30 s a Worker keeps running after
+  /// its response. Unset in production (10 s); tests set 0.
+  STATS_WINDOW_MS?: string;
   CF_VERSION_METADATA?: WorkerVersionMetadata;
   KV: KVNamespace;
   ADMIN_SECRET: string;

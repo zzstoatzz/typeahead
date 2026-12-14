@@ -7,10 +7,12 @@ import { TRAFFIC_SOURCE_WHERE } from "./metrics";
  *  hours of 5-minute buckets, each read a primary-key range on `bucket`/`hour`,
  *  so a short window such as the last hour is current rather than the hour
  *  before. Starting on an hour boundary lets the hourly series swap whole
- *  hours without double counting a partial one. */
+ *  hours without double counting a partial one. The minute before the copy was
+ *  written counts as after it: a count reaches the store some seconds after it
+ *  happened, so a copy made just past the hour may lack the hour's last ones. */
 export function tailStartBucket(materializedAt: number | undefined, now = Date.now()): number {
   const anchor = Math.min(materializedAt ?? now - 3_600_000, now);
-  return Math.floor(anchor / 3_600_000) * 12;
+  return Math.floor((anchor - 60_000) / 3_600_000) * 12;
 }
 
 /** rows at or after `start` (by `key`) come from `live`; older rows stay */

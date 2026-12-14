@@ -4,7 +4,7 @@ import { clientIP, json, html } from "./utils";
 import { materializeStats } from "./stats/enrichment";
 import { recordExclusions, recordSnapshot } from "./stats/corpus";
 import { recordProfile } from "./stats/stats-profile";
-import { endpointLabel, recordRequest, trafficDomain } from "./stats/metrics";
+import { endpointLabel, trafficDomain } from "./stats/metrics";
 import { recordStats, statsDb } from "./stats/stats-store";
 import { controlDb, pruneIndexRequests } from "./control/control-store";
 import { controlHealth, handleControlHealth } from "./control/control-health";
@@ -151,7 +151,7 @@ export default {
           worker_ms: timing.elapsedMs(), rate_limit_ms: timing.rateLimitMs }));
         if (request.method !== "OPTIONS") {
           const domain = trafficDomain(request);
-          recordStats(ctx, env, (store, now) => recordRequest(store, domain, endpoint, status, now));
+          recordStats(ctx, env, (tally, now) => tally.request(domain, endpoint, status, now));
         }
       }
     });

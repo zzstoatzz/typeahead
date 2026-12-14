@@ -42,7 +42,7 @@ function fakeEnv(fields: Omit<Partial<Env>, "KV"> & { KV?: FakeKv }): Env {
 // SAFETY: bun has no `caches` global; the search handler reads only
 // `caches.default.match` and `.put`, which this stub provides.
 const cacheHost = globalThis as { caches?: { default: { match(): Promise<undefined>; put(): Promise<void> } } };
-const ENV = fakeEnv({ STATS_DB: stores.d1 });
+const ENV = fakeEnv({ STATS_DB: stores.d1, STATS_WINDOW_MS: "0" });
 
 // SAFETY: the scheduled handler never reads its event.
 const scheduledEvent = {} as ScheduledEvent;
@@ -234,7 +234,7 @@ test("/stats, /source-icon and the cron's materialization read the statistics da
 test("without the statistics binding /stats and the statistics cron steps fail, and the cron still finishes", async () => {
   const kv = new Map<string, string>();
   const KV = { get: async (key: string) => kv.get(key) ?? null, put: async (key: string, value: string) => { kv.set(key, value); } };
-  const env = fakeEnv({ KV });
+  const env = fakeEnv({ KV, STATS_WINDOW_MS: "0" });
   const { ctx: c, tasks } = ctx();
   await expect(worker.fetch(new Request("https://typeahead.waow.tech/stats"), env, c)).rejects.toThrow("this Worker has no STATS_DB binding");
   await Promise.all(tasks);

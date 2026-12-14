@@ -1,32 +1,3 @@
-import type { SqlDb } from "../db";
-
-/** fire-and-forget: increment 5-min search count + accumulate response time */
-export async function recordMetric(db: SqlDb, ms: number, now = Date.now()): Promise<void> {
-  const bucket = Math.floor(now / 300_000);
-  await db.prepare(
-    `INSERT INTO metrics (hour, searches, total_ms)
-     VALUES (?1, 1, ?2)
-     ON CONFLICT(hour) DO UPDATE SET
-       searches = searches + 1,
-       total_ms = total_ms + ?2`
-  )
-    .bind(bucket, ms)
-    .run();
-}
-
-export async function recordCacheHit(db: SqlDb, ms: number, now = Date.now()): Promise<void> {
-  const bucket = Math.floor(now / 300_000);
-  await db.prepare(
-    `INSERT INTO metrics (hour, cache_hits, cache_ms)
-     VALUES (?1, 1, ?2)
-     ON CONFLICT(hour) DO UPDATE SET
-       cache_hits = cache_hits + 1,
-       cache_ms = cache_ms + ?2`
-  )
-    .bind(bucket, ms)
-    .run();
-}
-
 /** which app a request came from: X-Client > Origin > Referer (self → homepage) > unknown.
  *  X-Client is a raw request header — arbitrary bytes, any length, chosen by
  *  the caller. It gets stored, then rendered on /stats. The renderer escapes
@@ -60,24 +31,6 @@ export function trafficDomain(request: Request): string {
     domain = "unknown";
   }
   return domain;
-}
-
-/** fire-and-forget: increment cumulative hit counter per client identity */
-export async function recordTrafficSource(db: SqlDb, request: Request, now = Date.now()): Promise<void> {
-  const domain = trafficDomain(request);
-  const bucket = Math.floor(now / 300_000);
-  await db.batch([
-    db.prepare(
-      `INSERT INTO traffic_sources (domain, hits)
-       VALUES (?1, 1)
-       ON CONFLICT(domain) DO UPDATE SET hits = hits + 1`
-    ).bind(domain),
-    db.prepare(
-      `INSERT INTO traffic_buckets (bucket, domain, hits)
-       VALUES (?1, ?2, 1)
-       ON CONFLICT(bucket, domain) DO UPDATE SET hits = hits + 1`
-    ).bind(bucket, domain),
-  ]);
 }
 
 /** the label a request is counted under in request_buckets. Coarse on purpose:
@@ -124,24 +77,3 @@ export const TRAFFIC_SOURCE_WHERE = `WHERE domain != 'bench'
        AND domain NOT LIKE '192.168.%'
        AND domain NOT LIKE '10.%.%.%'
        AND domain NOT LIKE '127.%'`;
-
-/** fire-and-forget: one row per 5-min bucket × app × endpoint × status, for
- *  EVERY request the worker answers (not just search cache misses, which is
- *  all traffic_buckets sees). This is the only place non-2xx responses are
- *  counted anywhere we own. */
-export async function recordRequest(
-  db: SqlDb,
-  domain: string,
-  endpoint: string,
-  status: number,
-  now = Date.now(),
-): Promise<void> {
-  const bucket = Math.floor(now / 300_000);
-  await db.prepare(
-    `INSERT INTO request_buckets (bucket, domain, endpoint, status, hits)
-     VALUES (?1, ?2, ?3, ?4, 1)
-     ON CONFLICT(bucket, domain, endpoint, status) DO UPDATE SET hits = hits + 1`
-  )
-    .bind(bucket, domain, endpoint, status)
-    .run();
-}

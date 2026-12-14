@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { endpointLabel, recordRequest, trafficDomain } from "./metrics";
+import { endpointLabel, TRAFFIC_SOURCE_WHERE, trafficDomain } from "./metrics";
 
 // request_buckets is keyed by (bucket, domain, endpoint, status). Its row count
 // is bounded only because endpoint is a FIXED label set: every path that is not
@@ -42,35 +42,20 @@ test("trafficDomain: X-Client > Origin > Referer(self→homepage) > unknown; non
   expect(at({ Origin: "not a url" })).toBe("unknown");
 });
 
-test("recordRequest: one UPSERT keyed by the full (bucket, domain, endpoint, status)", async () => {
-  const calls: { sql: string; binds: any[] }[] = [];
-  const db: any = {
-    prepare(sql: string) {
-      const s: any = { bind(...a: any[]) { s.binds = a; return s; }, async run() { calls.push({ sql, binds: s.binds }); return { meta: { changes: 1 } }; } };
-      return s;
-    },
-  };
-  const now = Date.UTC(2026, 10, 10, 18, 4, 59);
-  await recordRequest(db, "northsky.app", "search", 429, now);
-  expect(calls).toHaveLength(1);
-  expect(calls[0].sql).toMatch(/INSERT INTO request_buckets/);
-  expect(calls[0].sql).toMatch(/ON CONFLICT\(bucket, domain, endpoint, status\)/);
-  expect(calls[0].binds.slice(1)).toEqual(["northsky.app", "search", 429]);
-  expect(calls[0].binds[0] * 300_000).toBe(Date.UTC(2026, 10, 10, 18, 0, 0));
-});
-
 test("smoke testing remains recorded but does not count as an app", async () => {
   const { statsStores } = await import("./stats-d1-fixture");
-  const { recordTrafficSource, TRAFFIC_SOURCE_WHERE } = await import("./metrics");
+  const { StatsTally } = await import("./stats-tally");
   const { db, dispose } = await statsStores();
   try {
+    const tally = new StatsTally();
     for (const domain of ["smoke-testing", "community-smoke-test", "real-app.example"]) {
       const request = new Request("https://typeahead.waow.tech/xrpc/tech.waow.typeahead.searchActors?q=nate", { headers: { "X-Client": domain } });
       expect(trafficDomain(request)).toBe(domain);
-      await recordTrafficSource(db, request);
-      await recordRequest(db, domain, "search", 200);
-      await recordRequest(db, domain, "search", 503);
+      tally.search(trafficDomain(request), 1, "engine", Date.now());
+      tally.request(domain, "search", 200, Date.now());
+      tally.request(domain, "search", 503, Date.now());
     }
+    await tally.write(db);
     const visible = await db.prepare(`SELECT domain FROM traffic_sources ${TRAFFIC_SOURCE_WHERE}`).all<{ domain: string }>();
     expect(visible.results.map((row) => row.domain)).toEqual(["real-app.example"]);
     expect(await db.prepare("SELECT sum(hits) AS hits FROM request_buckets").first<{ hits: number }>()).toEqual({ hits: 6 });

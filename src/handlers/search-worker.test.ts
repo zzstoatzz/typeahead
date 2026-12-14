@@ -13,7 +13,7 @@ test("workerd search forwards acknowledged scopes, separates edge cache and answ
   const built = await Bun.build({ entrypoints: [entry], target: "browser" });
   if (!built.success) throw new Error(built.logs.join("\n"));
   const mf = new Miniflare({ workers: [
-    { name: "public", modules: true, script: await built.outputs[0].text(), compatibilityDate: "2026-10-29", d1Databases: ["STATS_DB"], bindings: { SEARCH_BACKEND_URL: "https://backend.test" }, serviceBindings: { SEARCH_TRANSPORT: "engine" }, outboundService: "bluesky" },
+    { name: "public", modules: true, script: await built.outputs[0].text(), compatibilityDate: "2026-10-29", d1Databases: ["STATS_DB"], bindings: { SEARCH_BACKEND_URL: "https://backend.test", STATS_WINDOW_MS: "0" }, serviceBindings: { SEARCH_TRANSPORT: "engine" }, outboundService: "bluesky" },
     { name: "engine", modules: true, script: `let calls=0,flaky=0;export default {async fetch(r){calls++;const p=new URL(r.url).searchParams;const q=p.get('q');if(q==='slow')await new Promise(resolve=>setTimeout(resolve,10000));if(q==='flaky'&&flaky++===0)return Response.json({error:'down'},{status:503});if(q==='bad')return Response.json({error:'internal details not public'},{status:400});if(q==='leaky')return Response.json({error:'panicked at src/engine.rs:12 /data/secret'},{status:500});if(q==='down')return Response.json({error:'SearchBudgetExceeded'},{status:503});if(q==='empty')return Response.json({actors:[]});if(q==='identity')return Response.json({actors:[{did:'did:plc:invalid',handle:'handle.invalid'},{did:'did:plc:visible',handle:'visible.test'}]});if(q==='broken')return new Response('badjson');if(q==='missing')return Response.json({error:'not-an-actors-envelope'});if(q==='duplicate')return Response.json({actors:[{did:'did:plc:duplicate',handle:'a.test'},{did:'did:plc:duplicate',handle:'b.test'}]});const h=new Headers({'Content-Type':'application/json','Server-Timing':'engine;dur=1.25, transport_total;dur=4, transport_route;dur=2, secret;dur=9'});if(q!=='legacy'){if(p.has('pds'))h.set('X-Typeahead-Pds',p.get('pds'));if(p.has('prefer_pds')){h.set('X-Typeahead-Prefer-Pds',p.get('prefer_pds'));h.set('X-Typeahead-Preference',p.get('preference'));if(p.has('boost')){const b=new DataView(new ArrayBuffer(4));b.setFloat32(0,Number(p.get('boost')));h.set('X-Typeahead-Boost',q==='badack'?'00000000':b.getUint32(0).toString(16).padStart(8,'0'));}}}return new Response(JSON.stringify({actors:[{did:'did:plc:fixture',handle:'fixture.test',displayName:JSON.stringify({q,limit:p.get('limit'),pds:p.get('pds'),preferred:p.get('prefer_pds'),mode:p.get('preference'),boost:p.get('boost'),calls})}]}),{headers:h});}}` },
     { name: "bluesky", modules: true, script: `export default {fetch(r){return Response.json({actors:[{did:'did:plc:fallback',handle:'fallback.test'}]});}}` },
   ] });
@@ -82,6 +82,8 @@ test("workerd search forwards acknowledged scopes, separates edge cache and answ
     let totals = await counted();
     for (let attempt = 0; attempt < 50 && totals.searches !== totals.attributed; attempt++) { await Bun.sleep(20); totals = await counted(); }
     expect(totals.cacheHits).toBeGreaterThan(0);
+    // the search that ran out its 3 s budget is in the time spent
+    expect((await db.prepare("SELECT sum(total_ms) AS ms FROM metrics").first<{ ms: number }>())!.ms).toBeGreaterThan(2500);
     expect(totals.attributed).toBe(totals.searches);
   } finally { await mf.dispose(); await rm(directory, { recursive: true, force: true }); }
 }, 30000);

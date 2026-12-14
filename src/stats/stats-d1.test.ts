@@ -3,10 +3,10 @@ import { rowsAs } from "../db";
 import { materializeStats, readRequestPayload, readStatsPayload, writeSnapshot, type RequestPayload, type StatsPayload } from "./enrichment";
 import { knownSource } from "../handlers/source-icon";
 import { statsBody } from "../handlers/stats";
-import { recordCacheHit, recordMetric, recordRequest, recordTrafficSource } from "./metrics";
 import { PROFILE_KEY, parseProfile, recordProfile } from "./stats-profile";
 import { STATS_TABLES, collectingCtx, statsStores } from "./stats-d1-fixture";
 import { recordStats, writeStats } from "./stats-store";
+import { StatsTally } from "./stats-tally";
 import { sourceQueries, tailQueries } from "./stats-tail";
 
 // each test fills a workerd-backed D1, which a loaded machine makes slow
@@ -57,17 +57,18 @@ test("the migrations define the statistics tables and seed the actor counter", a
 test("every statistics statement runs against the migrated database", async () => {
   const now = Date.now();
   const bucket = Math.floor(now / 300_000);
-  const search = (client: string) =>
-    new Request("https://typeahead.waow.tech/xrpc/tech.waow.typeahead.searchActors?q=nate", { headers: { "X-Client": client } });
 
   for (let i = 0; i < 2; i++) {
-    await recordRequest(db, "plyr.fm", "search", 200, now);
-    await recordMetric(db, 12.5, now);
-    await recordCacheHit(db, 1.5, now);
-    await recordTrafficSource(db, search("plyr.fm"), now);
+    const tally = new StatsTally();
+    tally.request("plyr.fm", "search", 200, now);
+    tally.search("plyr.fm", 12.5, "engine", now);
+    tally.search("plyr.fm", 1.5, "cache", now);
+    await tally.write(db);
   }
-  await recordRequest(db, "plyr.fm", "search", 503, now);
-  await recordTrafficSource(db, search("smoke-testing"), now);
+  const tally = new StatsTally();
+  tally.request("plyr.fm", "search", 503, now);
+  tally.search("smoke-testing", 0, "engine", now);
+  await tally.write(db);
   // nothing in the Worker writes actor deltas; the rows the table holds are still read
   await db.prepare("INSERT INTO actor_deltas (bucket, actors_delta, handles_delta, avatars_delta) VALUES (?1, 5, 0, 0)").bind(bucket).run();
   await writeSnapshot(db, { hour: Math.floor(now / 3_600_000), total: 90, with_handles: 80, with_avatars: 70, hidden: 10 });
@@ -91,20 +92,20 @@ test("every statistics statement runs against the migrated database", async () =
   await materializeStats(db, { KV: kv });
 
   expect(storedJson("stats_data")).toMatchObject({
-    metrics: [{ hour: bucket, searches: 2, total_ms: 25, cache_hits: 2, cache_ms: 3 }],
+    metrics: [{ hour: bucket, searches: 3, total_ms: 25, cache_hits: 2, cache_ms: 3 }],
     snapshots: [{ hour: Math.floor(now / 3_600_000), total: 95, with_handles: 80, with_avatars: 70, hidden: 5 }],
     deltas: [{ bucket, actors_delta: 5, handles_delta: 0, avatars_delta: 0 }],
     traffic_series: [
-      { hour: Math.floor(bucket / 12), domain: "plyr.fm", hits: 2 },
+      { hour: Math.floor(bucket / 12), domain: "plyr.fm", hits: 4 },
       { hour: Math.floor(bucket / 12), domain: "smoke-testing", hits: 1 },
     ],
     traffic_series_5m: [
-      { bucket, domain: "plyr.fm", hits: 2 },
+      { bucket, domain: "plyr.fm", hits: 4 },
       { bucket, domain: "smoke-testing", hits: 1 },
     ],
     traffic_daily: [
       { day: Math.floor(old / 288), domain: "plyr.fm", hits: 7 },
-      { day: Math.floor(bucket / 288), domain: "plyr.fm", hits: 2 },
+      { day: Math.floor(bucket / 288), domain: "plyr.fm", hits: 4 },
       { day: Math.floor(bucket / 288), domain: "smoke-testing", hits: 1 },
     ],
     traffic_sources_total: 1,
@@ -143,8 +144,8 @@ test("every statistics statement runs against the migrated database", async () =
     ...sourceQueries(db),
     ...tailQueries(db, bucket, bucket),
   ], "read");
-  expect(sources.results).toEqual([{ domain: "plyr.fm", hits: 2 }]);
-  expect(sourceTotals.results).toEqual([{ domains: 1, hits: 2 }]);
+  expect(sources.results).toEqual([{ domain: "plyr.fm", hits: 4 }]);
+  expect(sourceTotals.results).toEqual([{ domains: 1, hits: 4 }]);
   expect(metricsTail.results).toHaveLength(1);
   expect(traffic5m.results).toHaveLength(2);
   expect(trafficHour.results).toHaveLength(2);
@@ -175,19 +176,16 @@ const VIEWS = [
 test("the page shows what the cron materialized and, live, what was recorded after it", async () => {
   for (const table of STATS_TABLES.filter((name) => name !== "counters")) await db.prepare(`DELETE FROM ${table}`).run();
   const NOW = Date.UTC(2026, 10, 12, 15, 7, 0);
-  const env = { STATS_DB: d1 };
-  const from = (client: string) =>
-    new Request("https://typeahead.waow.tech/xrpc/tech.waow.typeahead.searchActors?q=nate", { headers: { "X-Client": client } });
+  const env = { STATS_DB: d1, STATS_WINDOW_MS: "0" };
 
   // two days of traffic through the writers the Worker uses
   for (let age = 0; age < 40; age++) {
     setSystemTime(new Date(NOW - age * 71 * 60_000));
     const { ctx, tasks } = collectingCtx();
     const client = age % 3 === 0 ? "plyr.fm" : "leaflet.pub";
-    recordStats(ctx, env, (store, now) => recordRequest(store, client, "search", age % 7 === 0 ? 503 : 200, now));
-    recordStats(ctx, env, (store, now) => recordMetric(store, 10.1 + age * 0.3, now));
-    recordStats(ctx, env, (store, now) => recordCacheHit(store, 0.7, now));
-    recordStats(ctx, env, (store, now) => recordTrafficSource(store, from(client), now));
+    recordStats(ctx, env, (tally, now) => tally.request(client, "search", age % 7 === 0 ? 503 : 200, now));
+    recordStats(ctx, env, (tally, now) => tally.search(client, 10.1 + age * 0.3, "engine", now));
+    recordStats(ctx, env, (tally, now) => tally.search(client, 0.7, "cache", now));
     await Promise.all(tasks);
     await writeStats(env, (store, now) =>
       writeSnapshot(store, { hour: Math.floor(now / 3_600_000), total: 9000 - age, with_handles: 8000 - age, with_avatars: 7000 - age, hidden: 10 }));
@@ -210,8 +208,8 @@ test("the page shows what the cron materialized and, live, what was recorded aft
   // traffic after the cron ran is not in KV: the page reads it from the store
   setSystemTime(new Date(NOW + 4 * 60_000));
   const { ctx, tasks } = collectingCtx();
-  recordStats(ctx, env, (store, now) => recordTrafficSource(store, from("after-the-cron.example"), now));
-  recordStats(ctx, env, (store, now) => recordRequest(store, "after-the-cron.example", "search", 200, now));
+  recordStats(ctx, env, (tally, now) => tally.search("after-the-cron.example", 1, "engine", now));
+  recordStats(ctx, env, (tally, now) => tally.request("after-the-cron.example", "search", 200, now));
   await Promise.all(tasks);
 
   for (const view of VIEWS) {

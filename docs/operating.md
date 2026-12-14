@@ -567,8 +567,14 @@ wrong.
   it reads all 90 days. `rebuilt_at` in the `stats_data` and `request_data`
   keys says when that last happened.
 - Statistics are written to and read from the `typeahead-stats` D1 database.
-  A failed write is logged as `stats_write_failed` and does not fail the
-  request.
+  Each Worker isolate gathers its counts in memory and writes them together
+  about 10 seconds after the first one, so the database sees one call per
+  active isolate per window and `/stats` runs about 10 seconds behind.
+  Counts keep the time they happened. A failed write does not fail a request:
+  it is logged as `stats_write_failed`, with the answers and searches it left
+  uncounted in `lost`. An isolate evicted before its write, or a write that
+  hangs past the 30 seconds a Worker has after its response, loses its counts
+  without that line.
 - Traffic sent with `X-Client: smoke-testing` stays in the totals and is left
   out of the app list.
 

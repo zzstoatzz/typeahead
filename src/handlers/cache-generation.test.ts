@@ -12,7 +12,7 @@ test("workerd cache generations isolate promotion and rollback without backend w
   const built = await Bun.build({ entrypoints: [entry], target: "browser" });
   if (!built.success) throw new Error(built.logs.join("\n"));
   const mf = new Miniflare({ workers: [
-    { name: "public", modules: true, script: await built.outputs[0].text(), compatibilityDate: "2026-10-29", d1Databases: ["STATS_DB"], bindings: { SEARCH_BACKEND_URL: "https://fixture-engine.test" }, serviceBindings: { SEARCH_TRANSPORT: "engine" } },
+    { name: "public", modules: true, script: await built.outputs[0].text(), compatibilityDate: "2026-10-29", d1Databases: ["STATS_DB"], bindings: { SEARCH_BACKEND_URL: "https://fixture-engine.test", STATS_WINDOW_MS: "0" }, serviceBindings: { SEARCH_TRANSPORT: "engine" } },
     { name: "engine", modules: true, script: `let slot='a',calls=0;export default{fetch(r){const u=new URL(r.url);if(u.pathname==='/__fixture/control'){if(u.searchParams.has('slot'))slot=u.searchParams.get('slot');return Response.json({slot,calls})}calls++;const headers=new Headers({'Content-Type':'application/json'});if(u.searchParams.get('q')!=='unidentified'){headers.set('X-Typeahead-Engine','tantivy');headers.set('X-Typeahead-Format','tantivy-0.27-f32-did-expiry-v4');headers.set('X-Typeahead-Build','b1792908655-slot-'+slot)}return Response.json({actors:[{did:'did:plc:fixture',handle:'slot-'+slot+'.test'}]},{headers})}}` },
   ] });
   const request = (generation?: string, q = "same") => mf.dispatchFetch(`https://public.test/search?q=${q}`, { headers: generation === undefined ? {} : { "X-Fixture-Generation": generation } });
