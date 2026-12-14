@@ -159,6 +159,8 @@ fn heartbeat(owner: *Owner) void {
         span.setAttribute("level0_tables", stats.levels[0].tables);
         span.setAttribute("table_bytes", stats.table_bytes);
         span.setAttribute("resident_metadata_bytes", stats.resident_metadata_bytes);
+        span.setAttribute("memtable_bytes", stats.memtable_bytes);
+        span.setAttribute("unflushed_segments", stats.unflushed_segments);
         span.setAttribute("stalls", stats.stalls.count);
         span.setAttribute("stall_ms", stats.stalls.total_ns / std.time.ns_per_ms);
         span.setAttribute("compactions", stats.compactions);
@@ -197,7 +199,14 @@ fn heartbeat(owner: *Owner) void {
     }
     span.setAttribute("control_misconfigured", self.config.control == .misconfigured);
     span.setAttribute("last_commit_at", c.last_commit_at.load(.monotonic));
+    const held = http.memoryBody(self.bridge_reader, self.reader.load(.acquire));
     span.setAttribute("rss_kb", ingest.getRssKB());
+    span.setAttribute("rss_anon_kb", held.rss_anon_kb);
+    span.setAttribute("heap_requested_bytes", held.heap_requested_bytes);
+    span.setAttribute("heap_small_bytes", held.heap_small_bytes);
+    span.setAttribute("heap_large_bytes", held.heap_large_bytes);
+    span.setAttribute("bridge_metadata_bytes", held.bridge_metadata_bytes);
+    span.setAttribute("reads_metadata_bytes", held.reads_metadata_bytes);
     span.setAttribute("mem_available_kb", ingest.getMemAvailableKB());
 }
 
@@ -219,6 +228,8 @@ const Role = struct {
     resolver: identity.Resolver,
     work: identity_work.Work,
     bridge: ?*bridge_mod.Bridge = null,
+    /// The handle the bridge reads through.
+    bridge_reader: ?*store_mod.Reader = null,
     enricher: ?*enrich.Enricher = null,
     controller: ?*control.Controller = null,
     bridge_stop: std.atomic.Value(bool) = .init(false),
@@ -324,6 +335,7 @@ fn serveOne(self: *Role, stream: Io.net.Stream) void {
         .labels_ignored = &self.labels.ignored,
         .read_secret = self.config.read_secret,
         .bridge = self.bridge,
+        .bridge_reader = self.bridge_reader,
         .enricher = self.enricher,
         .control = self.controller,
         .control_problem = switch (self.config.control) {
@@ -426,6 +438,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, listener: *Io.net.Server, confi
         };
         bridge = bridge_mod.Bridge.init(allocator, io, .{ .source_id = index.source_id, .adopt_foreign_cursor = index.adopt_cursor, .poll_interval_ms = index.push_interval_ms, .resync_after = index.resync_after, .relay_event_at = &self.intake.signals.source_event_at }, bridge_source.interface(), bridge_endpoint.transport());
         self.bridge = &bridge;
+        self.bridge_reader = bridge_source.reader;
     }
     defer if (config.index != null) {
         bridge.deinit();

@@ -2,6 +2,7 @@ const std = @import("std");
 const mem = std.mem;
 const logfire = @import("logfire");
 const log_route = @import("log_route.zig");
+const memory = @import("memory.zig");
 const fatal = @import("fatal.zig");
 const store_role = @import("store_process/role.zig");
 
@@ -38,7 +39,7 @@ fn cGetenv(name: [*:0]const u8) ?[]const u8 {
 }
 
 pub fn main() !void {
-    const allocator = std.heap.smp_allocator;
+    const allocator = memory.allocator;
     app_threaded_io = std.Io.Threaded.init(allocator, .{
         .stack_size = 8 * 1024 * 1024, // 8MB (default 16MB is wasteful on 256MB VM)
         .async_limit = std.Io.Limit.limited(8),

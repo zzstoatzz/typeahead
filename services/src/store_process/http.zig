@@ -21,6 +21,7 @@ const std = @import("std");
 const authority = @import("authority_score.zig");
 const store_mod = @import("../store/root.zig");
 const ingest = @import("../ingest.zig");
+const memory = @import("../memory.zig");
 const identity = @import("../identity.zig");
 const plc_tail = @import("../plc_tail.zig");
 const label_tail = @import("../label_tail.zig");
@@ -83,11 +84,39 @@ pub const ActorBody = struct {
 pub const ConsumerBody = struct { name: []const u8, position: u64, seen_at: u64 };
 pub const LevelBody = struct { tables: usize, bytes: u64 };
 
+/// What the process holds. `store.resident_metadata_bytes` is the writer's
+/// copy of the table metadata; the two other handles on the store keep one
+/// each.
+pub const MemoryBody = struct {
+    rss_anon_kb: u64,
+    /// The live heap: the bytes asked for, then the slots and the pages that
+    /// hold them (`memory.Heap`).
+    heap_requested_bytes: u64,
+    heap_small_bytes: u64,
+    heap_large_bytes: u64,
+    /// 0 while the handle is not open.
+    bridge_metadata_bytes: u64,
+    reads_metadata_bytes: u64,
+};
+
+pub fn memoryBody(bridge_reader: ?*const store_mod.Reader, reader: ?*const store_mod.Reader) MemoryBody {
+    const heap = memory.heap();
+    return .{
+        .rss_anon_kb = ingest.getRssAnonKB(),
+        .heap_requested_bytes = heap.requested_bytes,
+        .heap_small_bytes = heap.small_bytes,
+        .heap_large_bytes = heap.large_bytes,
+        .bridge_metadata_bytes = if (bridge_reader) |r| load(&r.metadata_bytes) else 0,
+        .reads_metadata_bytes = if (reader) |r| load(&r.metadata_bytes) else 0,
+    };
+}
+
 pub const HealthBody = struct {
     statistics_version: u32 = 1,
     status: []const u8 = "ok",
     role: []const u8 = "store",
     rss_kb: u64,
+    memory: MemoryBody,
     relay: struct {
         /// The relay seq stored with the data it covers.
         cursor: ?u64 = null,
@@ -413,6 +442,8 @@ pub const Context = struct {
     labels_ignored: *const std.atomic.Value(u64),
     read_secret: ?[]const u8,
     bridge: ?*Bridge = null,
+    /// The handle the bridge reads through.
+    bridge_reader: ?*store_mod.Reader = null,
     enricher: ?*enrich.Enricher = null,
     control: ?*control.Controller = null,
     /// Why the control loop is not running although it was asked for.
@@ -447,6 +478,7 @@ pub fn healthBody(ctx: *const Context, arena: Allocator) !HealthBody {
     const reactivated = load(&c.actors_reactivated);
     return .{
         .rss_kb = ingest.getRssKB(),
+        .memory = memoryBody(ctx.bridge_reader, ctx.reader),
         .relay = .{
             .cursor = health.cursors.relay,
             .handed_cursor = load(&ctx.intake.handed_cursor),
