@@ -138,7 +138,9 @@ Public GET routes:
 - `/debug/search`, using the same matching/ranking path
 - `/health`: liveness plus truthful readiness, watermark lag and build metadata
 - `/ready`: readiness status
-- `/index/status` and `/index-status`: committed generation/source/cursor metadata
+- `/index/status` and `/index-status`: committed generation/source/cursor
+  metadata, and `memory`, the last sample of what the process holds (null off
+  Linux with glibc). It is taken once a minute, never by a request
 - `/actors?actor=<did or handle>`, the parameter up to 25 times: the stored
   fields of each live document under their stored names, with `hidden` (the
   moderation decision a search would make now) and `hidden_stored`. In the

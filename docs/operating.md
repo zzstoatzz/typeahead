@@ -708,6 +708,12 @@ include `control_age_seconds`, the time since the slot last reached the
 Worker for policy. Above 300, a policy change made now is not in force on that
 slot; search is unaffected.
 
+The engine prints a `memory` line to `fly logs` once a minute and repeats the
+last one as `memory` in `/index/status`. `malloc_in_use_bytes` climbing is
+memory the engine holds. `malloc_free_bytes` is memory it freed and malloc
+kept, in `malloc_free_chunks` pieces. `sample_us` is what the count cost, which
+grows with the number of pieces; malloc's locks are held for part of it.
+
 ## When search is down
 
 When the serving slot fails, times out or answers badly, the Worker retries it

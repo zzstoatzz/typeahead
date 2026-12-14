@@ -1,5 +1,6 @@
 pub mod actor;
 pub mod engine;
+pub mod memory;
 pub mod moderation;
 pub mod normalizer;
 pub mod server;
