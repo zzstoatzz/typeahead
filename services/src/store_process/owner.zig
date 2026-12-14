@@ -30,7 +30,8 @@
 //! - Readers on other threads (the HTTP surface, the index bridge) take
 //!   `store_lock` through `acquire`. The owner holds that lock for a whole
 //!   commit and for each housekeeping step, so a reader sees whole commits
-//!   only and waits at most one commit or one bounded step.
+//!   only. The lock is not fair, so before each turn the owner gives
+//!   waiting readers a few milliseconds to take it (`yieldToReaders`).
 //! - A commit that fails leaves the store handle unusable. The owner closes
 //!   and reopens it and applies the same submissions again, which is safe
 //!   because every change is idempotent to replay; after
@@ -54,6 +55,10 @@ const scan = store_mod.scan;
 
 const log = std.log.scoped(.store_owner);
 const progress = std.log.scoped(log_route.flush_scope);
+
+/// How many milliseconds one turn waits for readers at most, so a steady
+/// stream of them cannot stop the owner.
+const max_yields = 5;
 
 pub const Clock = struct {
     context: ?*anyopaque = null,
@@ -336,6 +341,8 @@ pub const Owner = struct {
     store_lock: Io.Mutex = .init,
     store: *Store,
     opened: bool = true,
+    /// Readers in `acquire` without the lock yet.
+    readers_waiting: std.atomic.Value(u32) = .init(0),
 
     queue_lock: Io.Mutex = .init,
     queue_changed: Io.Condition = .init,
@@ -473,7 +480,9 @@ pub const Owner = struct {
     /// The store, for reading only, until `release`. Blocks the owner, so
     /// read and let go.
     pub fn acquire(self: *Owner) !*Store {
+        _ = self.readers_waiting.fetchAdd(1, .monotonic);
         self.store_lock.lockUncancelable(self.io);
+        _ = self.readers_waiting.fetchSub(1, .monotonic);
         if (!self.opened) {
             self.store_lock.unlock(self.io);
             return error.StoreBroken;
@@ -540,6 +549,16 @@ pub const Owner = struct {
         return self.stopped;
     }
 
+    /// Called without `store_lock`, before the owner takes it. The lock is
+    /// not fair, and an owner with work queued wants it back at once, so a
+    /// reader woken by the last unlock would lose it turn after turn.
+    fn yieldToReaders(self: *Owner) void {
+        for (0..max_yields) |_| {
+            if (self.readers_waiting.load(.monotonic) == 0) return;
+            self.io.sleep(.fromMilliseconds(1), .awake) catch return;
+        }
+    }
+
     /// One turn: commit what is queued, unless the store is stalled, then
     /// housekeeping. Returns how many submissions were committed.
     pub fn turn(self: *Owner, wait_ms: u64) usize {
@@ -548,6 +567,7 @@ pub const Owner = struct {
             _ = self.counters.stall_turns.fetchAdd(1, .monotonic);
         } else self.take(wait_ms);
 
+        self.yieldToReaders();
         self.store_lock.lockUncancelable(self.io);
         defer self.store_lock.unlock(self.io);
         const taken = self.group.items.len;

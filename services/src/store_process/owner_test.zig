@@ -518,3 +518,27 @@ test "a queueing reverify sweep waits on the identity backlog and queues only ne
     try testing.expect((try f.actor(reverify_dids[0])).?.identity_due != 0);
     for (reverify_dids[1..]) |did| try testing.expectEqual(@as(u64, 0), (try f.actor(did)).?.identity_due);
 }
+
+/// Keeps every turn busy for a moment, so the owner is always about to take
+/// the store's lock again, as it is behind a full queue.
+fn busy(_: ?*anyopaque, _: *Store) anyerror!maintain.Pressure {
+    testing.io.sleep(.fromMilliseconds(2), .awake) catch {};
+    return .stalled;
+}
+
+test "a reader gets the store within a few turns of an owner that never rests" {
+    const f = try Fixture.create(.{ .maintenance = .{ .step = busy } });
+    defer f.destroy();
+    var running = try harness.Running.start(f);
+    defer running.stop();
+    while (f.owner.counters.stall_turns.load(.monotonic) == 0) try testing.io.sleep(.fromMilliseconds(1), .awake);
+    var longest: u64 = 0;
+    for (0..40) |_| {
+        const before = f.owner.counters.stall_turns.load(.monotonic);
+        _ = try f.owner.acquire();
+        const after = f.owner.counters.stall_turns.load(.monotonic);
+        f.owner.release();
+        longest = @max(longest, after - before);
+    }
+    try testing.expect(longest <= 10);
+}
