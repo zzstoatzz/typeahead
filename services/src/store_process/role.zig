@@ -280,8 +280,9 @@ const Role = struct {
         }
     }
 
-    /// Answer `stream` on a thread of its own, so a read waiting for the
-    /// store, or a client that sends nothing, never holds `/health` back.
+    /// Answer `stream` on a thread of its own, so that a read waiting for the
+    /// store, or a client that sends nothing, does not hold `/health` back
+    /// while fewer than `max_connections` are open.
     fn accept(self: *Role, connections: *Io.Group, stream: Io.net.Stream) void {
         if (self.connected.fetchAdd(1, .monotonic) < max_connections) {
             if (connections.concurrent(self.io, connection, .{ self, stream })) |_| return else |_| {}
