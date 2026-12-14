@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const store_mod = @import("../store/root.zig");
 const http = @import("http.zig");
 const intake_mod = @import("intake.zig");
@@ -137,4 +138,7 @@ test "health carries the store's numbers" {
     try testing.expect(body.store.levels.len > 0);
     try testing.expect(body.store.disk_bytes == null and body.store.disk_files == null);
     try testing.expect(!body.store.stalled);
+    try testing.expectEqual(surface.reader.?.metadata_bytes.load(.monotonic), body.memory.reads_metadata_bytes);
+    try testing.expectEqual(@as(u64, 0), body.memory.bridge_metadata_bytes);
+    if (builtin.os.tag == .linux) try testing.expect(body.memory.rss_anon_kb > 0);
 }

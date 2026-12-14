@@ -693,7 +693,7 @@ Each posts once when it starts matching and once when it stops.
 | --- | --- | --- |
 | store slot heartbeat missing or relay stalled (one per slot) | no `store.heartbeat` from that slot for 15 minutes, or its newest relay event is over 15 minutes old | read `fly logs` and the store's `/health`; if the slot is serving and does not recover, [fail over](#fail-over) |
 | index behind its store for 15 min (one per slot) | every heartbeat in 15 minutes reported `bridge_lag` over 100 changes: the engine is not taking the store's changes. Expected on a standby during a resync or a bulk removal | check the slot's memory and `fly logs`; if it is serving, [fail over](#fail-over) |
-| slot low on memory (one per slot) | every heartbeat in 30 minutes reported `mem_available_kb` under 400,000, against 1.1 to 1.2 GB on a healthy slot. `mem_available_kb` is the machine's `MemAvailable`: store, engine and page cache | find the process holding it; if the slot is serving, flip to a fit standby before restarting it |
+| slot low on memory (one per slot) | every heartbeat in 30 minutes reported `mem_available_kb` under 400,000, against 1.1 to 1.2 GB on a healthy slot. `mem_available_kb` is the machine's `MemAvailable`: store, engine and page cache | find the process holding it: `rss_anon_kb` in the heartbeat for the store, `memory` in `/index/status` for the engine; if the slot is serving, flip to a fit standby before restarting it |
 | search unavailable | 10 or more sampled `search.unavailable` spans in 30 minutes: the serving slot is failing and searches answer 503. `typeahead.search_failure` names the engine's error | read `/health/freshness`; [fail over](#fail-over) if the standby is fit |
 | cold search slow | the median sampled `search.transport.headers` is over 180 ms across 4 hours, against 90 to 120 ms normally. Checked hourly; it is the early warning, not the outage | check memory and engine uptime on the serving slot; flip to a fit standby if it is faster |
 | telemetry volume exceeds 50,000 records in 15 minutes | something is logging in a loop | find the source and stop it |
@@ -707,6 +707,22 @@ The store process sends one `store.heartbeat` span a minute. Its attributes
 include `control_age_seconds`, the time since the slot last reached the
 Worker for policy. Above 300, a policy change made now is not in force on that
 slot; search is unaffected.
+
+The same span says what the store process holds in memory, for telling a leak
+from memory that was freed and kept:
+
+| attribute | holds |
+| --- | --- |
+| `rss_anon_kb` | resident memory no file backs; `rss_kb` also counts mapped files |
+| `heap_requested_bytes` | allocated and not freed, as asked for |
+| `heap_small_bytes`, `heap_large_bytes` | the same allocations as the slots and pages that hold them |
+| `memtable_bytes`, `unflushed_segments` | writes not yet in a table |
+| `resident_metadata_bytes`, `bridge_metadata_bytes`, `reads_metadata_bytes` | the table metadata each of the three store handles keeps: the writer, the index bridge and `/store/*` |
+
+If `heap_requested_bytes` climbs with `rss_anon_kb`, something holds the
+memory. If it stays level, compare `rss_anon_kb` with `heap_small_bytes` plus
+`heap_large_bytes`: the rest is freed slots, thread stacks and what is
+allocated outside the store's allocator, such as telemetry.
 
 The engine prints a `memory` line to `fly logs` once a minute and repeats the
 last one as `memory` in `/index/status`. `malloc_in_use_bytes` climbing is
@@ -814,6 +830,7 @@ under `store` and `queues` are refreshed once a minute.
 | block | holds |
 | --- | --- |
 | `store` | maintained table bytes and storage metadata; last commit |
+| `memory` | what the process holds now, under the names the heartbeat uses |
 | `queues` | in-memory writes waiting; the profile refresh queue's oldest due time, for accounts with no score, which go first (`refresh_unscored_since`), and for the rest (`refresh_due_since`), and how many accounts entered and left it since the store opened; identity/refresh/tombstone totals unavailable |
 | `enrichment` | the profile refresh loop: pacing, completed, retried, not found, rate-limited, and any pause in force |
 | `control` | the policy revision held, when the Worker last confirmed it, the last index request taken, failures by kind, and `age_seconds` |
