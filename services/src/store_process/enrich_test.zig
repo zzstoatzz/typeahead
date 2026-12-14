@@ -443,11 +443,9 @@ test "handle disagreements queue no more identity work than the backlog limit, a
     try testing.expectEqual(@as(u64, 11), rig.load(&rig.enricher.stats.handle_deferred));
     try testing.expectEqual(@as(u64, 3), rig.load(&rig.enricher.stats.handle_settled));
 
-    const reader = try store_mod.Reader.open(testing.allocator, testing.io, rig.f.tmp.dir, "store", rig.f.owner.options.store.layout);
-    defer reader.close();
     var signals: @import("intake.zig").Signals = .{};
     var ignored: std.atomic.Value(u64) = .init(0);
-    const context: http.Context = .{ .owner = rig.f.owner, .reader = reader, .intake = &signals, .labels_ignored = &ignored, .read_secret = null, .enricher = &rig.enricher };
+    const context: http.Context = .{ .owner = rig.f.owner, .intake = &signals, .labels_ignored = &ignored, .read_secret = null, .enricher = &rig.enricher };
     const a = rig.f.arena.allocator();
     const response = try http.respond(&context, a, .GET, "/health", null);
     const body = try std.json.parseFromSliceLeaky(http.HealthBody, a, response.body, .{ .ignore_unknown_fields = true });
@@ -693,11 +691,9 @@ test "health reports progress without scanning for queue or corpus totals" {
     rig.f.advance(61);
     _ = rig.f.owner.turn(0);
 
-    const reader = try store_mod.Reader.open(testing.allocator, testing.io, rig.f.tmp.dir, "store", rig.f.owner.options.store.layout);
-    defer reader.close();
     var signals: @import("intake.zig").Signals = .{};
     var ignored: std.atomic.Value(u64) = .init(0);
-    const context: http.Context = .{ .owner = rig.f.owner, .reader = reader, .intake = &signals, .labels_ignored = &ignored, .read_secret = null, .enricher = &rig.enricher };
+    const context: http.Context = .{ .owner = rig.f.owner, .intake = &signals, .labels_ignored = &ignored, .read_secret = null, .enricher = &rig.enricher };
     const response = try http.respond(&context, a, .GET, "/health", null);
     const body = try std.json.parseFromSliceLeaky(http.HealthBody, a, response.body, .{ .ignore_unknown_fields = true });
 

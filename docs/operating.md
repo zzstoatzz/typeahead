@@ -717,7 +717,7 @@ from memory that was freed and kept:
 | `heap_requested_bytes` | allocated and not freed, as asked for |
 | `heap_small_bytes`, `heap_large_bytes` | the same allocations as the slots and pages that hold them |
 | `memtable_bytes`, `unflushed_segments` | writes not yet in a table |
-| `resident_metadata_bytes`, `bridge_metadata_bytes`, `reads_metadata_bytes` | the table metadata each of the three store handles keeps: the writer, the index bridge and `/store/*` |
+| `resident_metadata_bytes`, `bridge_metadata_bytes` | the table metadata each of the two store handles keeps: the writer and the index bridge |
 
 If `heap_requested_bytes` climbs with `rss_anon_kb`, something holds the
 memory. If it stays level, compare `rss_anon_kb` with `heap_small_bytes` plus
@@ -836,8 +836,8 @@ under `store` and `queues` are refreshed once a minute.
 | `control` | the policy revision held, when the Worker last confirmed it, the last index request taken, failures by kind, and `age_seconds` |
 | `corpus` | retired; counts come from committed index metadata at `/corpus` |
 
-During startup `/store/*` answers 503 until its read handle opens. Unknown
-health totals stay absent; they do not become zero or trigger a scan.
+`/store/*` reads through the writer's handle, between commits, and answers 503
+only while that handle is being reopened. Unknown health totals stay absent; they do not become zero or trigger a scan.
 
 A `control` block whose `state` is `misconfigured` means the slot has no
 usable `SLOT_CONTROL_SECRET`. The slot serves with the policy it has.

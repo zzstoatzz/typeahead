@@ -15,21 +15,12 @@ const bearer = "Bearer " ++ secret;
 
 const Surface = struct {
     f: *Fixture,
-    reader: ?*store_mod.Reader,
     signals: intake_mod.Signals = .{},
     ignored: std.atomic.Value(u64) = .init(0),
     read_secret: ?[]const u8 = secret,
 
-    fn open(f: *Fixture) !Surface {
-        return .{ .f = f, .reader = try store_mod.Reader.open(testing.allocator, testing.io, f.tmp.dir, "store", f.owner.options.store.layout) };
-    }
-
-    fn close(self: *Surface) void {
-        if (self.reader) |reader| reader.close();
-    }
-
     fn send(self: *Surface, method: std.http.Method, target: []const u8, authorization: ?[]const u8) !http.Response {
-        const context: http.Context = .{ .owner = self.f.owner, .reader = self.reader, .intake = &self.signals, .labels_ignored = &self.ignored, .read_secret = self.read_secret };
+        const context: http.Context = .{ .owner = self.f.owner, .intake = &self.signals, .labels_ignored = &self.ignored, .read_secret = self.read_secret };
         return http.respond(&context, self.f.arena.allocator(), method, target, authorization);
     }
 
@@ -59,8 +50,7 @@ fn seeded() !*Fixture {
 test "the read endpoints are off without a secret and closed without the bearer" {
     const f = try seeded();
     defer f.destroy();
-    var surface = try Surface.open(f);
-    defer surface.close();
+    var surface: Surface = .{ .f = f };
     try testing.expectEqual(std.http.Status.unauthorized, (try surface.get("/store/actor?did=" ++ alice, null)).status);
     try testing.expectEqual(std.http.Status.unauthorized, (try surface.get("/store/actor?did=" ++ alice, "Bearer wrong!")).status);
     try testing.expectEqual(std.http.Status.unauthorized, (try surface.get("/store/actor?did=" ++ alice, secret)).status);
@@ -75,11 +65,14 @@ test "the read endpoints are off without a secret and closed without the bearer"
     try testing.expect(http.authorized("", "Bearer "));
 }
 
-test "the read endpoints answer 503 and health answers while no reader is open" {
+test "the read endpoints answer 503 and health answers while the store is being reopened" {
     const f = try seeded();
     defer f.destroy();
-    var surface: Surface = .{ .f = f, .reader = null };
+    var surface: Surface = .{ .f = f };
+    f.owner.opened = false;
+    defer f.owner.opened = true;
     try testing.expectEqual(std.http.Status.service_unavailable, (try surface.get("/store/actor?did=" ++ alice, bearer)).status);
+    try testing.expectEqual(std.http.Status.service_unavailable, (try surface.get("/store/handle?handle=alice.example", bearer)).status);
     try testing.expectEqual(std.http.Status.unauthorized, (try surface.get("/store/actor?did=" ++ alice, null)).status);
     try testing.expectEqual(std.http.Status.ok, (try surface.get("/health", null)).status);
 }
@@ -87,8 +80,7 @@ test "the read endpoints answer 503 and health answers while no reader is open" 
 test "a read sees the last commit, and a handle many accounts hold is answered with a bounded page" {
     const f = try seeded();
     defer f.destroy();
-    var surface = try Surface.open(f);
-    defer surface.close();
+    var surface: Surface = .{ .f = f };
     const Many = struct { actors: []const http.ActorBody };
     for (0..http.max_holders + 1) |n| {
         const did = try std.fmt.allocPrint(f.arena.allocator(), "did:plc:{d:0>24}", .{n});
@@ -101,8 +93,7 @@ test "a read sees the last commit, and a handle many accounts hold is answered w
 test "an actor is read by DID and by handle without case" {
     const f = try seeded();
     defer f.destroy();
-    var surface = try Surface.open(f);
-    defer surface.close();
+    var surface: Surface = .{ .f = f };
     const One = struct { actor: http.ActorBody };
     const by_did = (try surface.parsed(One, "/store/actor?did=did%3Aplc%3Aaaaaaaaaaaaaaaaaaaaaaaaa")).actor;
     try testing.expectEqualStrings(alice, by_did.did);
@@ -132,8 +123,7 @@ test "health carries the store's numbers" {
     defer f.destroy();
     f.owner.noteConsumer("bridge", 2);
     _ = f.owner.turn(0);
-    var surface = try Surface.open(f);
-    defer surface.close();
+    var surface: Surface = .{ .f = f };
     surface.signals.handed_cursor.store(80, .monotonic);
     const response = try surface.get("/health", null);
     const body = try std.json.parseFromSliceLeaky(http.HealthBody, f.arena.allocator(), response.body, .{ .ignore_unknown_fields = true });
@@ -152,7 +142,6 @@ test "health carries the store's numbers" {
     try testing.expect(body.store.levels.len > 0);
     try testing.expect(body.store.disk_bytes == null and body.store.disk_files == null);
     try testing.expect(!body.store.stalled);
-    try testing.expectEqual(surface.reader.?.metadata_bytes.load(.monotonic), body.memory.reads_metadata_bytes);
     try testing.expectEqual(@as(u64, 0), body.memory.bridge_metadata_bytes);
     if (builtin.os.tag == .linux) try testing.expect(body.memory.rss_anon_kb > 0);
 }
