@@ -100,7 +100,7 @@ in the Worker and every one that fails, and to turn the invocation logs off.
 | step | action | state |
 | --- | --- | --- |
 | any | statistics writes are one batch per isolate per 10 s, not three per search | live since 08:19 UTC, `19dfacb` |
-| relay x4 | skip the second lookup of each change | on branch `store/plc-already-read`, not deployed |
+| relay x4 | skip the second lookup of each change | on branch `standby/plc-already-read`, not deployed |
 | relay x4 | measure CPU per event during a standby's catch-up after a restart, which is a real run at several times the live rate | to do at the next standby deploy |
 | relay x10 | a machine with more sustained CPU, or less work per event | adds spend or needs a design choice |
 | accounts x2 | `fly volumes extend` | [procedure](../operating.md#resize), works on a running machine, adds $0.15 a GB |
