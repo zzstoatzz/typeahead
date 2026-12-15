@@ -29,7 +29,7 @@ if [ -s "$plan" ]; then
   tail -n +2 "$plan" > "$plan.next"
   mv "$plan.next" "$plan"
 fi
-echo "up MODE=${MODE:-} STORE_DIR=${STORE_DIR:-} PORT=${PORT:-} args=$*"
+echo "up MODE=${MODE:-} STORE_DIR=${STORE_DIR:-} PORT=${PORT:-} MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX:-} args=$*"
 echo "binary ${0##*/}"
 note start
 set -- $step
@@ -207,8 +207,8 @@ class SuperviseTest(unittest.TestCase):
         self.assertTrue(alive(second))
         self.assertEqual([index], slot.pids("start", "index"))
         self.assertEqual([], slot.pids("term", "index"))
-        slot.expect(f"[store] up MODE=store STORE_DIR={slot.root}/data/store PORT=18082 args=\n", 2)
-        slot.expect("[index] up MODE= STORE_DIR= PORT= args=serve --data")
+        slot.expect(f"[store] up MODE=store STORE_DIR={slot.root}/data/store PORT=18082 MALLOC_ARENA_MAX= args=\n", 2)
+        slot.expect("[index] up MODE= STORE_DIR= PORT= MALLOC_ARENA_MAX= args=serve --data")
         slot.expect("[supervisor] store exited with status 3 after ")
         slot.expect("store stopped on its own, 1 time(s) without staying up 300s: starting it again in 1s, index keeps running")
         self.assertIsNone(slot.process.poll())
@@ -364,6 +364,21 @@ class SuperviseTest(unittest.TestCase):
         self.assertEqual(1, slot.exit_status())
         self.assertEqual([], slot.events())
         self.assertIn("TYPEAHEAD_SECRET is set", slot.output())
+
+    def test_the_index_arena_cap_reaches_the_index_and_not_the_store(self) -> None:
+        slot = Slot(self, INDEX_MALLOC_ARENA_MAX="2")
+        slot.wait_for("start", "store", 1)
+        slot.wait_for("start", "index", 1)
+        slot.expect("[index] up MODE= STORE_DIR= PORT= MALLOC_ARENA_MAX=2 args=serve")
+        slot.expect(f"[store] up MODE=store STORE_DIR={slot.root}/data/store PORT=8082 MALLOC_ARENA_MAX= args=\n")
+        self.stop(slot)
+
+    def test_without_the_setting_the_index_gets_no_arena_cap(self) -> None:
+        slot = Slot(self)
+        slot.wait_for("start", "store", 1)
+        slot.wait_for("start", "index", 1)
+        slot.expect("[index] up MODE= STORE_DIR= PORT= MALLOC_ARENA_MAX= args=serve")
+        self.stop(slot)
 
 
 if __name__ == "__main__":

@@ -90,7 +90,10 @@ run_store() {
   exec nice -n "$store_nice" env MODE=store STORE_DIR="$data/store" PORT="$store_port" "$store_bin"
 }
 
+# glibc's arena cap for the index alone; the store is a Zig program that does
+# not use glibc malloc.
 run_index() {
+  [[ -n ${INDEX_MALLOC_ARENA_MAX:-} ]] && export MALLOC_ARENA_MAX=$INDEX_MALLOC_ARENA_MAX
   exec "$app/typeahead-tantivy" serve \
     --data "$data/tantivy" \
     --listen 0.0.0.0:8080 \
