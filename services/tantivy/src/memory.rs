@@ -37,6 +37,29 @@ pub fn latest() -> Option<Sample> {
     LATEST.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// glibc's limits for this process: four arenas, and a fixed threshold, so
+/// a free of more than 128 KiB at the top of a heap goes back to the system
+/// and an allocation of 128 KiB or more is mapped by itself and unmapped when
+/// freed. By default each thread that finds the arenas busy can make a new
+/// one, up to eight per CPU, and freed memory stays in them. The variables
+/// glibc reads, `MALLOC_ARENA_MAX` and `MALLOC_TRIM_THRESHOLD_`, still win.
+/// Call before any other thread starts.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn bound() {
+    for (variable, option, value) in [
+        ("MALLOC_ARENA_MAX", libc::M_ARENA_MAX, 4),
+        ("MALLOC_TRIM_THRESHOLD_", libc::M_TRIM_THRESHOLD, 128 * 1024),
+    ] {
+        if std::env::var_os(variable).is_none() {
+            // SAFETY: mallopt takes plain integers.
+            unsafe { libc::mallopt(option, value) };
+        }
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub fn bound() {}
+
 /// Samples for as long as the process runs. Does nothing off glibc.
 pub fn report() {
     if sample().is_none() {

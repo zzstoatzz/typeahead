@@ -31,6 +31,7 @@ fn required<'a>(args: &'a HashMap<String, String>, name: &str) -> Result<&'a str
 /// admin routes.
 const ADMIN_BLOCKING_THREADS: usize = 4;
 fn main() {
+    typeahead_tantivy::memory::bound();
     if let Err(error) = arguments().and_then(|(command, args)| {
         let concurrency = args.get("concurrency").and_then(|s| s.parse().ok()).unwrap_or(4);
         // A thread the blocking pool starts lives for as long as the process,
