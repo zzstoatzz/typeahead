@@ -88,6 +88,7 @@ mod tests {
             merge: crate::engine::MergeSettings::default(),
             warm: Default::default(),
             healthy: AtomicBool::new(true),
+            hydration: crate::engine::hydration_threads().unwrap(),
         }
     }
 

@@ -1421,6 +1421,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "libc",
+ "rayon",
  "regex",
  "serde",
  "serde_json",

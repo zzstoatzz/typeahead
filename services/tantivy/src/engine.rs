@@ -1,6 +1,7 @@
 use crate::{Error, Result, actor::Actor, moderation::ModerationPolicy, normalizer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::ops::Bound;
 use std::{
@@ -365,6 +366,7 @@ pub struct Engine {
     /// reads nothing.
     warm: (std::path::PathBuf, Vec<String>),
     healthy: AtomicBool,
+    hydration: &'static rayon::ThreadPool,
 }
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub struct ApplyReceipt {
@@ -399,6 +401,7 @@ impl Engine {
             .try_into()?;
         let writer = index.writer_with_num_threads(1, writer_memory)?;
         let generation = Arc::new(Generation::load(reader.searcher(), metadata)?);
+        let hydration = hydration_threads()?;
         Ok(Self {
             fields,
             writer: Mutex::new(Writer { writer, reader }),
@@ -413,6 +416,7 @@ impl Engine {
             merge: MergeSettings::default(),
             warm: (data.join("index"), Vec::new()),
             healthy: AtomicBool::new(true),
+            hydration,
         })
     }
     /// Read the files with these extensions, for the segments already open
@@ -817,8 +821,8 @@ impl Engine {
         receipt.source_cursor = metadata.source_cursor;
         Ok(receipt)
     }
-    /// Stored documents for `addresses`, read on up to `HYDRATE_THREADS`
-    /// threads at once.
+    /// Stored documents for `addresses`, read on the `HYDRATE_THREADS`
+    /// hydration threads.
     fn hydrate_many(
         &self,
         searcher: &Searcher,
@@ -835,19 +839,12 @@ impl Engine {
             return addresses.iter().map(read).collect();
         }
         let per_thread = addresses.len().div_ceil(HYDRATE_THREADS);
-        std::thread::scope(|scope| {
-            let parts = addresses
-                .chunks(per_thread)
-                .map(|part| scope.spawn(move || part.iter().map(read).collect::<Result<Vec<_>>>()))
-                .collect::<Vec<_>>();
-            let mut out = Vec::with_capacity(addresses.len());
-            for part in parts {
-                out.extend(
-                    part.join()
-                        .map_err(|_| Error::Storage("hydration thread panicked".into()))??,
-                );
-            }
-            Ok(out)
+        self.hydration.install(|| {
+            addresses
+                .par_chunks(per_thread)
+                .map(|part| part.iter().map(read).collect::<Result<Vec<_>>>())
+                .collect::<Result<Vec<_>>>()
+                .map(|parts| parts.into_iter().flatten().collect())
         })
     }
     pub fn search(
@@ -1188,6 +1185,21 @@ const HANDLE_PREFIX_BONUS: f32 = 50.0;
 /// How many candidates the global merge reads ahead, and on how many threads.
 const PREFETCH: usize = 32;
 const HYDRATE_THREADS: usize = 8;
+
+/// The threads stored documents are read on: started by the first engine to
+/// open and shared by every search after, so no search starts a thread.
+fn hydration_threads() -> Result<&'static rayon::ThreadPool> {
+    static THREADS: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    if let Some(threads) = THREADS.get() {
+        return Ok(threads);
+    }
+    let threads = rayon::ThreadPoolBuilder::new()
+        .num_threads(HYDRATE_THREADS)
+        .thread_name(|n| format!("hydrate-{n}"))
+        .build()
+        .map_err(|e| Error::Storage(format!("start hydration threads: {e}")))?;
+    Ok(THREADS.get_or_init(|| threads))
+}
 
 /// The lookups a one-word query makes, in order: the exact handle, handles
 /// that start with it, then every match.
