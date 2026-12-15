@@ -1,11 +1,12 @@
 """Searches run on threads that, once started, last as long as the process,
 and there are never more than the search admission and the admin routes can
-use. Linux only: it reads /proc/<pid>/task."""
+use."""
 import concurrent.futures
 import json
 import os
 import secrets
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -22,7 +23,11 @@ BLOCKING_THREADS = 4 + 4
 
 
 def threads(pid):
-    return set(os.listdir(f'/proc/{pid}/task'))
+    """How many threads the process has."""
+    if sys.platform == 'darwin':
+        listed = subprocess.run(['ps', '-M', '-p', str(pid)], capture_output=True, text=True, check=True)
+        return len(listed.stdout.splitlines()) - 1
+    return len(os.listdir(f'/proc/{pid}/task'))
 
 
 def searches(base, count):
@@ -45,19 +50,19 @@ def main():
             child, base, _ = smoke.start(data, log, secret)
             try:
                 idle = threads(child.pid)
-                seen = set(idle)
+                seen = idle
                 for pause in [0, 0, 12, 0]:
                     # 12 s is longer than tokio's default ten seconds of idle
                     # before a blocking thread ends
                     time.sleep(pause)
+                    assert threads(child.pid) == seen, ('threads ended while idle', seen, threads(child.pid))
                     searches(base, 400)
                     now = threads(child.pid)
-                    assert seen <= now, ('threads ended', seen - now)
-                    assert len(now) <= len(idle) + BLOCKING_THREADS, (len(idle), len(now))
+                    assert seen <= now <= idle + BLOCKING_THREADS, (idle, seen, now)
                     seen = now
             finally:
                 smoke.stop(child)
-    print(json.dumps({'checks': ['search_threads_last_and_are_bounded'], 'idle_threads': len(idle), 'threads': len(seen)}))
+    print(json.dumps({'checks': ['search_threads_last_and_are_bounded'], 'idle_threads': idle, 'threads': seen}))
 
 
 if __name__ == '__main__':
