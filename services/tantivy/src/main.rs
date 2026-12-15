@@ -1,4 +1,4 @@
-use std::{collections::HashMap, env, fs::File, io::{self, Read}, path::Path, sync::Arc};
+use std::{collections::HashMap, env, fs::File, io::{self, Read}, path::Path, sync::Arc, time::Duration};
 use sha2::{Digest, Sha256};
 use typeahead_tantivy::{
     Error, Result,
@@ -27,15 +27,27 @@ fn required<'a>(args: &'a HashMap<String, String>, name: &str) -> Result<&'a str
         .map(String::as_str)
         .ok_or_else(|| Error::Invalid(format!("missing --{name}")))
 }
-#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
-async fn main() {
-    if let Err(error) = run().await {
+/// Blocking threads beyond the searches `--concurrency` admits, for the
+/// admin routes.
+const ADMIN_BLOCKING_THREADS: usize = 4;
+fn main() {
+    if let Err(error) = arguments().and_then(|(command, args)| {
+        let concurrency = args.get("concurrency").and_then(|s| s.parse().ok()).unwrap_or(4);
+        // A thread the blocking pool starts lives for as long as the process,
+        // so a search never starts one once the pool has grown to its cap.
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(concurrency.min(32) + ADMIN_BLOCKING_THREADS)
+            .thread_keep_alive(Duration::from_secs(u32::MAX.into()))
+            .enable_all()
+            .build()?
+            .block_on(run(command, args, concurrency))
+    }) {
         eprintln!("{}", serde_json::json!({"error":error.to_string()}));
         std::process::exit(1);
     }
 }
-async fn run() -> Result<()> {
-    let (command, args) = arguments()?;
+async fn run(command: String, args: HashMap<String, String>, concurrency: usize) -> Result<()> {
     let data = Path::new(required(&args, "data")?);
     let memory = args
         .get("writer-memory-mb")
@@ -185,10 +197,6 @@ async fn run() -> Result<()> {
                     .parse()
                     .map_err(|_| Error::Invalid("invalid admin address".into()))?,
             );
-            let concurrency = args
-                .get("concurrency")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(4);
             let admission_wait = std::time::Duration::from_millis(
                 args.get("admission-wait-ms")
                     .and_then(|s| s.parse().ok())

@@ -113,6 +113,7 @@ test-tantivy:
     TA_RESTART_MERGE_RECEIPT="$ta_verify_root/restart-merge.json" python3 services/tantivy/tests/restart_merge.py
     TA_MERGE_POLICY_RECEIPT="$ta_verify_root/merge-policy.json" python3 services/tantivy/tests/merge_policy.py
     TA_ACTOR_READ_RECEIPT="$ta_verify_root/actor-read.json" python3 services/tantivy/tests/actor_read.py
+    python3 services/tantivy/tests/search_threads.py
     python3 services/tantivy-normalizer/test_backend_adversarial.py
 
 # Also runs the control loop's policy changes through a real store into its
