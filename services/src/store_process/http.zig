@@ -89,22 +89,26 @@ pub const LevelBody = struct { tables: usize, bytes: u64 };
 /// copy of the table metadata; the bridge's handle keeps one of its own.
 pub const MemoryBody = struct {
     rss_anon_kb: u64,
-    /// The live heap: the bytes asked for, then the slots and the pages that
-    /// hold them (`memory.Heap`).
+    /// The live heap: the bytes asked for (`memory.Heap`).
     heap_requested_bytes: u64,
-    heap_small_bytes: u64,
-    heap_large_bytes: u64,
+    /// What malloc holds in use, freed and kept, and mapped by itself
+    /// (`memory.Malloc`).
+    malloc_in_use_bytes: u64,
+    malloc_free_bytes: u64,
+    malloc_mapped_bytes: u64,
     /// 0 while the handle is not open.
     bridge_metadata_bytes: u64,
 };
 
 pub fn memoryBody(bridge_reader: ?*const store_mod.Reader) MemoryBody {
     const heap = memory.heap();
+    const malloc = memory.malloc();
     return .{
         .rss_anon_kb = ingest.getRssAnonKB(),
         .heap_requested_bytes = heap.requested_bytes,
-        .heap_small_bytes = heap.small_bytes,
-        .heap_large_bytes = heap.large_bytes,
+        .malloc_in_use_bytes = malloc.in_use_bytes,
+        .malloc_free_bytes = malloc.free_bytes,
+        .malloc_mapped_bytes = malloc.mapped_bytes,
         .bridge_metadata_bytes = if (bridge_reader) |r| load(&r.metadata_bytes) else 0,
     };
 }

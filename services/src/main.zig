@@ -39,6 +39,7 @@ fn cGetenv(name: [*:0]const u8) ?[]const u8 {
 }
 
 pub fn main() !void {
+    memory.configure();
     const allocator = memory.allocator;
     app_threaded_io = std.Io.Threaded.init(allocator, .{
         .stack_size = 8 * 1024 * 1024, // 8MB (default 16MB is wasteful on 256MB VM)

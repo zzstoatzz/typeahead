@@ -721,14 +721,16 @@ from memory that was freed and kept:
 | --- | --- |
 | `rss_anon_kb` | resident memory no file backs; `rss_kb` also counts mapped files |
 | `heap_requested_bytes` | allocated and not freed, as asked for |
-| `heap_small_bytes`, `heap_large_bytes` | the same allocations as the slots and pages that hold them |
+| `malloc_in_use_bytes`, `malloc_free_bytes`, `malloc_mapped_bytes` | what glibc's malloc holds in use, freed and kept in its arenas, and mapped for single large allocations |
 | `memtable_bytes`, `unflushed_segments` | writes not yet in a table |
 | `resident_metadata_bytes`, `bridge_metadata_bytes` | the table metadata each of the two store handles keeps: the writer and the index bridge |
 
 If `heap_requested_bytes` climbs with `rss_anon_kb`, something holds the
-memory. If it stays level, compare `rss_anon_kb` with `heap_small_bytes` plus
-`heap_large_bytes`: the rest is freed slots, thread stacks and what is
-allocated outside the store's allocator, such as telemetry.
+memory. If it stays level, compare `rss_anon_kb` with `malloc_in_use_bytes`:
+the rest is freed memory malloc has not handed back, thread stacks and what is
+mapped outside malloc, such as telemetry's pages. The store caps malloc at
+four arenas and maps any allocation of 128 KiB or more by itself
+(`services/src/memory.zig`).
 
 The engine prints a `memory` line to `fly logs` once a minute and repeats the
 last one as `memory` in `/index/status`. `malloc_in_use_bytes` climbing is

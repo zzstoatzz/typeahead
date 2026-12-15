@@ -199,8 +199,9 @@ fn heartbeat(owner: *Owner) void {
     span.setAttribute("rss_kb", ingest.getRssKB());
     span.setAttribute("rss_anon_kb", held.rss_anon_kb);
     span.setAttribute("heap_requested_bytes", held.heap_requested_bytes);
-    span.setAttribute("heap_small_bytes", held.heap_small_bytes);
-    span.setAttribute("heap_large_bytes", held.heap_large_bytes);
+    span.setAttribute("malloc_in_use_bytes", held.malloc_in_use_bytes);
+    span.setAttribute("malloc_free_bytes", held.malloc_free_bytes);
+    span.setAttribute("malloc_mapped_bytes", held.malloc_mapped_bytes);
     span.setAttribute("bridge_metadata_bytes", held.bridge_metadata_bytes);
     span.setAttribute("mem_available_kb", ingest.getMemAvailableKB());
 }
