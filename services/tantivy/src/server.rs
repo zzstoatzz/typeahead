@@ -19,12 +19,53 @@ use std::{
     io::Read,
     net::SocketAddr,
     sync::{
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicI64, AtomicU64, Ordering},
         Arc,
     },
     time::{Duration, Instant},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+/// Every 503 this process has answered since it started, by reason.
+static REFUSED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+const REFUSAL_REASONS: [&str; 4] = ["busy", "deadline", "budget", "not_ready"];
+/// How often the refusals since the last line are logged, when there were any.
+const REFUSAL_LOG_EVERY: Duration = Duration::from_secs(60);
+
+fn refused(reason: usize) {
+    REFUSED[reason].fetch_add(1, Ordering::Relaxed);
+}
+fn refusals() -> [u64; 4] {
+    std::array::from_fn(|i| REFUSED[i].load(Ordering::Relaxed))
+}
+fn refusal_counts(counts: [u64; 4]) -> Value {
+    Value::Object(
+        REFUSAL_REASONS
+            .iter()
+            .zip(counts)
+            .map(|(reason, count)| (reason.to_string(), json!(count)))
+            .collect(),
+    )
+}
+/// One line a minute with the refusals of that minute, so a burst of 503s
+/// says why in the logs without a line per request.
+async fn log_refusals() {
+    let mut logged = refusals();
+    let mut every = tokio::time::interval(REFUSAL_LOG_EVERY);
+    every.tick().await;
+    loop {
+        every.tick().await;
+        let now = refusals();
+        if now != logged {
+            let delta: [u64; 4] = std::array::from_fn(|i| now[i] - logged[i]);
+            let mut line = refusal_counts(delta);
+            line["event"] = json!("search_refused");
+            line["interval_s"] = json!(REFUSAL_LOG_EVERY.as_secs());
+            eprintln!("{line}");
+            logged = now;
+        }
+    }
+}
 
 /// A search answers within this long of arriving, waiting for a thread included.
 const SEARCH_DEADLINE: Duration = Duration::from_millis(2500);
@@ -116,22 +157,34 @@ fn failure(error: Error) -> Response {
             StatusCode::CONFLICT,
             json!({"error":"SourceVersionConflict"}),
         ),
-        Error::Budget => response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({"error":"SearchBudgetExceeded"}),
-        ),
-        Error::Busy => response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({"error":"search admission exhausted"}),
-        ),
-        Error::Deadline => response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({"error":"SearchDeadlineExceeded"}),
-        ),
-        Error::NotReady => response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({"error":"not ready"}),
-        ),
+        Error::Budget => {
+            refused(2);
+            response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"error":"SearchBudgetExceeded"}),
+            )
+        }
+        Error::Busy => {
+            refused(0);
+            response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"error":"search admission exhausted"}),
+            )
+        }
+        Error::Deadline => {
+            refused(1);
+            response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"error":"SearchDeadlineExceeded"}),
+            )
+        }
+        Error::NotReady => {
+            refused(3);
+            response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"error":"not ready"}),
+            )
+        }
         Error::Storage(_) => response(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({"error":"search storage failure"}),
@@ -240,12 +293,7 @@ async fn search_impl(app: App, values: HashMap<String, String>, debug: bool) -> 
         Ok(Ok(Ok(result))) => result,
         Ok(Ok(Err(error))) => return failure(error),
         Ok(Err(_)) => return failure(Error::Storage("search task failed".into())),
-        Err(_) => {
-            return response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                json!({"error":"SearchDeadlineExceeded"}),
-            );
-        }
+        Err(_) => return failure(Error::Deadline),
     };
     let body = if debug {
         json!({"engine":"tantivy","build_id":result.metadata.build_id,"q":debug_q,"normalized":result.plan["normalized"],"mode":result.plan["mode"],"hydrate_cap":null,"query_cut":false,"full_query_dropped":0,"exact_hits":null,"merged":result.actors.len(),"visited_candidates":result.visited,"retrieval_strategy":result.retrieval_strategy,"scorers_opened":result.scorers_opened,"rank_head_reads":result.rank_head_reads,"segments_visited":result.segments_visited,"segments_hydrated":result.segments_hydrated,"hydrated_candidates":result.hydrated_candidates,"hydration_ms":result.hydration_us as f64 / 1000.0,"moderation_ms":result.moderation_us as f64 / 1000.0,"segments":result.segments,"candidates":result.actors.iter().map(|a|json!({"did":a.did,"handle":a.handle,"display_name":a.display_name,"score":a.quality_score as f64})).collect::<Vec<_>>()})
@@ -319,12 +367,7 @@ async fn actors(State(app): State<App>, Query(pairs): Query<Vec<(String, String)
         Ok(Ok(Ok(found))) => found,
         Ok(Ok(Err(error))) => return failure(error),
         Ok(Err(_)) => return failure(Error::Storage("actor read task failed".into())),
-        Err(_) => {
-            return response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                json!({"error":"SearchDeadlineExceeded"}),
-            );
-        }
+        Err(_) => return failure(Error::Deadline),
     };
     let g = app.engine.snapshot();
     with_identity(
@@ -424,6 +467,7 @@ async fn status(State(app): State<App>) -> Response {
         json!(g.metadata.pds_missing_actor_count + g.metadata.pds_invalid_actor_count);
     value["prefix_count"] = Value::Null;
     value["memory"] = json!(crate::memory::latest());
+    value["refused"] = refusal_counts(refusals());
     value["expiry_coverage_ready"] = json!(g.metadata.expiry_coverage.as_ref().is_some_and(
         |coverage| coverage.ready(
             g.metadata.input_actors,
@@ -693,6 +737,7 @@ pub async fn serve(
         json!({"event":"listening","address":listen,"ready":app.engine.ready()})
     );
     crate::memory::report();
+    tokio::spawn(log_refusals());
     if let Some(admin) = admin {
         if app.admin_secret.is_some() {
             let router = Router::new()
@@ -757,5 +802,21 @@ mod tests {
         let started = Instant::now();
         assert!(acquire(&admission, Duration::from_millis(40)).await.is_none());
         assert!(started.elapsed() >= Duration::from_millis(40));
+    }
+
+    #[test]
+    fn each_refusal_is_counted_under_its_reason() {
+        let before = refusals();
+        for error in [Error::Busy, Error::Deadline, Error::Deadline, Error::Budget, Error::NotReady] {
+            assert_eq!(failure(error).status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+        assert_eq!(failure(Error::Invalid("x".into())).status(), StatusCode::BAD_REQUEST);
+        let after = refusals();
+        let counted: [u64; 4] = std::array::from_fn(|i| after[i] - before[i]);
+        assert_eq!(counted, [1, 2, 1, 1]);
+        assert_eq!(
+            refusal_counts(counted),
+            json!({"busy":1,"deadline":2,"budget":1,"not_ready":1})
+        );
     }
 }
