@@ -729,8 +729,10 @@ If `heap_requested_bytes` climbs with `rss_anon_kb`, something holds the
 memory. If it stays level, compare `rss_anon_kb` with `malloc_in_use_bytes`:
 the rest is freed memory malloc has not handed back, thread stacks and what is
 mapped outside malloc, such as telemetry's pages. The store caps malloc at
-four arenas and maps any allocation of 128 KiB or more by itself
-(`services/src/memory.zig`).
+four arenas, maps any allocation of 128 KiB or more by itself
+(`services/src/memory.zig`), and once a minute asks malloc to hand back the
+free pages in its arenas, which took `malloc_trim_us` the last time.
+`malloc_free_bytes` still counts the pages handed back.
 
 The engine prints a `memory` line to `fly logs` once a minute and repeats the
 last one as `memory` in `/index/status`. `malloc_in_use_bytes` climbing is

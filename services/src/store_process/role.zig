@@ -14,6 +14,7 @@ const fatal = @import("../fatal.zig");
 const http_guard = @import("../http_guard.zig");
 const identity = @import("../identity.zig");
 const ingest = @import("../ingest.zig");
+const memory = @import("../memory.zig");
 const store_mod = @import("../store/root.zig");
 const config_mod = @import("config.zig");
 const http = @import("http.zig");
@@ -202,6 +203,7 @@ fn heartbeat(owner: *Owner) void {
     span.setAttribute("malloc_in_use_bytes", held.malloc_in_use_bytes);
     span.setAttribute("malloc_free_bytes", held.malloc_free_bytes);
     span.setAttribute("malloc_mapped_bytes", held.malloc_mapped_bytes);
+    span.setAttribute("malloc_trim_us", self.trim_us.load(.monotonic));
     span.setAttribute("bridge_metadata_bytes", held.bridge_metadata_bytes);
     span.setAttribute("mem_available_kb", ingest.getMemAvailableKB());
 }
@@ -229,6 +231,8 @@ const Role = struct {
     bridge_stop: std.atomic.Value(bool) = .init(false),
     stopping: std.atomic.Value(bool) = .init(false),
     connected: std.atomic.Value(u32) = .init(0),
+    /// How long the watchdog's last `memory.trim` took.
+    trim_us: std.atomic.Value(u64) = .init(0),
 
     fn reached(self: *Role, stage: Stage) void {
         const elapsed = self.started.untilNow(self.io, .awake);
@@ -266,6 +270,9 @@ const Role = struct {
         const started_at = self.owner.now();
         while (true) {
             self.io.sleep(Io.Duration.fromSeconds(60), .awake) catch return;
+            const trimming = Io.Timestamp.now(self.io, .awake);
+            _ = memory.trim();
+            self.trim_us.store(@intCast(@max(0, trimming.untilNow(self.io, .awake).toMicroseconds())), .monotonic);
             const signals = &self.intake.signals;
             const wedge = intake_mod.wedged(
                 self.owner.now(),
