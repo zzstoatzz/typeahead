@@ -60,13 +60,19 @@ pub fn bound() {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 pub fn bound() {}
 
-/// Samples for as long as the process runs. Does nothing off glibc.
+/// Samples for as long as the process runs, first handing the free pages of
+/// every arena back to the system. Does nothing off glibc.
 pub fn report() {
     if sample().is_none() {
         return;
     }
     let spawned = thread::Builder::new().name("memory".into()).spawn(|| {
         loop {
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            // SAFETY: malloc_trim takes a plain integer.
+            unsafe {
+                libc::malloc_trim(0);
+            }
             if let Some(taken) = sample() {
                 let mut line = serde_json::to_value(&taken).unwrap_or_default();
                 line["event"] = "memory".into();
