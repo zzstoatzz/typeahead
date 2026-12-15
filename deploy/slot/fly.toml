@@ -23,9 +23,9 @@ kill_timeout = 60
   INDEX_MERGE_NICE = '19'
   INDEX_WARM_SEGMENT_FILES = 'term,fast,fieldnorm,idx'
   CONTROL_URL = 'https://typeahead.waow.tech'
-  # each process's memory limit (deploy/slot/supervise); the machine has 2 GB
+  # the store's memory limit, page cache included (deploy/slot/supervise).
+  # The index has none: its page cache is what makes search fast.
   STORE_MEMORY_MAX_MB = '600'
-  INDEX_MEMORY_MAX_MB = '1100'
 
 [[mounts]]
   source = 'slot_data'
