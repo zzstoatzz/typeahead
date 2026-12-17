@@ -129,6 +129,8 @@ test("only the slot secret opens the endpoints", async () => {
 test("repeated failures from one address are rate limited", async () => {
   const res = await handleSlotPolicy(get("/slot/control/policy", { Authorization: "Bearer wrong" }), env({ limited: true }));
   expect(res.status).toBe(429);
+  expect(res.headers.get("Retry-After")).toBe("60");
+  expect(await res.json()).toMatchObject({ error: "RateLimitExceeded" });
 });
 
 test("without a usable secret the endpoints are off, even to the admin secret", async () => {

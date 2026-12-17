@@ -71,12 +71,16 @@ test("full Worker times cache hits, validation failures, rate denial and preflig
     expect(invalid.headers.get("Server-Timing")).toContain("rate_limit;dur=");
     const denied = await request();
     expect(denied.status).toBe(429);
-    expect(await denied.json()).toEqual({ error: "rate limited" });
+    expect(await denied.json()).toEqual({ error: "RateLimitExceeded",
+      message: "Rate limit exceeded. Retry after the number of seconds in Retry-After." });
+    expect(denied.headers.get("Retry-After")).toBe("60");
+    expect(denied.headers.get("Access-Control-Allow-Origin")).toBe("*");
     expect(denied.headers.get("Server-Timing")).toContain("worker;dur=");
     expect(denied.headers.get("Server-Timing")).toContain("rate_limit;dur=");
     const preflight = await mf.dispatchFetch("https://public.test/", { method: "OPTIONS" });
     expect(preflight.status).toBe(204);
     expect(preflight.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    expect(preflight.headers.get("Access-Control-Max-Age")).toBe("86400");
     expect(preflight.headers.get("Server-Timing")).toContain("worker;dur=");
     expect(preflight.headers.get("Server-Timing")).not.toContain("rate_limit;");
   } finally { await mf.dispose(); server.stop(true); await rm(directory, { recursive: true, force: true }); }

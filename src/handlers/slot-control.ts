@@ -1,6 +1,6 @@
 import { INDEX_REQUEST_PAGE_MAX, controlDb, controlMeta, indexRequestPage, policySnapshot, type ControlMeta } from "../control/control-store";
 import type { Env } from "../types";
-import { clientIP } from "../utils";
+import { RATE_LIMIT_ERROR, RATE_LIMIT_RETRY_AFTER, clientIP } from "../utils";
 
 /** What a store slot pulls: the policy snapshot and the indexing requests.
  *  Read-only, behind a secret used for nothing else. docs/operating.md. */
@@ -48,7 +48,7 @@ async function refuse(request: Request, env: Pick<SlotEnv, "SLOT_CONTROL_SECRET"
   const ip = clientIP(request);
   const { success } = await env.RATE_LIMITER_STRICT.limit({ key: `slot-auth:${ip}` });
   console.log(JSON.stringify({ event: "auth_failure", endpoint: new URL(request.url).pathname, ip }));
-  return success ? answer({ error: "unauthorized" }, 401) : answer({ error: "rate limited" }, 429);
+  return success ? answer({ error: "unauthorized" }, 401) : answer(RATE_LIMIT_ERROR, 429, RATE_LIMIT_RETRY_AFTER);
 }
 
 /** A non-negative integer query parameter; null when absent, NaN when it is

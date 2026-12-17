@@ -13,6 +13,18 @@ export function json<T extends object>(data: T, status = 200, extra?: Record<str
   return Response.json(data, { status, headers: { ...CORS_HEADERS, ...extra } });
 }
 
+/** The XRPC error shape for a refused rate limit. Retry-After is the
+ *  limiter's whole period (60s), so it is never too short. */
+export const RATE_LIMIT_ERROR = {
+  error: "RateLimitExceeded",
+  message: "Rate limit exceeded. Retry after the number of seconds in Retry-After.",
+};
+export const RATE_LIMIT_RETRY_AFTER = { "Retry-After": "60" };
+
+export function rateLimited(): Response {
+  return json(RATE_LIMIT_ERROR, 429, RATE_LIMIT_RETRY_AFTER);
+}
+
 /** Primary avatar URL: bsky's CDN for everyone. It serves any actor the
  *  appview has ingested (the overwhelming majority, self-hosted PDSes
  *  included), stays up, and matches what bsky's own typeahead returns —

@@ -46,6 +46,11 @@ test("public image routes preserve streamed responses and failures without bundl
       expect(forwarded.pathname).toBe(expected.pathname);
       expect([...forwarded.searchParams]).toEqual([...expected.searchParams]);
     }
+    const icon = await mf.dispatchFetch("https://public.test/favicon.ico");
+    expect(icon.status).toBe(200);
+    expect(icon.headers.get("Content-Type")).toBe("image/png");
+    expect(new Uint8Array(await icon.arrayBuffer())).toEqual(image);
+    expect(received.at(-1)).toBe("/apple-touch-icon.png");
     const failed = await mf.dispatchFetch("https://public.test/og-image?fail=1");
     expect(failed.status).toBe(503);
     expect(await failed.text()).toBe("renderer unavailable");

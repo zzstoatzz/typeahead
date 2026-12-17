@@ -1,6 +1,6 @@
 import type { Env } from "./types";
 import { CORS_HEADERS, FAVICON_SVG } from "./types";
-import { clientIP, json, html } from "./utils";
+import { clientIP, json, html, rateLimited } from "./utils";
 import { materializeStats } from "./stats/enrichment";
 import { recordExclusions, recordSnapshot } from "./stats/corpus";
 import { recordProfile } from "./stats/stats-profile";
@@ -213,6 +213,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, timing: 
   if (pathname === "/apple-touch-icon.png" && request.method === "GET") {
     return env.IMAGE_RENDERER.fetch(request);
   }
+  if (pathname === "/favicon.ico" && request.method === "GET") {
+    return env.IMAGE_RENDERER.fetch(new Request(new URL("/apple-touch-icon.png", request.url), request));
+  }
   if (pathname === "/site.webmanifest" && request.method === "GET") {
     return handleWebManifest();
   }
@@ -224,7 +227,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, timing: 
   }
   if ((pathname === "/first" || pathname.startsWith("/first/")) && request.method === "GET") {
     const { success } = await timing.limit(env.RATE_LIMITER, clientIP(request));
-    if (!success) return json({ error: "rate limited" }, 429);
+    if (!success) return rateLimited();
     return handleFirst(request, env, ctx);
   }
   if ((pathname === "/wrapped" || pathname === "/wrapped/") && request.method === "GET") {
@@ -270,7 +273,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, timing: 
       const { success } = await timing.limit(env.RATE_LIMITER, `index:${ip}`);
       if (!success) {
         console.log(JSON.stringify({ event: "rate_limited", endpoint: "/request-indexing", ip }));
-        return json({ error: "slow down — try again in a minute." }, 429);
+        return rateLimited();
       }
     }
     return handleRequestIndexing(request, env, ctx);
@@ -285,7 +288,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, timing: 
     const { success } = await timing.limit(env.RATE_LIMITER, ip);
     if (!success) {
       console.log(JSON.stringify({ event: "rate_limited", endpoint: "/search", ip }));
-      return json({ error: "rate limited" }, 429);
+      return rateLimited();
     }
     return handleSearch(request, env, ctx);
   }
@@ -297,7 +300,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, timing: 
     const ip = clientIP(request);
     const { success } = await timing.limit(env.RATE_LIMITER, ip);
     if (!success) {
-      return json({ error: "rate limited" }, 429);
+      return rateLimited();
     }
     return handleGetProfiles(request, env, ctx);
   }
@@ -309,7 +312,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, timing: 
     const ip = clientIP(request);
     const { success } = await timing.limit(env.RATE_LIMITER, ip);
     if (!success) {
-      return json({ error: "rate limited" }, 429);
+      return rateLimited();
     }
     return handleGetProfile(request, env, ctx);
   }

@@ -65,7 +65,8 @@ the serving slot.
   but are excluded from public app/adoption counts.
 - scripts should send a descriptive User-Agent (e.g. typeahead-community-smoke/1.0).
   Cloudflare can reject default library user agents with 403/error 1010 before the API.
-- rate limit: 60 req/min per IP. responses are edge-cached for 60s.
+- rate limit: 60 req/min per IP; over it, 429 {"error":"RateLimitExceeded"} with a
+  Retry-After header in seconds. responses are edge-cached for 60s.
 - server-side callers: set an X-Client header (ideally your domain, e.g. "my-app.example.com")
   so your app is attributed on https://typeahead.waow.tech/stats. browsers are attributed by
   Origin; leave X-Client out there, since a custom header adds a CORS preflight request.
