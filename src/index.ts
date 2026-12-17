@@ -140,7 +140,9 @@ export default {
       try {
         const response = request.method === "OPTIONS"
           ? new Response(null, { status: 204, headers: CORS_HEADERS })
-          : await route(request, env, ctx, timing);
+          : isStaticHead(request)
+            ? headOf(await route(new Request(request.url, { headers: request.headers }), env, ctx, timing))
+            : await route(request, env, ctx, timing);
         status = response.status;
         return timing.response(response);
       } finally {
@@ -157,6 +159,20 @@ export default {
     });
   },
 };
+
+const HEAD_AS_GET = new Set([
+  "/", "/docs", "/llms.txt", "/robots.txt", "/sitemap.xml", "/eval", "/reputation", "/wrapped", "/wrapped/", WRAPPED_OG_PATH,
+  "/favicon.ico", "/favicon.svg", "/apple-touch-icon.png", "/site.webmanifest",
+]);
+
+function isStaticHead(request: Request): boolean {
+  return request.method === "HEAD" && HEAD_AS_GET.has(new URL(request.url).pathname);
+}
+
+function headOf(response: Response): Response {
+  void response.body?.cancel();
+  return new Response(null, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
 
 async function route(request: Request, env: Env, ctx: ExecutionContext, timing: RequestTiming): Promise<Response> {
   const { pathname } = new URL(request.url);

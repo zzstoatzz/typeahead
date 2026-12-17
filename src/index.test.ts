@@ -64,6 +64,42 @@ test("records the real status of a served response", async () => {
   expect(await recorded()).toEqual([{ domain: "plyr.fm", endpoint: "other", status: 404, hits: 1 }]);
 });
 
+test("HEAD on a static route answers like GET with no body; elsewhere it still 404s", async () => {
+  const methods: string[] = [];
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+  const renderer = {
+    async fetch(request: RequestInfo | URL): Promise<Response> {
+      methods.push(request instanceof Request ? request.method : "GET");
+      return new Response(png, { headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=3600" } });
+    },
+  };
+  // SAFETY: the icon routes use the renderer binding only through fetch(request).
+  const env = fakeEnv({ ...ENV, IMAGE_RENDERER: renderer as Fetcher });
+  const c = ctx();
+  const head = (path: string) => worker.fetch(new Request(`https://typeahead.waow.tech${path}`, { method: "HEAD" }), env, c.ctx);
+
+  const icon = await head("/favicon.ico");
+  expect(icon.status).toBe(200);
+  expect(icon.headers.get("Content-Type")).toBe("image/png");
+  expect(icon.headers.get("Cache-Control")).toBe("public, max-age=3600");
+  expect(await icon.text()).toBe("");
+  expect(methods).toEqual(["GET"]);
+
+  const docs = await head("/docs");
+  const docsGet = await worker.fetch(new Request("https://typeahead.waow.tech/docs"), env, c.ctx);
+  expect(docs.status).toBe(200);
+  expect(docs.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
+  expect(docs.headers.get("Content-Type")).toBe(docsGet.headers.get("Content-Type"));
+  expect(await docs.text()).toBe("");
+  expect((await docsGet.text()).length).toBeGreaterThan(0);
+
+  const missing = await head("/nope");
+  expect(missing.status).toBe(404);
+  const search = await head("/xrpc/app.bsky.actor.searchActorsTypeahead?q=a");
+  expect(search.status).toBe(404);
+  await Promise.all(c.tasks);
+});
+
 test("/eval reads only saved observations, and both eval routes count as pages", async () => {
   const env = fakeEnv({ ...ENV, KV: { get: async () => null, put: async () => {} } });
   const c = ctx();
