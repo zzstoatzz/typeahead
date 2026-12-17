@@ -59,7 +59,7 @@ export function docsPage(): string {
     </header>
     <p class="intro">Search AT Protocol accounts from your app. Public API, no authentication required.</p>
     <nav aria-label="On this page">
-      <a href="#search">search</a><a href="#pds">PDS filters</a><a href="#profiles">profiles</a><a href="#behavior">behavior</a>
+      <a href="#search">search</a><a href="#sign-in">sign-in</a><a href="#pds">PDS filters</a><a href="#profiles">profiles</a><a href="#behavior">behavior</a>
     </nav>
 
     <section id="search">
@@ -78,8 +78,23 @@ export function docsPage(): string {
         <p>Replace <code>https://public.api.bsky.app</code> with <code>https://typeahead.waow.tech</code>. Keep <code>/xrpc/app.bsky.actor.searchActorsTypeahead</code>: it is a permanent alias with the same behavior as our canonical endpoint.</p>
         <p id="response-comparison">The response is a basic profile list without <code>viewer</code> state. If you need authenticated relationship information, obtain it separately through the user’s appview.</p>
       </details>
-      <p>Use your domain in <code>X-Client</code> for attribution on <a href="/stats">/stats</a>. Browser requests can also be attributed through <code>Origin</code>.</p>
+      <p>Use your domain in <code>X-Client</code> for attribution on <a href="/stats">/stats</a>. Browser requests are attributed through <code>Origin</code>, so leave <code>X-Client</code> out there: a custom header adds a CORS preflight request.</p>
       <p class="note">For tests, send <code>X-Client: smoke-testing</code>. Requests and errors stay in operational totals, but do not count toward public app adoption.</p>
+    </section>
+
+    <section id="sign-in">
+      <h2>Help people pick their handle at sign-in${anchor("sign-in", "Help people pick their handle at sign-in")}</h2>
+      <p>Call search as the person types, show the matches, and start OAuth with the handle they pick. There is nothing to install.</p>
+      <pre><code>const url = new URL("https://typeahead.waow.tech/xrpc/tech.waow.typeahead.searchActors");
+url.searchParams.set("q", input.value.trim());
+url.searchParams.set("limit", "5");
+const { actors } = await (await fetch(url)).json();
+// show each actor's handle, displayName and avatar</code></pre>
+      <ul>
+        <li>Wait for a short pause in typing (about 150 ms) before each request. The limit is 60 requests a minute per IP, and in a browser that is the person typing.</li>
+        <li>Still accept whatever they typed. A brand-new account or a new handle can take a moment to appear.</li>
+        <li>You don't need their PDS: your OAuth client resolves it from the handle.</li>
+      </ul>
     </section>
 
     <section id="pds">
@@ -114,7 +129,7 @@ GET /xrpc/app.bsky.actor.getProfiles?actors=zzstoatzz.io&amp;actors=...</code></
         <li>60 requests per minute per IP. Browser CORS is enabled.</li>
         <li>Search responses are edge-cached for 60 seconds; changes may take longer to arrive through ingestion.</li>
         <li>Invalid query parameters return <code>400</code>; rate limits return <code>429</code>; when our search engine fails, search returns an uncached <code>503</code> with <code>error: SearchUnavailable</code> and the engine's error as <code>cause</code>; retry shortly. Search does not answer from Bluesky on its own. PDS filters return <code>503 PdsScopeUnavailable</code> and never silently fall back.</li>
-        <li>Tantivy receives continuous source updates. Live updates do not wait for full snapshot rebuilds.</li>
+        <li>The index follows the network live: new accounts and profile changes don't wait for a periodic rebuild.</li>
       </ul>
       <p>For surprising ordering, see the <a href="/reputation">ranking report</a>. Ranking and visibility are separate decisions.</p>
       <details id="moderation">

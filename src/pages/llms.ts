@@ -13,7 +13,7 @@ GET https://typeahead.waow.tech/xrpc/tech.waow.typeahead.searchActors?q=<prefix>
 - pds: optional exact hosting hostname, e.g. acme.com. Filters before ranking and caps;
   custom-domain handles are included, subdomains are separate. Case-insensitive;
   HTTP(S) origin and trailing slash/dot accepted; ports, paths and empty values rejected (400).
-  Tantivy supports every recorded canonical PDS hostname, without a per-host actor-count cutoff.
+  Every recorded PDS hostname is supported, with no per-host account-count cutoff.
   Unknown PDS returns { "actors": [] }; accounts with unknown hosting metadata cannot match.
   Unavailable scope support returns 503 PdsScopeUnavailable, never unscoped fallback results.
   Results reflect indexed PDS identity.
@@ -25,17 +25,24 @@ GET https://typeahead.waow.tech/xrpc/tech.waow.typeahead.searchActors?q=<prefix>
 
 ## PDS preference
 
-Production supports prefer_pds=<hostname>, independently of the hard pds filter.
+prefer_pds=<hostname> ranks accounts on that PDS higher without filtering others out.
+It is independent of the hard pds filter.
 With no other preference parameters, same-PDS actors rank first within each exact/ordinary
 category. preference=pds_first makes this explicit. For a finite nonnegative score boost,
 use preference=boost&boost=<decimal>; boost alone also selects boost mode. Exact eligible
 handles retain priority. A boost is rounded to f32; supplying pds_first with boost is invalid.
 Preference/boost parameters without prefer_pds, unknown modes, malformed limits and invalid boosts return 400.
-Support is acknowledged by the backend and included in edge cache identity. Unsupported
-preference returns 503 PdsScopeUnavailable, never silently unpreferred results.
+The preference is part of the edge cache key. If the engine cannot apply it, the request
+returns 503 PdsScopeUnavailable, never silently unpreferred results.
 Unknown source PDS cannot match either a hard filter or a preference.
 Backend query rejection is 400; unavailable, stale or invalid backend responses are 503,
 not successful empty results. Canonical and compatibility endpoint bodies remain equal.
+
+## sign-in handle picker
+
+call search as the person types (wait ~150 ms after the last keystroke), show the matches,
+and start OAuth with the handle they pick. still accept free text: a brand-new account or
+handle can take a moment to appear. the OAuth client resolves the PDS from the handle.
 
 ## bluesky-compatible alias
 
@@ -59,8 +66,9 @@ the serving slot.
 - scripts should send a descriptive User-Agent (e.g. typeahead-community-smoke/1.0).
   Cloudflare can reject default library user agents with 403/error 1010 before the API.
 - rate limit: 60 req/min per IP. responses are edge-cached for 60s.
-- set an X-Client header (ideally your domain, e.g. "my-app.example.com") so your app is
-  attributed on https://typeahead.waow.tech/stats.
+- server-side callers: set an X-Client header (ideally your domain, e.g. "my-app.example.com")
+  so your app is attributed on https://typeahead.waow.tech/stats. browsers are attributed by
+  Origin; leave X-Client out there, since a custom header adds a CORS preflight request.
 
 ## profiles
 
