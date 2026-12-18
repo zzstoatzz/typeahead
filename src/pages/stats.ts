@@ -6,6 +6,8 @@ import type { SearchExclusions } from "../stats/exclusions";
 import type { StatsProfile } from "../stats/stats-profile";
 import { SOURCE_BRANDS } from "./source-brands";
 import { SOURCE_COLOR_SCRIPT } from "./source-colors";
+import { findUnusual } from "../stats/unusual";
+import { ratioText, unusualBadge, unusualStrip } from "./unusual-strip";
 
 export interface SnapshotPoint {
   ts: number;  // millisecond timestamp
@@ -222,6 +224,13 @@ export function statsPage(d: StatsData): string {
     (seriesByDomain[r.domain] ??= []).push([r.hour, r.hits]);
   }
   const trafficSeriesJson = jsonScript(seriesByDomain);
+  const unusual = findUnusual(seriesByDomain, nowSec);
+  const unusualByDomain = new Map(unusual.flags.map((f) => [f.domain, f]));
+  // the last full hour alone, so the now-fact can name an app that explains it
+  const unusualNow = {
+    hour: Math.floor(nowSec / 3600) - 1,
+    flags: findUnusual(seriesByDomain, nowSec, 1).flags.map((f) => ({ domain: f.domain, hits: f.hits, p50: f.p50 })),
+  };
   // raw 5-min buckets (last 48h) for the 24h view
   const seriesByDomain5m: Record<string, [number, number][]> = {};
   for (const r of d.trafficSeries5m) {
@@ -268,7 +277,9 @@ export function statsPage(d: StatsData): string {
 
   const sourcePills = d.trafficSources.map((row, i) => {
     const pct = trafficGrandTotal ? (row.hits / trafficGrandTotal * 100).toFixed(1) : '0';
-    return `<button type="button" data-domain="${esc(row.domain)}" data-hits="${row.hits}" data-share="${pct}" title="${esc(row.domain)} · ${row.hits.toLocaleString()} searches · ${pct}% of searches" aria-label="${esc(row.domain)}, ${row.hits.toLocaleString()} requests, ${pct}% of traffic" aria-pressed="false"${i >= 12 ? ' hidden' : ''}><span class="source-name">${esc(row.domain)}</span><span class="source-value">${pct}%</span></button>`;
+    const flag = unusualByDomain.get(row.domain);
+    const flagLabel = flag ? `, up ${ratioText(flag.ratio)} its usual hour in the last 24h` : '';
+    return `<button type="button" data-domain="${esc(row.domain)}" data-hits="${row.hits}" data-share="${pct}" title="${esc(row.domain)} · ${row.hits.toLocaleString()} searches · ${pct}% of searches" aria-label="${esc(row.domain)}, ${row.hits.toLocaleString()} requests, ${pct}% of traffic${flagLabel}" aria-pressed="false"${i >= 12 ? ' hidden' : ''}><span class="source-name">${esc(row.domain)}</span>${unusualBadge(flag)}<span class="source-value">${pct}%</span></button>`;
   }).join('');
 
   return `<!doctype html>
@@ -487,6 +498,35 @@ export function statsPage(d: StatsData): string {
     .now-reading { color: var(--text); }
     .now-verdict { display: inline-flex; align-items: center; gap: 0.25rem; color: var(--text); }
     .now-usual { color: var(--dim); }
+    .now-mostly { color: var(--amber); }
+    /* each app against its own last week: which one moved, not just that the total did */
+    .unusual { margin: -0.35rem 0 0.9rem; padding: 0.45rem 0.6rem 0.3rem; border: 1px solid var(--line); border-radius: 8px; }
+    .unusual-top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.1rem 0.6rem; margin-bottom: 0.2rem; }
+    .unusual-top h3 { margin: 0; font-size: 0.7rem; font-weight: 500; color: var(--text); }
+    .unusual-basis { font-size: 0.6rem; color: var(--dim); }
+    .unusual-row { display: flex; align-items: center; gap: 0.6rem; width: 100%; padding: 0.4rem 0.35rem; margin: 0 -0.35rem; box-sizing: content-box;
+                   background: transparent; border: 0; border-top: 1px solid var(--line); border-radius: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+    .unusual-top + .unusual-row { border-top: 0; }
+    .unusual-row:hover, .unusual-row[aria-pressed="true"] { background: var(--panel-2); }
+    .unusual-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .unusual-text { display: flex; flex-direction: column; gap: 0.05rem; min-width: 0; flex: 1; font-variant-numeric: tabular-nums; }
+    .unusual-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.5rem; }
+    .unusual-name { font-size: 0.72rem; color: var(--bright); overflow-wrap: anywhere; }
+    .unusual-ratio { display: inline-flex; align-items: center; gap: 0.2rem; font-size: 0.66rem; color: var(--muted); }
+    .unusual-row.big .unusual-ratio { color: var(--amber); }
+    .unusual-ratio svg, .unusual-badge svg { width: 9px; height: 9px; flex-shrink: 0; }
+    .unusual-detail { font-size: 0.62rem; color: var(--muted); }
+    .unusual-note { font-size: 0.6rem; color: var(--dim); }
+    .unusual-spark { width: 96px; height: 26px; flex-shrink: 0; overflow: visible; }
+    .unusual-spark polyline { fill: none; stroke: var(--dim); stroke-width: 1.2; vector-effect: non-scaling-stroke; }
+    .unusual-spark circle { fill: var(--muted); }
+    .unusual-row.big .unusual-spark polyline { stroke: var(--amber); }
+    .unusual-row.big .unusual-spark circle { fill: var(--amber); }
+    .unusual-empty { padding: 0.15rem 0 0.2rem; font-size: 0.62rem; color: var(--dim); }
+    @media (max-width: 420px) { .unusual-spark { width: 64px; } }
+    .unusual-badge { display: inline-flex; align-items: center; gap: 0.1rem; padding: 0 0.3rem; border-radius: 8px; font-size: 0.58rem; line-height: 1.5;
+                     border: 1px solid var(--amber); color: var(--amber); font-variant-numeric: tabular-nums; }
+    .unusual-badge.big { background: var(--amber); color: var(--bg); }
     .ct-row.usual { color: var(--dim); }
     .tseries-axis { display: flex; justify-content: space-between; font-size: 0.65rem;
                     color: var(--dim); margin-top: 0.25rem; font-variant-numeric: tabular-nums; }
@@ -626,6 +666,7 @@ export function statsPage(d: StatsData): string {
         <div class="metric"><div class="label" tabindex="0" data-tip="Mean response time of searches that missed the edge cache in the selected range.">avg cold</div><div class="value" id="cold-latency">${d.avgLatency.toFixed(0)} <small>ms</small></div><div class="delta-slot" id="cold-delta"></div></div>
       </div>
       <div class="now-fact" id="now-fact" hidden></div>
+      ${unusualStrip(unusual, seriesByDomain, nowSec)}
       <!-- the series lives INSIDE this card, directly under the control that
            drives it. It used to sit below the donut, several hundred pixels from
            a selector that silently governed it. -->
@@ -1144,11 +1185,20 @@ export function statsPage(d: StatsData): string {
       judged.append(verdict);
       const usual = document.createElement('span'); usual.className = 'now-usual'; usual.textContent = 'usual ' + fmtUsual(band);
       fact.append(label, when, reading, judged, usual);
+      const excess = value - band.p50;
+      const cause = state === 'above' && UNUSUAL_NOW.hour === hour
+        ? UNUSUAL_NOW.flags.find(f => f.hits - f.p50 >= 0.5 * excess) : null;
+      if (cause) {
+        const mostly = document.createElement('span'); mostly.className = 'now-mostly';
+        mostly.textContent = 'mostly ' + cause.domain + ' (+' + Math.round(cause.hits - cause.p50).toLocaleString() + ')';
+        fact.append(mostly);
+      }
       fact.title = 'Searches in the last complete hour, compared with the middle 80% of the same UTC hour over the last '
         + PROFILE.days + ' days. It does not follow the range selector.';
       fact.hidden = false;
     }
     const PAGE_TIME = ${nowSec};
+    const UNUSUAL_NOW = ${jsonScript(unusualNow)};
     const HISTORY = ${jsonScript(activityHistory(d.rows, nowSec))};
     ${WINDOW_EDITOR}
     function plottedRows(domain, cfg) {
@@ -1303,7 +1353,12 @@ export function statsPage(d: StatsData): string {
       else { const dot = document.createElement('span'); dot.className = 'ldot'; dot.style.background = domainColor(button.dataset.domain); button.prepend(dot); }
       button.addEventListener('click', () => { if (tsDim !== 'source') setDim('source'); applySelection(button.dataset.domain); });
     }
+    const unusualRows = [...document.querySelectorAll('.unusual-row[data-domain]')];
+    for (const button of unusualRows) {
+      button.addEventListener('click', () => { if (tsDim !== 'source') setDim('source'); applySelection(button.dataset.domain); });
+    }
     function renderSources() {
+      for (const button of unusualRows) button.setAttribute('aria-pressed', String(tsDim === 'source' && pinned.includes(button.dataset.domain)));
       if (!sourceButtons.length) return;
       const query = document.getElementById('source-search').value.trim().toLowerCase();
       let shown = 0;

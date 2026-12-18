@@ -557,6 +557,11 @@ the single-writer requirement and optional external scheduling.
 counts. `/stats?view=status` is the first place to look when something seems
 wrong.
 
+The activity card's "unusual in the last 24h" list names the apps whose
+searches in a complete hour jumped well past their own previous 7 days
+(`src/stats/unusual.ts` has the thresholds); a button pins that app on the
+chart, and its pill carries the same "N×" badge.
+
 - Every answer the Worker gives is counted by app, endpoint and status, in
   5-minute buckets. Searches that miss the cache are also counted by app.
 - The hourly cron writes the page's series to KV, records the account counts

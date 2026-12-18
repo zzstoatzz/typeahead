@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { statsPage, type StatsData } from "./stats";
 import { SOURCE_BRANDS } from "./source-brands";
+import { unusualStrip } from "./unusual-strip";
 
 function page(domains: string[], trafficAll?: StatsData["trafficAll"], totalSearches = 0): string {
   const trafficSources = domains.map((domain, i) => ({ domain, hits: 100 - i }));
@@ -297,5 +298,53 @@ describe("expected range", () => {
     expect(activity["1h"].recent.searches).toBe(4);
     expect(activity["1h"].prev.searches).toBe(0);
     expect(activity.all.prev).toBeNull();
+  });
+});
+
+describe("unusual in the last 24h", () => {
+  const unusualPage = (spike: number) => {
+    const last = Math.floor(Date.now() / 3_600_000) - 1;
+    const trafficSeries: StatsData["trafficSeries"] = [];
+    for (let ago = 0; ago < 200; ago++) {
+      trafficSeries.push({ hour: last - ago, domain: "bsky.app", hits: 400 });
+      trafficSeries.push({ hour: last - ago, domain: "unknown", hits: ago === 0 ? spike : 17 });
+    }
+    const trafficSources = [{ domain: "bsky.app", hits: 80_000 }, { domain: "unknown", hits: 7_000 }];
+    return statsPage({
+      total: 100, exclusions: null, profile: null, rows: [], totalSearches: 0,
+      avgLatency: 0, avgCacheLatency: 0, handlePct: "0", avatarPct: "0", snapshots: [],
+      trafficSources, trafficAll: { domains: 2, hits: 87_000 },
+      trafficSeries, trafficSeries5m: [], trafficDaily: [],
+      requestSeries: [], requestSeries5m: [], requestDaily: [],
+    });
+  };
+
+  test("names the app that spiked, with a button that pins it and a badge on its pill", () => {
+    const html = unusualPage(4110);
+    expect(html).toContain('<h3 id="unusual-title">unusual in the last 24h</h3>');
+    expect(html).toMatch(/<button type="button" class="unusual-row big" data-domain="unknown"/);
+    expect(html).toContain("242× usual");
+    expect(html).toContain("4,110 searches");
+    expect(html).toContain("usual ~17/h");
+    expect(html).toMatch(/data-domain="unknown"[^>]*up 242× its usual hour[^>]*>.*?<span class="unusual-badge big"/);
+    expect(html).not.toMatch(/data-domain="bsky\.app"[^>]*>(?:(?!<\/button>).)*unusual-badge/);
+    expect(html).toContain("does not follow the range selector");
+  });
+
+  test("marks an hour from the previous UTC day", () => {
+    const now = Date.UTC(2026, 11, 18, 4, 10) / 1000;
+    const flag = { domain: "marque.at", hour: Date.UTC(2026, 11, 17, 4) / 3_600_000, hits: 67, p50: 0, p90: 12, ratio: 67, excess: 55, recurring: 0, hourTotal: 700, tier: "small" as const };
+    const html = unusualStrip({ flags: [flag], checked: 1 }, {}, now);
+    expect(html).toContain("67 searches yesterday 04:00–05:00 UTC");
+    expect(html).toContain("small app, under 10% of that hour");
+    const today = unusualStrip({ flags: [{ ...flag, hour: flag.hour + 23 }], checked: 1 }, {}, now);
+    expect(today).toContain("67 searches 03:00–04:00 UTC");
+  });
+
+  test("says how many sources it checked when nothing stands out", () => {
+    const html = unusualPage(17);
+    expect(html).toContain("nothing unusual · 2 sources checked");
+    expect(html).not.toContain('class="unusual-row');
+    expect(html).not.toContain('<span class="unusual-badge');
   });
 });
