@@ -485,6 +485,14 @@ whose Worker artifacts are deployed and have passed the applicable smoke gates.
 Its annotation records a Build Output digest for every Worker. To deploy, sign
 in with `bunx cf auth login` or use an existing `CLOUDFLARE_API_TOKEN`.
 
+A push to `main` that changes a Worker input releases from tangled CI
+(`.tangled/workflows/deploy.yml`): after the build and tests pass, it runs
+`just release --all --yes` on a fresh checkout of that commit and pushes the
+tag over SSH with the `RELEASE_SSH_KEY` secret. CI deploys every Worker on
+every run because it keeps no record of a failed attempt between runs. A run
+whose commit is no longer the tip of `main` exits without deploying, since the
+newer run releases it. Running it by hand, below, is for reruns and recovery.
+
 ```sh
 just release --plan   # build locally and show what would deploy
 just release          # the plan, a prompt, the deploys, the tag

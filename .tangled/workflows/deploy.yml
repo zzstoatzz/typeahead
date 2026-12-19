@@ -1,3 +1,5 @@
+# Verifies the Workers, then releases them: deploys every Worker through its
+# smoke gate and tags the commit (`just release`, docs/operating.md#release).
 # Runs only when the Workers, their tests or their configuration change.
 when:
   - event: ["push"]
@@ -6,6 +8,10 @@ when:
       - "src/**"
       - "scripts/**/*.ts"
       - "scripts/ci-workerd.sh"
+      - "scripts/release.py"
+      - "scripts/smoke.py"
+      - "scripts/smoke-images.py"
+      - "justfile"
       - "migrations/**"
       - "lexicons/**"
       - "tools/**"
@@ -30,10 +36,20 @@ dependencies:
   - gcc
   - patchelf
   - coreutils
+  - git
+  - openssh
+  - just
+  - uv
+  - python3
 
-# Deploy is intentionally NOT done from tangled CI — the secrets path has been
-# unreliable (rolled values don't propagate, see commits 0ff3acb/eacaf7f). The
-# Workers are deployed manually with `just release`. CI builds and tests.
+# Secrets, held in the sops store and synced to the spindle:
+#   CLOUDFLARE_API_TOKEN  deploys the Workers and reads the control database
+#   RELEASE_SSH_KEY       base64 of the private key that pushes the tag (the sync is one line per secret)
+#   TYPEAHEAD_SECRET      optional: without it the smoke suite skips its admin checks
+environment:
+  CLOUDFLARE_ACCOUNT_ID: "3e9ba01cd687b3c4d29033908177072e"
+  RELEASE_PUSH_URL: "git@tangled.org:did:plc:nabched6glrnfsrsudl6j2ym"
+  RELEASE_KNOWN_HOSTS: "tangled.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAII2UShEm/FFPmYZUizaPnIqOJuynoCQpcLhl5PPHd02n"
 
 steps:
   - name: verify
@@ -51,3 +67,34 @@ steps:
       node_modules/.bin/cf deploy --dry-run --no-provision --mode transport
       node_modules/.bin/cf deploy --dry-run --no-provision --mode renderer
       node_modules/.bin/cf deploy --dry-run --no-provision --mode collector
+
+  - name: release
+    command: |
+      set -euo pipefail
+      : "${CLOUDFLARE_API_TOKEN:?add the CLOUDFLARE_API_TOKEN secret}"
+      : "${RELEASE_SSH_KEY:?add the RELEASE_SSH_KEY secret}"
+      umask 077
+      mkdir -p ~/.ssh
+      printf '%s' "$RELEASE_SSH_KEY" | base64 -d > ~/.ssh/release
+      printf '%s\n' "$RELEASE_KNOWN_HOSTS" > ~/.ssh/known_hosts
+      export GIT_SSH_COMMAND="ssh -i ~/.ssh/release -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+      git config user.name "typeahead release"
+      git config user.email "release@typeahead.waow.tech"
+      # the checkout is detached at the pushed commit; the release wants a
+      # clean checkout of origin/main, fetched over HTTPS, pushed over SSH
+      git remote get-url origin >/dev/null 2>&1 || git remote add origin "$TANGLED_REPO_URL"
+      git remote set-url origin "$TANGLED_REPO_URL"
+      git remote set-url --push origin "$RELEASE_PUSH_URL"
+      git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+      # the clone is one commit deep; the release diffs against the last tag
+      if [ "$(git rev-parse --is-shallow-repository)" = true ]; then git fetch --quiet --unshallow origin; fi
+      git fetch --quiet --tags origin
+      # a newer push to main has its own run, which releases this commit too
+      if [ "$(git rev-parse origin/main)" != "$TANGLED_SHA" ]; then
+        echo "main moved past $TANGLED_SHA; the newer run releases it"
+        exit 0
+      fi
+      git checkout --quiet -B main origin/main
+      # Every Worker, every run: a failed release leaves production off its
+      # tag, and this machine keeps no record of what was attempted.
+      just release --all --yes

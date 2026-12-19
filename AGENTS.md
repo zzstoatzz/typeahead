@@ -183,8 +183,11 @@ regression is pinned). Extend it, don't prune it.
 - A slot image is deployed with `fly deploy . --config deploy/slot/fly.toml -a <standby app>`,
   standby first, then a route flip, then the other slot:
   [operating](docs/operating.md#upgrade-the-slots).
-- Deploy is manual (not tangled CI — the secret path is unreliable; CI only builds + tests +
-  `cf deploy --dry-run`). So the smoke gate lives in the deploy recipe, not in CI.
+- Releases run in tangled CI. A push to `main` that touches the Workers runs
+  `.tangled/workflows/deploy.yml`: build, tests, dry-runs, then `just release --all --yes`,
+  so every Worker goes through its smoke gate and the commit is tagged. Its secrets
+  (`CLOUDFLARE_API_TOKEN`, `RELEASE_SSH_KEY`) come from the sops store (`just sync` there).
+  `just release` by hand still works for a rerun or a recovery.
 - The system before the store slots (a separate ingester, Turso, a twice-daily index
   refresh) is gone: apps, data, code and recipes. What was removed is listed in
   [teardown](docs/history/teardown.md).
