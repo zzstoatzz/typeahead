@@ -8,6 +8,16 @@ const SPARK_W = 96, SPARK_H = 24;
 
 const UP = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M5 8.5V1.8M2 4.6 5 1.6l3 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
+const CHEVRON = '<svg class="unusual-chevron" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5l3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+const OPEN_KEY = "ta.unusualOpen.v1";
+// runs right after the element is parsed, so a remembered open list is open in the first paint
+const RESTORE = `<script>(() => {
+  const el = document.getElementById('unusual');
+  try { el.open = localStorage.getItem('${OPEN_KEY}') === '1'; } catch (_) {}
+  el.addEventListener('toggle', () => { try { localStorage.setItem('${OPEN_KEY}', el.open ? '1' : '0'); } catch (_) {} });
+})();</script>`;
+
 const clock = (hour: number) => String(((hour % 24) + 24) % 24).padStart(2, "0") + ":00";
 
 export function ratioText(ratio: number): string {
@@ -44,14 +54,22 @@ function row(flag: UnusualHour, series: HourlySeries, nowSec: number): string {
     + `</span>${spark(recentHours(series, flag.domain, nowSec, SPARK_HOURS), flag.hour - firstHour)}</button>`;
 }
 
-/** The "unusual in the last 24h" strip for the activity card. */
+function summaryFacts(flags: UnusualHour[]): string {
+  const sep = '<span class="unusual-sep">·</span>';
+  const top = flags[0];
+  if (!top) return `${sep}<span class="unusual-none">nothing unusual</span>`;
+  return `${sep}<span class="unusual-count">${flags.length}</span>${sep}`
+    + `<span class="unusual-lead ${top.tier}"><span class="unusual-lead-name">${esc(top.domain)}</span>${UP}${ratioText(top.ratio)}</span>`;
+}
+
+/** The "unusual in the last 24h" strip for the activity card: one line until opened. */
 export function unusualStrip(report: UnusualReport, series: HourlySeries, nowSec: number): string {
   const rows = report.flags.length
     ? report.flags.map((f) => row(f, series, nowSec)).join("")
-    : `<div class="unusual-empty">nothing unusual · ${report.checked.toLocaleString("en-US")} sources checked</div>`;
-  return `<section class="unusual" id="unusual" aria-labelledby="unusual-title" title="Each app's complete hours in the last 24 hours (UTC), compared with that app's own previous 7 days. It does not follow the range selector.">`
-    + `<div class="unusual-top"><h3 id="unusual-title">unusual in the last 24h</h3><span class="unusual-basis">each source vs its own last 7 days</span></div>`
-    + rows + `</section>`;
+    : `<div class="unusual-empty">${report.checked.toLocaleString("en-US")} sources checked</div>`;
+  return `<details class="unusual" id="unusual"><summary title="Each app's complete hours in the last 24 hours (UTC), compared with that app's own previous 7 days. It does not follow the range selector.">`
+    + `<h3>unusual in the last 24h</h3>${summaryFacts(report.flags)}${CHEVRON}</summary>`
+    + `<div class="unusual-body"><div class="unusual-basis">each source vs its own last 7 days</div>${rows}</div></details>${RESTORE}`;
 }
 
 /** The small "↑ N×" mark on a flagged app's pill. */

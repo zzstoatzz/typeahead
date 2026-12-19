@@ -500,13 +500,27 @@ export function statsPage(d: StatsData): string {
     .now-usual { color: var(--dim); }
     .now-mostly { color: var(--amber); }
     /* each app against its own last week: which one moved, not just that the total did */
-    .unusual { margin: -0.35rem 0 0.9rem; padding: 0.45rem 0.6rem 0.3rem; border: 1px solid var(--line); border-radius: 8px; }
-    .unusual-top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.1rem 0.6rem; margin-bottom: 0.2rem; }
-    .unusual-top h3 { margin: 0; font-size: 0.7rem; font-weight: 500; color: var(--text); }
-    .unusual-basis { font-size: 0.6rem; color: var(--dim); }
+    .unusual { margin: -0.35rem 0 0.9rem; border: 1px solid var(--line); border-radius: 8px; }
+    .unusual summary { display: flex; align-items: center; gap: 0.35rem; min-height: 44px; padding: 0 0.6rem; border-radius: 7px; cursor: pointer; list-style: none;
+                       font-size: 0.66rem; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .unusual summary::-webkit-details-marker { display: none; }
+    .unusual summary:hover { background: var(--panel-2); }
+    .unusual summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .unusual h3 { margin: 0; font-size: inherit; font-weight: 500; color: var(--text); }
+    .unusual-sep { color: var(--dim); }
+    .unusual-lead { display: inline-flex; align-items: center; gap: 0.2rem; min-width: 0; }
+    .unusual-lead-name, .unusual-none { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    @media (max-width: 360px) { .unusual-count, .unusual-count + .unusual-sep { display: none; } }
+    .unusual-lead.big { color: var(--amber); }
+    .unusual-lead svg { width: 9px; height: 9px; flex-shrink: 0; }
+    .unusual-chevron { width: 10px; height: 10px; flex-shrink: 0; margin-left: auto; color: var(--dim); transition: transform 0.15s; }
+    .unusual[open] .unusual-chevron { transform: rotate(180deg); }
+    @media (prefers-reduced-motion: reduce) { .unusual-chevron { transition: none; } }
+    .unusual-body { padding: 0 0.6rem 0.3rem; }
+    .unusual-basis { margin-bottom: 0.2rem; font-size: 0.6rem; color: var(--dim); }
     .unusual-row { display: flex; align-items: center; gap: 0.6rem; width: 100%; padding: 0.4rem 0.35rem; margin: 0 -0.35rem; box-sizing: content-box;
                    background: transparent; border: 0; border-top: 1px solid var(--line); border-radius: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-    .unusual-top + .unusual-row { border-top: 0; }
+    .unusual-basis + .unusual-row { border-top: 0; }
     .unusual-row:hover, .unusual-row[aria-pressed="true"] { background: var(--panel-2); }
     .unusual-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     .unusual-text { display: flex; flex-direction: column; gap: 0.05rem; min-width: 0; flex: 1; font-variant-numeric: tabular-nums; }

@@ -321,7 +321,6 @@ describe("unusual in the last 24h", () => {
 
   test("names the app that spiked, with a button that pins it and a badge on its pill", () => {
     const html = unusualPage(4110);
-    expect(html).toContain('<h3 id="unusual-title">unusual in the last 24h</h3>');
     expect(html).toMatch(/<button type="button" class="unusual-row big" data-domain="unknown"/);
     expect(html).toContain("242× usual");
     expect(html).toContain("4,110 searches");
@@ -329,6 +328,18 @@ describe("unusual in the last 24h", () => {
     expect(html).toMatch(/data-domain="unknown"[^>]*up 242× its usual hour[^>]*>.*?<span class="unusual-badge big"/);
     expect(html).not.toMatch(/data-domain="bsky\.app"[^>]*>(?:(?!<\/button>).)*unusual-badge/);
     expect(html).toContain("does not follow the range selector");
+  });
+
+  const summaryText = (html: string) =>
+    html.match(/<details class="unusual"[^>]*><summary[^>]*>(.*?)<\/summary>/s)![1]!
+      .replace(/<svg.*?<\/svg>/gs, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+  test("collapses to one line naming the count and the top app", () => {
+    const html = unusualPage(4110);
+    expect(html).toContain('<details class="unusual" id="unusual"><summary');
+    expect(summaryText(html)).toBe("unusual in the last 24h · 1 · unknown 242×");
+    expect(html).toContain('<span class="unusual-lead big">');
+    expect(html.indexOf("each source vs its own last 7 days")).toBeGreaterThan(html.indexOf("</summary>"));
   });
 
   test("says under 1/h for an app that is usually silent", () => {
@@ -352,7 +363,8 @@ describe("unusual in the last 24h", () => {
 
   test("says how many sources it checked when nothing stands out", () => {
     const html = unusualPage(17);
-    expect(html).toContain("nothing unusual · 2 sources checked");
+    expect(summaryText(html)).toBe("unusual in the last 24h · nothing unusual");
+    expect(html).toContain("2 sources checked");
     expect(html).not.toContain('class="unusual-row');
     expect(html).not.toContain('<span class="unusual-badge');
   });
