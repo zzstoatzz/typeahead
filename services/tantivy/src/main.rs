@@ -186,8 +186,8 @@ async fn run(command: String, args: HashMap<String, String>, concurrency: usize)
                 let rate: u64 = rate
                     .parse()
                     .ok()
-                    .filter(|rate| (1..=10_000).contains(rate))
-                    .ok_or_else(|| Error::Invalid("--merge-write-mb-s must be 1..10000".into()))?;
+                    .filter(|rate| *rate <= 10_000)
+                    .ok_or_else(|| Error::Invalid("--merge-write-mb-s must be 0..10000".into()))?;
                 engine.set_merge_write_rate(rate * 1_000_000);
             }
             if let Some(extensions) = args.get("warm-segment-files") {

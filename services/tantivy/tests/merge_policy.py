@@ -107,6 +107,7 @@ def run():
             child, public, admin = start(data, log, secret, extra=FLAGS)
             try:
                 assert request(public, '/index/status')[2]['query_config']['merge'] == SETTINGS
+                assert request(public, '/index/status')[2]['query_config']['merge_write_bytes_per_second'] == 4000000
                 source = Source(admin, secret)
                 most = 0
                 for at in range(0, ACTORS, 500):

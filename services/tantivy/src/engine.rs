@@ -32,6 +32,9 @@ const FORMAT: &str = "tantivy-0.27-f32-did-v1";
 const SOURCE_FORMAT: &str = "tantivy-0.27-f32-did-source-v2";
 const POLICY_FORMAT: &str = "tantivy-0.27-f32-did-policy-v3";
 const EXPIRY_FORMAT: &str = "tantivy-0.27-f32-did-expiry-v4";
+/// Segments at which merges count as behind. A slot in normal use holds fewer
+/// than a dozen, and the engine stops answering past 256.
+const UNPACED_SEGMENTS: usize = 64;
 mod expiry_coverage;
 static QUARANTINED_HANDLES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
     serde_json::from_str(include_str!(concat!(
@@ -487,6 +490,18 @@ impl Engine {
     pub fn set_merge_write_rate(&self, bytes_per_second: u64) {
         self.merge_pace.set(bytes_per_second);
     }
+    pub fn merge_write_rate(&self) -> u64 {
+        self.merge_pace.bytes_per_second()
+    }
+    /// Let merges write at full speed while a generation has this many
+    /// segments. Held back they would never catch up with a resync's writes,
+    /// and past `max_segments` the engine stops answering.
+    fn pace_merges(&self, segments: usize) {
+        let behind = segments >= UNPACED_SEGMENTS;
+        if self.merge_pace.lift(behind) && self.merge_write_rate() > 0 {
+            eprintln!("{}", json!({"event":"merge_write_limit","lifted":behind,"segments":segments}));
+        }
+    }
     /// Count label-expiry coverage again when the index's count was made
     /// under other moderation rules or another classifier, before any write
     /// is accepted. A write is refused while the two differ, so without this
@@ -829,6 +844,7 @@ impl Engine {
             }
         };
         self.warm_new_segments(&next, Some(&generation));
+        self.pace_merges(next.searcher.segment_readers().len());
         *self.generation.write().unwrap() = next;
         receipt.watermark = metadata.watermark;
         receipt.source_cursor = metadata.source_cursor;

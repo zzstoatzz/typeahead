@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -17,18 +17,24 @@ use tantivy::directory::{
     error::{DeleteError, LockError, OpenReadError, OpenWriteError},
 };
 
-/// The most one write passes on before it waits. Tantivy hands over a whole
+/// The most one write passes on before it waits. Tantivy can hand over a whole
 /// segment's stored documents, gigabytes, as a single slice.
 const CHUNK_BYTES: usize = 256 * 1024;
 /// How much a merge writes to one file between syncs. Left to the kernel, the
 /// pages pile up in memory and reach the disk in one burst.
 const SYNC_BYTES: usize = 8 * 1024 * 1024;
 
+/// Time a merge spent reading, computing and syncing counts towards the wait
+/// for its next write, up to this much. Beyond it, idle time earns nothing.
+const CREDIT: Duration = Duration::from_secs(1);
+
 /// One budget of bytes a second, shared by every merge that is running.
 #[derive(Debug, Default)]
 pub(super) struct Pace {
     /// 0 is no limit.
     bytes_per_second: AtomicU64,
+    /// Set while merges have fallen behind and may write at full speed.
+    lifted: AtomicBool,
     free_at: Mutex<Option<Instant>>,
 }
 
@@ -36,24 +42,32 @@ impl Pace {
     pub(super) fn set(&self, bytes_per_second: u64) {
         self.bytes_per_second.store(bytes_per_second, Ordering::Relaxed);
     }
+    pub(super) fn bytes_per_second(&self) -> u64 {
+        self.bytes_per_second.load(Ordering::Relaxed)
+    }
+    /// Returns whether this changed anything.
+    pub(super) fn lift(&self, lifted: bool) -> bool {
+        self.lifted.swap(lifted, Ordering::Relaxed) != lifted
+    }
     fn limited(&self) -> bool {
-        self.bytes_per_second.load(Ordering::Relaxed) > 0
+        self.bytes_per_second() > 0
     }
     /// Book `bytes` at `now` and return how long to wait before writing more.
     fn book(&self, bytes: usize, now: Instant) -> Duration {
-        let rate = self.bytes_per_second.load(Ordering::Relaxed);
-        if rate == 0 {
+        let rate = self.bytes_per_second();
+        if rate == 0 || self.lifted.load(Ordering::Relaxed) {
             return Duration::ZERO;
         }
         let mut free_at = self.free_at.lock().unwrap_or_else(PoisonError::into_inner);
-        let until = free_at.map_or(now, |at| at.max(now)) + Duration::from_secs_f64(bytes as f64 / rate as f64);
+        let earliest = now.checked_sub(CREDIT).unwrap_or(now);
+        let until = free_at.map_or(now, |at| at.max(earliest)) + Duration::from_secs_f64(bytes as f64 / rate as f64);
         *free_at = Some(until);
-        until - now
+        until.saturating_duration_since(now)
     }
 }
 
 /// The index directory, with the files a merge writes held to `Pace`. Commits
-/// and deletes write at full speed.
+/// write at full speed.
 #[derive(Clone)]
 pub(super) struct PacedDirectory {
     root: PathBuf,
@@ -192,14 +206,30 @@ mod tests {
     }
 
     #[test]
-    fn merges_running_together_share_one_rate_and_idle_time_is_not_saved_up() {
+    fn merges_running_together_share_one_rate_and_only_a_second_of_idle_time_counts() {
         let pace = Pace::default();
         let now = Instant::now();
         assert_eq!(pace.book(1000, now), Duration::ZERO);
         pace.set(1000);
         assert_eq!(pace.book(1000, now), Duration::from_secs(1));
         assert_eq!(pace.book(500, now), Duration::from_millis(1500));
+        // the 400 ms a merge then spent working are not waited for again
+        let worked = now + Duration::from_millis(1900);
+        assert_eq!(pace.book(1000, worked), Duration::from_millis(600));
         let later = now + Duration::from_secs(60);
+        assert_eq!(pace.book(1000, later), Duration::ZERO);
         assert_eq!(pace.book(1000, later), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn merges_that_fell_behind_are_not_held_back_until_they_catch_up() {
+        let pace = Pace::default();
+        let now = Instant::now();
+        pace.set(1000);
+        assert!(pace.lift(true));
+        assert!(!pace.lift(true));
+        assert_eq!(pace.book(1_000_000, now), Duration::ZERO);
+        assert!(pace.lift(false));
+        assert_eq!(pace.book(1000, now), Duration::from_secs(1));
     }
 }
