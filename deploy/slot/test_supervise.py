@@ -382,6 +382,7 @@ class SuperviseTest(unittest.TestCase):
 
     def test_the_merge_write_rate_reaches_the_index(self) -> None:
         slot = Slot(self, INDEX_MERGE_WRITE_MB_S="4")
+        slot.wait_for("start", "store", 1)
         slot.wait_for("start", "index", 1)
         slot.expect("--merge-write-mb-s 4")
         self.stop(slot)
