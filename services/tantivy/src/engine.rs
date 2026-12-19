@@ -41,6 +41,7 @@ static QUARANTINED_HANDLES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLo
     .expect("valid committed identity quarantine")
 });
 mod boost;
+mod merge_pace;
 mod merge_threads;
 mod rank_merge;
 mod read;
@@ -361,6 +362,7 @@ pub struct Engine {
     pub allow_stale: bool,
     pub max_sync_lag_s: u64,
     merge: MergeSettings,
+    merge_pace: Arc<merge_pace::Pace>,
     /// The index directory and the file extensions to read into the page
     /// cache for each segment a generation is the first to hold; empty
     /// reads nothing.
@@ -381,7 +383,11 @@ pub struct ApplyReceipt {
 }
 impl Engine {
     pub fn open(data: &Path, writer_memory: usize) -> Result<Self> {
-        let index = Index::open_in_dir(data.join("index"))?;
+        let merge_pace = Arc::new(merge_pace::Pace::default());
+        let index = Index::open(
+            merge_pace::PacedDirectory::open(data.join("index"), merge_pace.clone())
+                .map_err(|e| Error::Storage(format!("open index: {e}")))?,
+        )?;
         check_format(&index)?;
         let fields = Fields::from_index(&index)?;
         let metadata = load_metadata(&index)?;
@@ -414,6 +420,7 @@ impl Engine {
             allow_stale: false,
             max_sync_lag_s: 1800,
             merge: MergeSettings::default(),
+            merge_pace,
             warm: (data.join("index"), Vec::new()),
             healthy: AtomicBool::new(true),
             hydration,
@@ -473,6 +480,12 @@ impl Engine {
             .lock()
             .map_err(|_| Error::Storage("writer lock poisoned".into()))?;
         merge_threads::renice(nice)
+    }
+    /// Hold everything merges write, together, to this many bytes a second, so
+    /// a merge leaves the disk to searches. 0 is no limit. It applies to merge
+    /// files opened from now on.
+    pub fn set_merge_write_rate(&self, bytes_per_second: u64) {
+        self.merge_pace.set(bytes_per_second);
     }
     /// Count label-expiry coverage again when the index's count was made
     /// under other moderation rules or another classifier, before any write

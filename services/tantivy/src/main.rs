@@ -182,6 +182,14 @@ async fn run(command: String, args: HashMap<String, String>, concurrency: usize)
                 let threads = engine.set_merge_niceness(nice)?;
                 eprintln!("{}", serde_json::json!({"event":"merge_threads_reniced","threads":threads,"nice":nice}));
             }
+            if let Some(rate) = args.get("merge-write-mb-s") {
+                let rate: u64 = rate
+                    .parse()
+                    .ok()
+                    .filter(|rate| (1..=10_000).contains(rate))
+                    .ok_or_else(|| Error::Invalid("--merge-write-mb-s must be 1..10000".into()))?;
+                engine.set_merge_write_rate(rate * 1_000_000);
+            }
             if let Some(extensions) = args.get("warm-segment-files") {
                 engine.warm_segment_files(extensions.split(',').map(str::to_owned).collect())?;
             }
