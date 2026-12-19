@@ -449,7 +449,7 @@ async fn status(State(app): State<App>) -> Response {
     value["instance_id"] = json!(app.instance_id.as_ref().map(|value| value.as_str()));
     value["binary_sha256"] = json!(app.binary_sha256.as_str());
     value["retrieval_strategy"] = json!(app.engine.retrieval.name());
-    value["query_config"] = json!({"retrieval_strategy":app.engine.retrieval.name(),"max_candidates":app.engine.max_candidates,"max_segments":app.engine.max_segments,"allow_partial":app.engine.allow_partial,"allow_stale":app.engine.allow_stale,"max_sync_lag_s":app.engine.max_sync_lag_s,"concurrency":app.configured_concurrency,"admission_wait_ms":app.admission_wait.as_millis() as u64,"merge":app.engine.merge_settings(),"merge_write_bytes_per_second":app.engine.merge_write_rate()});
+    value["query_config"] = json!({"retrieval_strategy":app.engine.retrieval.name(),"max_candidates":app.engine.max_candidates,"max_segments":app.engine.max_segments,"allow_partial":app.engine.allow_partial,"allow_stale":app.engine.allow_stale,"max_sync_lag_s":app.engine.max_sync_lag_s,"concurrency":app.configured_concurrency,"admission_wait_ms":app.admission_wait.as_millis() as u64,"merge":app.engine.merge_settings(),"merge_write_bytes_per_second":app.engine.merge_write_rate(),"merge_write_limit_lifted":app.engine.merge_write_limit_lifted()});
     value["ready"] = json!(app.engine.generation_ready(&g));
     value["segments"] = json!(g.searcher.segment_readers().len());
     let stored = |count: fn(&tantivy::SegmentReader) -> u32| -> u64 {

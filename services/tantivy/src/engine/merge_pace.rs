@@ -45,6 +45,9 @@ impl Pace {
     pub(super) fn bytes_per_second(&self) -> u64 {
         self.bytes_per_second.load(Ordering::Relaxed)
     }
+    pub(super) fn lifted(&self) -> bool {
+        self.lifted.load(Ordering::Relaxed)
+    }
     /// Returns whether this changed anything.
     pub(super) fn lift(&self, lifted: bool) -> bool {
         self.lifted.swap(lifted, Ordering::Relaxed) != lifted
@@ -55,7 +58,7 @@ impl Pace {
     /// Book `bytes` at `now` and return how long to wait before writing more.
     fn book(&self, bytes: usize, now: Instant) -> Duration {
         let rate = self.bytes_per_second();
-        if rate == 0 || self.lifted.load(Ordering::Relaxed) {
+        if rate == 0 || self.lifted() {
             return Duration::ZERO;
         }
         let mut free_at = self.free_at.lock().unwrap_or_else(PoisonError::into_inner);

@@ -234,15 +234,16 @@ was 4.9 ms with the merge threads at 0 and 3.0 ms at 19, twice.
 
 `--merge-write-mb-s N` holds everything merges write, together, to N megabytes a
 second, and syncs it every 8 MB so that it does not reach the disk in bursts;
-0 or unset, merges write as fast as they can. With 64 or more segments the limit is
-lifted until there are fewer, so merges can catch up with a resync
+0 or unset, merges write as fast as they can. At 24 segments the limit is
+lifted until there are fewer than 12, so merges can catch up with a resync
 (`merge_write_limit` in the log). Niceness does not cover this: it orders
 the CPU and not the disk. On `typeahead-slot-a` on 2026-12-19, rewriting the
 19-million-document segment at full speed kept the volume at its 32 MB/s for
 four minutes, and 441 of 1,223 searches in them were refused.
 
 `/index/status` reports the settings in force as `query_config.merge`
-and `query_config.merge_write_bytes_per_second`, and
+and `query_config.merge_write_bytes_per_second`, whether the limit is lifted now as
+`query_config.merge_write_limit_lifted`, and
 `documents` and `deleted_documents`, summed over the generation's segments. Merges
 run on Tantivy's merge threads, not under the writer lock; a merged segment is
 served from the next commit. `tests/merge_policy.py` runs a slot's

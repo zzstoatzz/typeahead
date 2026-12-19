@@ -32,9 +32,11 @@ const FORMAT: &str = "tantivy-0.27-f32-did-v1";
 const SOURCE_FORMAT: &str = "tantivy-0.27-f32-did-source-v2";
 const POLICY_FORMAT: &str = "tantivy-0.27-f32-did-policy-v3";
 const EXPIRY_FORMAT: &str = "tantivy-0.27-f32-did-expiry-v4";
-/// Segments at which merges count as behind. A slot in normal use holds fewer
-/// than a dozen, and the engine stops answering past 256.
-const UNPACED_SEGMENTS: usize = 64;
+/// Segments at which merges count as behind, and below which they have caught
+/// up. A slot in normal use holds fewer than a dozen, and the engine stops
+/// answering past 256.
+const MERGES_BEHIND: usize = 24;
+const MERGES_CAUGHT_UP: usize = 12;
 mod expiry_coverage;
 static QUARANTINED_HANDLES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
     serde_json::from_str(include_str!(concat!(
@@ -493,11 +495,15 @@ impl Engine {
     pub fn merge_write_rate(&self) -> u64 {
         self.merge_pace.bytes_per_second()
     }
-    /// Let merges write at full speed while a generation has this many
-    /// segments. Held back they would never catch up with a resync's writes,
-    /// and past `max_segments` the engine stops answering.
+    pub fn merge_write_limit_lifted(&self) -> bool {
+        self.merge_pace.lifted()
+    }
+    /// Let merges write at full speed from `MERGES_BEHIND` segments until
+    /// there are fewer than `MERGES_CAUGHT_UP`. Held back they would never
+    /// catch up with a resync's writes, and past `max_segments` the engine
+    /// stops answering.
     fn pace_merges(&self, segments: usize) {
-        let behind = segments >= UNPACED_SEGMENTS;
+        let behind = segments >= if self.merge_pace.lifted() { MERGES_CAUGHT_UP } else { MERGES_BEHIND };
         if self.merge_pace.lift(behind) && self.merge_write_rate() > 0 {
             eprintln!("{}", json!({"event":"merge_write_limit","lifted":behind,"segments":segments}));
         }
@@ -555,6 +561,7 @@ impl Engine {
     /// Start the merges the previous process left pending, before any write
     /// is accepted. The commit carries the committed payload unchanged.
     pub fn start_pending_merges(&self) -> Result<()> {
+        self.pace_merges(self.snapshot().searcher.segment_readers().len());
         let mut writer = self
             .writer
             .lock()

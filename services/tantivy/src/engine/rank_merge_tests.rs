@@ -625,3 +625,17 @@ fn the_rank_key_orders_score_then_profile_then_did() {
     assert_eq!(rank_score(&keys[0]), 2.0);
     assert_eq!(rank_score(&keys[1]), 1.0);
 }
+
+#[test]
+fn the_merge_write_limit_lifts_when_segments_pile_up_and_returns_once_they_are_merged() {
+    let (_directory, engine, _rows) = fixture(MERGES_BEHIND - 1);
+    assert!(!engine.merge_write_limit_lifted());
+    apply(&engine, vec![row(5000)], None);
+    assert!(engine.merge_write_limit_lifted());
+    engine.pace_merges(MERGES_CAUGHT_UP);
+    assert!(engine.merge_write_limit_lifted());
+    engine.pace_merges(MERGES_CAUGHT_UP - 1);
+    assert!(!engine.merge_write_limit_lifted());
+    engine.start_pending_merges().unwrap();
+    assert!(engine.merge_write_limit_lifted());
+}
