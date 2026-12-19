@@ -380,6 +380,12 @@ class SuperviseTest(unittest.TestCase):
         slot.expect("[index] up MODE= STORE_DIR= PORT= MALLOC_ARENA_MAX= args=serve")
         self.stop(slot)
 
+    def test_the_merge_write_rate_reaches_the_index(self) -> None:
+        slot = Slot(self, INDEX_MERGE_WRITE_MB_S="4")
+        slot.wait_for("start", "index", 1)
+        slot.expect("--merge-write-mb-s 4")
+        self.stop(slot)
+
     def memory_hierarchy(self) -> Path:
         root = Path(tempfile.mkdtemp(prefix="supervise-cgroup."))
         self.addCleanup(shutil.rmtree, root, True)
