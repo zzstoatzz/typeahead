@@ -28,7 +28,7 @@ function row(flag: UnusualHour, series: HourlySeries, nowSec: number): string {
   const name = esc(flag.domain);
   // the window spans two UTC days, so a bare 04:00 could be either
   const day = Math.floor(flag.hour / 24) < Math.floor((Math.floor(nowSec / 3600) - 1) / 24) ? "yesterday " : "";
-  const detail = `${flag.hits.toLocaleString("en-US")} searches ${day}${clock(flag.hour)}–${clock(flag.hour + 1)} UTC · usual ~${Math.round(flag.p50).toLocaleString("en-US")}/h`;
+  const detail = `${flag.hits.toLocaleString("en-US")} searches ${day}${clock(flag.hour)}–${clock(flag.hour + 1)} UTC · usual ${flag.p50 < 1 ? "under 1" : "~" + Math.round(flag.p50).toLocaleString("en-US")}/h`;
   const note = flag.recurring >= RECURRING_DAYS_SHOWN
     ? `repeats daily at ${clock(flag.hour)} · ${flag.recurring} of the last 7 days`
     : flag.tier === "small" && flag.hourTotal > 0

@@ -331,6 +331,15 @@ describe("unusual in the last 24h", () => {
     expect(html).toContain("does not follow the range selector");
   });
 
+  test("says under 1/h for an app that is usually silent", () => {
+    const now = Date.UTC(2026, 11, 18, 4, 10) / 1000;
+    const flag = { domain: "marque.at", hour: now / 3600 - 2, hits: 67, p50: 0.9, p90: 12, ratio: 67, excess: 55, recurring: 0, hourTotal: 700, tier: "small" as const };
+    const at = (p50: number) => unusualStrip({ flags: [{ ...flag, hour: Math.floor(flag.hour), p50 }], checked: 1 }, {}, now);
+    expect(at(0)).toContain("usual under 1/h");
+    expect(at(0.9)).toContain("usual under 1/h");
+    expect(at(1)).toContain("usual ~1/h");
+  });
+
   test("marks an hour from the previous UTC day", () => {
     const now = Date.UTC(2026, 11, 18, 4, 10) / 1000;
     const flag = { domain: "marque.at", hour: Date.UTC(2026, 11, 17, 4) / 3_600_000, hits: 67, p50: 0, p90: 12, ratio: 67, excess: 55, recurring: 0, hourTotal: 700, tier: "small" as const };
