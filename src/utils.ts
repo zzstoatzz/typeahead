@@ -130,6 +130,7 @@ export interface ProfileFields {
 export interface AuthorityScoreBreakdown {
   score: number;
   followersInfluence: number;
+  followBackPenalty: number;
   matureAccountBonus: number;
   freshness: {
     ageDays: number | null;
@@ -151,6 +152,7 @@ export interface AuthorityScoreBreakdown {
  * spam without requiring graph-derived rank.
  *
  *   log10(followers+1) * 100   base influence (saturating)
+ *   -50                        follows over 1,000 and at least 80% as many as follow it (follow-back growth)
  *   +30 / +60                  age bonuses for 1y+ / 3y+ accounts
  *
  * Typical output range: spam ~80, normal ~200-400, popular ~600-900, top ~1000+.
@@ -168,6 +170,7 @@ export function computeAuthorityScoreBreakdown(p: {
   const pc = Math.max(0, Number(p.postsCount) || 0);
 
   const followersInfluence = Math.log10(f + 1) * 100;
+  const followBackPenalty = f > 100 && fw > 1000 && fw >= f * 0.8 ? -50 : 0;
   let matureAccountBonus = 0;
   let freshnessPenalty = 0;
   let ageDays: number | null = null;
@@ -191,7 +194,7 @@ export function computeAuthorityScoreBreakdown(p: {
     }
   }
 
-  const score = Math.max(0, followersInfluence + matureAccountBonus + freshnessPenalty);
+  const score = Math.max(0, followersInfluence + followBackPenalty + matureAccountBonus + freshnessPenalty);
   const inputs: AuthorityScoreBreakdown["inputs"] = {
     followersCount: f,
     followsCount: fw,
@@ -202,6 +205,7 @@ export function computeAuthorityScoreBreakdown(p: {
   return {
     score: Math.round(score * 100) / 100,
     followersInfluence: Math.round(followersInfluence * 100) / 100,
+    followBackPenalty,
     matureAccountBonus,
     freshness: {
       ageDays: ageDays === null ? null : Math.round(ageDays * 100) / 100,

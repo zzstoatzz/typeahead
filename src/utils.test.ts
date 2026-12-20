@@ -23,6 +23,16 @@ test("following almost nobody does not raise the score", () => {
   expect(score(764, 2)).toBeLessThan(score(3096, 608));
 });
 
+test("an account that follows about as many as follow it loses points", () => {
+  const penalty = (followersCount: number, followsCount: number) =>
+    computeAuthorityScoreBreakdown({ followersCount, followsCount, postsCount: 0 }, NOW).followBackPenalty;
+  expect(penalty(40_000, 100_000)).toBe(-50);
+  expect(penalty(40_000, 32_000)).toBe(-50);
+  expect(penalty(40_000, 31_999)).toBe(0);
+  expect(penalty(900, 1_000)).toBe(0);
+  expect(penalty(100, 5_000)).toBe(0);
+});
+
 test("computeAuthorityScoreBreakdown penalizes very fresh accounts", () => {
   const b = computeAuthorityScoreBreakdown({
     followersCount: 1000,

@@ -270,13 +270,14 @@ export function reputationPage(): string {
       <summary>How ranking works</summary>
       <dl class="ranking-facts">
         <div><dt>${rankingIcon("search")}Matches</dt><dd>Handle and display-name prefixes.</dd></div>
-        <div><dt>${rankingIcon("score")}Score</dt><dd>Followers and account age.</dd></div>
+        <div><dt>${rankingIcon("score")}Score</dt><dd>Followers, follow-back growth, account age.</dd></div>
         <div><dt>${rankingIcon("exact")}Exact handle</dt><dd>Promoted ahead of other matches.</dd></div>
       </dl>
       <details class="weights">
         <summary>Weights and limits</summary>
         <dl class="factors">
           <div><dt>Followers</dt><dd>100 × log₁₀(count + 1)</dd></div>
+          <div><dt>Follow-back growth</dt><dd>−50 when an account follows over 1,000 others and at least 80% as many as follow it. Requires &gt;100 followers.</dd></div>
           <div><dt>Account age</dt><dd>−100 under 1 day; −50 under 3 days. +30 after 1 year; +60 after 3 years. Unknown: 0.</dd></div>
         </dl>
         <ul class="limits">
@@ -488,6 +489,7 @@ export function reputationPage(): string {
             '<div class="card-sub">Stored score: ' + num(d.score.stored) + '. Recalculated: ' + num(d.score.computedNow) + '. ' + (stale ? 'Search uses the stored value.' : '') + '</div>' +
             '<div class="bars" style="margin-top:0.9rem">' +
               bar('followers', b.followersInfluence, maxPart) +
+              bar('follow-back penalty', Math.abs(b.followBackPenalty), maxPart, b.followBackPenalty < 0 ? 'penalty' : '') +
               bar('account age bonus', b.matureAccountBonus, maxPart) +
               bar('new-account penalty', Math.abs(b.freshness.penalty), maxPart, b.freshness.penalty < 0 ? 'penalty' : '') +
             '</div>' +

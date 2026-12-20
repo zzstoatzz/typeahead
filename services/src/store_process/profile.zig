@@ -258,6 +258,7 @@ pub fn extract(arena: Allocator, profile: Value, now_ms: i64) !Fields {
         .posts_count = count(posts),
         .quality_score = if (has_aggregates) authority.score(.{
             .followers = followers,
+            .follows = follows,
             .created_ms = dateMs(created_at),
             .now_ms = now_ms,
         }) else 0,
