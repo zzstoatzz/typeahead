@@ -48,8 +48,9 @@ tests and the deploy commands. local services need runtime configuration and
 credentials.
 
 The [evaluation](docs/evaluation.md) compares saved runs against Bluesky and Tern, with
-adjustable scoring, serving-time breakdowns, retained history and an isolated
-runner scheduled independently of the public app.
+adjustable scoring, agreement with both over time, serving-time breakdowns,
+retained history and an isolated runner scheduled independently of the public
+app.
 Statistics read counters maintained with index commits; they never start a
 corpus scan. See [statistics isolation](docs/operating.md#statistics-isolation).
 Worker serving traces use the existing Logfire project; see

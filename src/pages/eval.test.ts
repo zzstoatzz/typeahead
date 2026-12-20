@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { evalPage } from "./eval";
-import { reportSchema, type Observation, type Report } from "../eval/model";
+import { historicalRelevance } from "../eval/relevance";
+import { HISTORY_QUERIES, PROVIDERS, reportSchema, type Observation, type Report } from "../eval/model";
 
 const row: Observation = { id: "a", run: "r", corpus: "v1", provider: "typeahead", q: "alice.test", category: "exact handle", round: 0,
   startedAt: 1000, finishedAt: 1100, ms: 100, outcome: "ok", status: 200,
@@ -74,8 +75,24 @@ test("method describes the selected manifest and normalized weights", () => {
   const page = evalPage({ ...report, queries: [{ q: row.q, category: row.category }] }, new URLSearchParams({ speed: "10", availability: "20", exact: "10" }));
   expect(page).toContain("1 query × 2 passes × 2 services");
   expect(page).toContain("25% response speed · 50% successful answers · 25% exact-handle rank");
-  expect(page).toContain("Relevance and field coverage are not scored");
+  expect(page).toContain("Field coverage is not scored");
   expect(page).toContain("Missing verification means unknown, not unverified");
   expect(page).toContain("Page views only read saved data");
   expect(page).not.toContain("20 queries · 2 passes");
+});
+
+test("relevance shows this run and the trend over complete runs", () => {
+  const observations = HISTORY_QUERIES.flatMap(({ q }) => PROVIDERS.map(provider => ({ ...row, id: provider + q, q, provider })));
+  const entry = (run: string, day: number, rows: Observation[]) => ({ run, corpus: "v1", location: "local", startedAt: day * 86_400_000,
+    completed: rows.length, expected: 60, hash: "0".repeat(64), relevance: historicalRelevance(rows) });
+  const runs = [entry("c", 3, observations), entry("partial", 2, observations.slice(0, 9)), entry("a", 1, observations)];
+  const full = { ...report, providers: [...PROVIDERS], expected: 60, observations };
+  const page = evalPage(full, new URLSearchParams({ view: "relevance" }), runs);
+  expect(page).toContain("100 / 100 agreement with Bluesky and Tern");
+  expect(page).toContain('id="relevance" open');
+  expect(page).toContain("across 2 runs");
+  expect(page).not.toContain("run=partial&amp;view=relevance");
+  expect(page).not.toContain('name="pass"');
+  expect(evalPage(full)).not.toContain("across runs");
+  expect(evalPage(report)).toContain("needs answers from both services");
 });

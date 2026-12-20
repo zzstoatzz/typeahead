@@ -1,12 +1,7 @@
 import { expect, test } from "bun:test";
-import { DAILY_BUDGET, GAP_MS, HISTORY_QUERIES, PROVIDERS, QUERIES, cacheState, cooldown, nextAllowed, pairs, summarize, type Observation } from "./model";
+import { DAILY_BUDGET, GAP_MS, HISTORY_QUERIES, PROVIDERS, QUERIES, cacheState, cooldown, nextAllowed, pairs, summarize } from "./model";
+import { observation } from "./fixture";
 import { newRun, reservation, sample } from "./sampling";
-
-export function observation(fields: Partial<Observation> = {}): Observation {
-  return { id: "test", run: "run", corpus: "v1", provider: "typeahead", q: "alice.test", category: "exact handle", round: 0,
-    startedAt: 100, finishedAt: 200, ms: 100, outcome: "ok", status: 200,
-    actors: [{ did: "did:plc:alice", handle: "alice.test", displayName: "Alice" }], headers: {}, error: null, cooldownUntil: 0, ...fields };
-}
 
 test("failures and interrupted attempts stay out of successful latency and completeness denominators", () => {
   const s = summarize([observation(), observation({ outcome: "http-error", status: 503, ms: 9000, actors: [] }),

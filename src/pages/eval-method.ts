@@ -24,7 +24,8 @@ export function evalMethod(report: Report, weights: Weights): string {
   return `<details class="eval-method" id="method"><summary>method</summary><div class="method-panel"><dl>
     <dt>sample</dt><dd>${queries} ${queries === 1 ? "query" : "queries"}${passes && Number.isInteger(passes) ? ` × ${passes} ${passes === 1 ? "pass" : "passes"}` : ""} × ${providers} services. Up to 10 results per answer, from the same runner.</dd>
     <dt>time</dt><dd>Full response including network time. Median: the middle response. p90: 90% finished within this time. Cache warmth is not controlled.</dd>
-    <dt>score</dt><dd>${composition}. Queries count equally; failures score zero. Unfinished and fallback cases are excluded. Relevance and field coverage are not scored.</dd>
+    <dt>score</dt><dd>${composition}. Queries count equally; failures score zero. Unfinished and fallback cases are excluded. Field coverage is not scored.</dd>
+    <dt>relevance</dt><dd>Apart from the score. For Bluesky and for Tern: the share of their accounts also in our answer, and how often their first is in our top 3, averaged. Agreement with them, not a judgment of who is right.</dd>
     <dt>fields</dt><dd>Present fields / returned accounts, counting repeats. Empty labels count as present. Missing verification means unknown, not unverified.</dd>
     <dt>collection</dt><dd>${report.expected / providers} requests per service daily, one at a time, ≥5 seconds apart. Stops on rate limits. Page views only read saved data.</dd>
     </dl><p><a href="/eval?run=${encodeURIComponent(report.run)}&view=test-set#test-set">inspect queries</a> · <a href="https://github.com/zzstoatzz/typeahead/blob/main/docs/evaluation.md">full method</a></p></div></details>`;

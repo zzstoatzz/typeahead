@@ -198,11 +198,36 @@ Unmatched, pending and Bluesky-fallback pairs are excluded and counted visibly.
 If a weighted dimension has no evidence, the aggregate is unscored instead of
 silently redistributing weight. All-zero weights also produce no score.
 
-This is an explicitly weighted service benchmark, not a general relevance
-score. DID overlap, extra returned accounts and profile decoration do not earn
-points. Score definitions are versioned independently from raw reports; changing
+This is an explicitly weighted service benchmark, not a relevance score.
+Agreement with the other services is measured separately, below; extra returned
+accounts and profile decoration do not earn points. Score definitions are versioned independently from raw reports; changing
 weights requires no recollection. Query filters affect only the test-set
 inspection, so narrowing a drill-down does not change the headline score.
+
+## Relevance
+
+`relevance-v1` compares our answers with Bluesky's and with Tern's, by DID:
+
+- the share of their accounts (at most ten) that are also in our answer
+- how often their first account is in our first three
+
+Each query counts once, after averaging its passes. Failed and fallback answers
+are left out, and so is a query the other service answers with nobody; an empty
+answer of ours counts as zero. The relevance figure is the mean of both measures
+against both services, from 0 to 100. It does not change the score.
+
+It measures agreement, not which answer is better. The page shows Tern against
+Bluesky beside it: those two disagree as well, so 100 is not the target.
+
+The trend uses only the first twenty queries, which every run has asked, so the
+larger test set does not move it. It skips runs that did not complete them.
+Each run's figure is kept in the index. Publishing a run computes it for entries
+that lack it or hold another version, from the saved snapshots, so
+changing the definition needs no new requests. The trend therefore appears
+after the first publication by a collector that has this code.
+
+Over the 33 complete three-provider runs saved from 2026-11-16 to 2026-12-19
+it went from 68 to 72, while Tern against Bluesky went from 71 to 73.
 
 ## Sampling and limits
 
