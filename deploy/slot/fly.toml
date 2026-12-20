@@ -2,7 +2,7 @@
 # Deploy from the repository root: fly deploy . --config deploy/slot/fly.toml
 
 app = 'typeahead-slot-a'
-primary_region = 'ewr'
+primary_region = 'iad'
 kill_signal = 'SIGTERM'
 kill_timeout = 60
 

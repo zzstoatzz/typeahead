@@ -13,12 +13,17 @@ parts; read it first.
 | route record | R2 | `control/search-routing.json` in the `typeahead-index` bucket |
 | control database | D1 | `typeahead-control` |
 | statistics | D1 and KV | `typeahead-stats`, and the `stats_data` and `request_data` keys |
-| two slots | Fly, `ewr` | `typeahead-slot-a` and `typeahead-slot-b` |
+| two slots | Fly, A in `iad` and B in `ewr` | `typeahead-slot-a` and `typeahead-slot-b` |
 
 Each slot is one machine with four shared CPUs, 2 GB of memory and a 40 GB
 volume at `/data`. One slot serves and the other stands by; the route record
 says which. Nothing fails over by itself: every route change is a person
 running a command.
+
+Fly is [closing `ewr`](https://fly.io/changelog/2027-region-consolidation/) and
+moves what runs there to `iad` from 2027-02-01. It already refuses new volumes
+in `ewr`, so slot B's machine and volume cannot be replaced there: rebuild it
+in `iad`, beside the old one, and destroy the old one last.
 
 ## Look first
 
@@ -365,14 +370,28 @@ volume id until they expire.
 
 ```sh
 fly volumes snapshots list <volume id>
-fly volumes create slot_data --snapshot-id <snapshot id> -s 40 -r ewr -a <app>
+fly volumes create slot_data --snapshot-id <snapshot id> -s 40 -r iad -a <app>
 ```
 
-Then destroy the slot's machine and [deploy](#upgrade-the-slots) to that app,
-which creates a machine on the new volume. A volume restored from the other
-slot's snapshot carries that slot's index cursor; `INDEX_ADOPT_CURSOR=1` in
-`fly.toml` makes the bridge take the index over with one full resync round: 44 and 55
-minutes on a machine resized to `performance-4x` with 8 GB for the round
+A slot whose machine still runs keeps it until the new one is fit. Save the
+old machine's config, change `mounts[0].volume`, the image, the guest and any
+environment that differs, and create the new machine from it:
+
+```sh
+fly machine status <old machine> -a <app> --display-config
+fly machine create <image> --machine-config <file> -r iad -a <app>
+fly machine start <new machine> -a <app>
+```
+
+Destroy the old machine once the new one has caught up, and only then
+[deploy](#upgrade-the-slots) to the app: a deploy updates every machine the
+app has. Until then the app's origin can answer from either machine, so ask the
+new one over `fly ssh console --machine <new machine>`. If the old machine is
+already gone, a deploy creates one on an unattached volume.
+
+A volume restored from the other slot's snapshot carries that slot's index
+cursor; `INDEX_ADOPT_CURSOR=1` in `fly.toml` makes the bridge take the index
+over with one full resync round: 44 to 62 minutes on a machine resized to `performance-4x` with 8 GB for the round
 (`fly machine update <machine> --vm-size performance-4x --vm-memory 8192`, and
 back to `shared-cpu-4x` with 2048 after). The store resumes from the cursors
 in the snapshot, so a snapshot older than the relay keeps events for leaves a
