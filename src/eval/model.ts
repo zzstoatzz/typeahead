@@ -7,11 +7,13 @@ export const ENDPOINTS = {
   bluesky: "https://public.api.bsky.app/xrpc/app.bsky.actor.searchActorsTypeahead",
   tern: "https://typeahead.cove.town/xrpc/town.cove.actor.searchActorsTypeahead",
 } satisfies Record<Provider, string>;
-export const CORPUS_VERSION = "actor-search-v1";
+export const CORPUS_VERSION = "actor-search-v2";
 export const LIMIT = 10;
 export const GAP_MS = 5_000;
 export const DAILY_BUDGET = 48;
-export const QUERIES = [
+export const PASSES = 1;
+/** The first test set, which every saved run asked. */
+export const HISTORY_QUERIES = [
   { q: "fig", category: "display name" },
   { q: "fig (", category: "punctuation" },
   { q: "fig aka", category: "multiword" },
@@ -32,6 +34,29 @@ export const QUERIES = [
   { q: "東京", category: "unicode" },
   { q: "na", category: "short prefix" },
   { q: "a", category: "short prefix" },
+] as const;
+export const QUERIES = [
+  ...HISTORY_QUERIES,
+  { q: "zzs", category: "handle prefix" },
+  { q: "pfrazee", category: "handle prefix" },
+  { q: "multip", category: "handle prefix" },
+  { q: "iame", category: "handle prefix" },
+  { q: "jay", category: "common prefix" },
+  { q: "paul", category: "common prefix" },
+  { q: "dan", category: "common prefix" },
+  { q: "emily", category: "common prefix" },
+  { q: "ali", category: "common prefix" },
+  { q: "mari", category: "common prefix" },
+  { q: "the", category: "common prefix" },
+  { q: "stream", category: "common prefix" },
+  { q: "news", category: "common prefix" },
+  { q: "photogr", category: "common prefix" },
+  { q: "si", category: "short prefix" },
+  { q: "co", category: "short prefix" },
+  { q: "s", category: "short prefix" },
+  { q: "m", category: "short prefix" },
+  { q: "strive gue", category: "multiword" },
+  { q: "nate kohari", category: "multiword" },
 ] as const;
 
 export const actorSchema = z.object({

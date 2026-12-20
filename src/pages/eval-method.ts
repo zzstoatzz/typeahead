@@ -22,7 +22,7 @@ export function evalMethod(report: Report, weights: Weights): string {
   const total = DIMENSIONS.reduce((sum, d) => sum + weights[d.id], 0);
   const composition = total ? DIMENSIONS.map(d => `${Math.round(100 * weights[d.id] / total)}% ${d.label}`).join(" · ") : "all weights are zero; no score";
   return `<details class="eval-method" id="method"><summary>method</summary><div class="method-panel"><dl>
-    <dt>sample</dt><dd>${queries} ${queries === 1 ? "query" : "queries"}${passes && Number.isInteger(passes) ? ` × ${passes} passes` : ""} × ${providers} services. Up to 10 results per answer, from the same runner.</dd>
+    <dt>sample</dt><dd>${queries} ${queries === 1 ? "query" : "queries"}${passes && Number.isInteger(passes) ? ` × ${passes} ${passes === 1 ? "pass" : "passes"}` : ""} × ${providers} services. Up to 10 results per answer, from the same runner.</dd>
     <dt>time</dt><dd>Full response including network time. Median: the middle response. p90: 90% finished within this time. Cache warmth is not controlled.</dd>
     <dt>score</dt><dd>${composition}. Queries count equally; failures score zero. Unfinished and fallback cases are excluded. Relevance and field coverage are not scored.</dd>
     <dt>fields</dt><dd>Present fields / returned accounts, counting repeats. Empty labels count as present. Missing verification means unknown, not unverified.</dd>

@@ -206,10 +206,14 @@ inspection, so narrowing a drill-down does not change the headline score.
 
 ## Sampling and limits
 
-The versioned corpus in `src/eval/model.ts` retains the eleven canonical queries
-from `scripts/bench.py`, plus exact handles, multiword names, Unicode and short
-prefixes. Every new report snapshots its query manifest. Twenty queries run
-twice with `limit=10`: 40 requests per provider, 120 total. Provider order rotates.
+The versioned corpus in `src/eval/model.ts` is `actor-search-v2`. It keeps the
+twenty queries of v1 (the eleven canonical ones from `scripts/bench.py`, plus
+exact handles, multiword names, Unicode and short prefixes) and adds twenty that
+showed how the services rank differently, such as `zzs`, `multip` and
+`strive gue`. Every new report snapshots its query manifest. Forty queries run
+once with `limit=10`: 40 requests per provider, 120 total, as before. Provider
+order rotates. Runs of v1 asked twenty queries twice, so their second pass could
+find a warm cache; their response times and those of v2 are not comparable.
 The endpoints are:
 
 - `https://typeahead.waow.tech/xrpc/tech.waow.typeahead.searchActors`
