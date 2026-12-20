@@ -767,7 +767,7 @@ test "activity asks for a profile that was never fetched or is a month old, and 
     _ = try f.apply(t0, .{ .observe = .{ .did = dave } });
     try testing.expectEqual(@as(u64, 0), (try f.actor(dave)).refresh_due);
     _ = try f.apply(t0 + 1, .{ .profile = .{ .did = dave, .handle = "dave.test" } });
-    _ = try f.apply(t0 + 2, .{ .enrichment = .{ .did = dave, .source = .bsky, .quality_score = 300 } });
+    _ = try f.apply(t0 + 2, .{ .enrichment = .{ .did = dave, .source = .bsky, .followers_count = 900, .quality_score = 300 } });
 
     _ = try f.apply(t0 + 2 + month, .{ .observe = .{ .did = dave } });
     try testing.expectEqual(@as(u64, 0), (try f.actor(dave)).refresh_due);
@@ -794,7 +794,7 @@ test "a follow asks as activity does, and is remembered until it could matter ag
     try testing.expect(try f.store.actor(f.arena.allocator(), dave) == null);
 
     _ = try f.apply(t0, .{ .profile = .{ .did = dave, .handle = "dave.test" } });
-    _ = try f.apply(t0, .{ .enrichment = .{ .did = dave, .source = .bsky, .quality_score = 300 } });
+    _ = try f.apply(t0, .{ .enrichment = .{ .did = dave, .source = .bsky, .followers_count = 900, .quality_score = 300 } });
     try f.reopen();
     _ = try f.apply(t0 + 1, .{ .followed = dave });
 
@@ -809,6 +809,37 @@ test "a follow asks as activity does, and is remembered until it could matter ag
     _ = try f.apply(t0 + month + 2, .{ .gone = .{ .did = dave, .status = .deleted } });
     try testing.expect(!(try f.apply(t0 + month + 3, .{ .followed = dave })).applied);
     try testing.expect(!(try f.actor(dave)).live());
+}
+
+test "an account Bluesky last counted no followers for is asked about a day later, first when it was followed" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    const day = change.uncounted_interval;
+    for ([_][]const u8{ dave, erin, carol }) |did| _ = try f.apply(t0, .{ .profile = .{ .did = did, .handle = "a.test" } });
+    _ = try f.apply(t0, .{ .enrichment = .{ .did = dave, .source = .bsky } });
+    _ = try f.apply(t0, .{ .enrichment = .{ .did = erin, .source = .bsky, .followers_count = 1, .quality_score = 30 } });
+    _ = try f.apply(t0, .{ .enrichment = .{ .did = carol, .source = .pds } });
+
+    for ([_][]const u8{ dave, erin, carol }) |did| _ = try f.apply(t0 + day, .{ .followed = did });
+    try testing.expectEqual(@as(u64, 0), (try f.actor(dave)).refresh_due);
+    for ([_][]const u8{ dave, erin, carol }) |did| _ = try f.apply(t0 + day + 1, .{ .followed = did });
+    try testing.expectEqual(ahead(t0 + day + 1), (try f.actor(dave)).refresh_due);
+    try testing.expectEqual(@as(u64, 0), (try f.actor(erin)).refresh_due);
+    try testing.expectEqual(@as(u64, 0), (try f.actor(carol)).refresh_due);
+
+    // Asked once a day at most, however often it is followed.
+    _ = try f.apply(t0 + day + 2, .{ .refresh_complete = .{ .did = dave } });
+    _ = try f.apply(t0 + day + 3, .{ .followed = dave });
+    _ = try f.apply(t0 + day + 4, .{ .observe = .{ .did = dave } });
+    try testing.expectEqual(@as(u64, 0), (try f.actor(dave)).refresh_due);
+
+    _ = try f.apply(t0 + 2 * day + 3, .{ .observe = .{ .did = dave } });
+    try testing.expectEqual(@as(u64, t0 + 2 * day + 3), (try f.actor(dave)).refresh_due);
+    _ = try f.apply(t0 + 2 * day + 4, .{ .followed = dave });
+    try testing.expectEqual(ahead(t0 + 2 * day + 4), (try f.actor(dave)).refresh_due);
+    _ = try f.apply(t0 + 2 * day + 5, .{ .enrichment = .{ .did = dave, .source = .bsky, .followers_count = 15_530, .quality_score = 419 } });
+    _ = try f.apply(t0 + 4 * day, .{ .followed = dave });
+    try testing.expectEqual(@as(u64, 0), (try f.actor(dave)).refresh_due);
 }
 
 test "an unscored account is leased before the line, and moves ahead when it was already waiting" {

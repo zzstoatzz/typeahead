@@ -852,17 +852,29 @@ pub const Batch = struct {
         if (actor.last_activity_at + change.activity_interval < self.now) actor.last_activity_at = self.now;
     }
 
-    /// Whether no fetch has settled for `actor` within `refresh_interval`.
+    /// Whether no fetch has settled for `actor` within its interval.
     fn stale(self: *const Batch, actor: Actor) bool {
-        return actor.profile_checked_at +| change.refresh_interval < self.now;
+        return actor.profile_checked_at +| refreshInterval(actor) < self.now;
+    }
+
+    /// Whether Bluesky last answered that nobody follows `actor`.
+    fn uncounted(actor: Actor) bool {
+        return actor.profile_source == .bsky and actor.followers_count == 0;
+    }
+
+    fn refreshInterval(actor: Actor) u64 {
+        return if (uncounted(actor)) change.uncounted_interval else change.refresh_interval;
     }
 
     /// Queue `actor` for a profile fetch. One with no score goes to the
-    /// front, unless a recent fetch already found it has none: until it has
-    /// one, no search ranks it.
-    fn requestRefresh(self: *Batch, actor: *Actor) void {
+    /// front, unless a fetch in the last `refresh_interval` already found it
+    /// has none: until it has one, no search ranks it. So does one that was
+    /// just followed and is stored without followers, since that is now known
+    /// to be wrong, and the fetch that corrects it ends this.
+    fn requestRefresh(self: *Batch, actor: *Actor, was_followed: bool) void {
         if (actor.handle.len == 0) return;
-        const ahead = actor.quality_score == 0 and self.stale(actor.*);
+        const unscored = actor.quality_score == 0 and actor.profile_checked_at +| change.refresh_interval < self.now;
+        const ahead = unscored or (was_followed and uncounted(actor.*) and self.stale(actor.*));
         const due = if (ahead) @max(1, self.now -| refresh_head_start) else self.now;
         actor.refresh_due = if (actor.refresh_due == 0) due else @min(actor.refresh_due, due);
     }
@@ -871,18 +883,17 @@ pub const Batch = struct {
     fn settledUntil(actor: Actor) u64 {
         const never = std.math.maxInt(u64);
         if (actor.handle.len == 0) return never;
-        const fresh_until = actor.profile_checked_at +| change.refresh_interval;
-        if (actor.quality_score == 0) {
-            if (actor.refresh_due != 0 and actor.refresh_due < refresh_line) return never;
-            return @max(fresh_until, actor.refresh_due -| 1);
-        }
-        return if (actor.refresh_due != 0) never else fresh_until;
+        if (actor.refresh_due == 0) return actor.profile_checked_at +| refreshInterval(actor);
+        if (actor.refresh_due < refresh_line) return never;
+        if (actor.quality_score != 0 and !uncounted(actor)) return never;
+        // in the line, and due to move to the front
+        return @max(actor.profile_checked_at +| refreshInterval(actor), actor.refresh_due - 1);
     }
 
     /// The account did something or was followed. Ask for its profile when the stored one is
     /// stale, and leave an entry a fetch holds, or is to retry, alone.
-    fn stirred(self: *Batch, actor: *Actor) void {
-        if (self.stale(actor.*) and actor.refresh_due <= self.now) self.requestRefresh(actor);
+    fn stirred(self: *Batch, actor: *Actor, was_followed: bool) void {
+        if (self.stale(actor.*) and actor.refresh_due <= self.now) self.requestRefresh(actor, was_followed);
     }
 
     fn discovered(self: *Batch, enqueue: bool, actor: *Actor) ?record.QueueState {
@@ -901,7 +912,7 @@ pub const Batch = struct {
         var new = old orelse try self.fresh(c.did);
         if (!new.live()) return .{};
         self.stampActivity(&new);
-        self.stirred(&new);
+        self.stirred(&new, false);
         const queue = if (old == null) self.discovered(c.enqueue_identity, &new) else null;
         return self.save(c.did, old, new, queue);
     }
@@ -912,7 +923,7 @@ pub const Batch = struct {
         const old = try self.load(did) orelse return .{};
         if (!old.live()) return .{};
         var new = old;
-        self.stirred(&new);
+        self.stirred(&new, true);
         if (new.refresh_due != old.refresh_due) return self.save(did, old, new, null);
         self.note(did, .{ .quiet_until = if (held) |entry| entry.quiet_until else 0, .settled_until = settledUntil(old) });
         return .{};
@@ -930,7 +941,7 @@ pub const Batch = struct {
         new.description = c.description orelse new.description;
         new.banner = c.banner orelse new.banner;
         self.stampActivity(&new);
-        self.requestRefresh(&new);
+        self.requestRefresh(&new, false);
         const queue = if (old == null) self.discovered(c.enqueue_identity, &new) else null;
         return self.save(c.did, old, new, queue);
     }
@@ -944,7 +955,7 @@ pub const Batch = struct {
         actor.handle = keep(actor.handle, handle);
         actor.pds = keep(actor.pds, pds);
         actor.identity_resolved_at = observed_at;
-        if (renamed or (actor.profile_checked_at == 0 and actor.refresh_due == 0)) self.requestRefresh(actor);
+        if (renamed or (actor.profile_checked_at == 0 and actor.refresh_due == 0)) self.requestRefresh(actor, false);
         return true;
     }
 
@@ -973,7 +984,7 @@ pub const Batch = struct {
         if (old != null and new.live()) return .{};
         new.status = .live;
         self.stampActivity(&new);
-        self.requestRefresh(&new);
+        self.requestRefresh(&new, false);
         return self.save(did, old, new, null);
     }
 

@@ -75,9 +75,11 @@ up for the first report and passes over the second when the document it read
 was made by that same operation.
 
 A stored profile is asked for again when its account does something, or is
-followed, and the last answer is more than 30 days old. An account with no
+followed, and the last answer is more than 30 days old, or more than a day old
+if Bluesky counted no followers then. An account with no
 ranking score yet goes ahead of every other, since no search can rank it until
-it has one. Nothing goes through the stored accounts on a schedule, because
+it has one, and so does one that was just followed and is stored with no
+followers. Nothing goes through the stored accounts on a schedule, because
 there are far more of them than a slot can ask about. An account that does
 nothing and gains no follower keeps the profile it has.
 

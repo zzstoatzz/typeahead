@@ -7,7 +7,7 @@ const record = @import("record.zig");
 
 /// The account did something. A known one is left as it is, apart from its
 /// hourly activity stamp, and has its profile asked for when no fetch settled
-/// in the last `refresh_interval`.
+/// in the last `refresh_interval`, or `uncounted_interval` without followers.
 pub const Observe = struct {
     did: []const u8,
     /// Queue the new actor for identity resolution. A known actor's queue
@@ -318,6 +318,10 @@ pub const activity_interval = 3600;
 /// How old a stored profile may be before the account's next activity, or the
 /// next follow of it, asks for it again.
 pub const refresh_interval = 30 * 86_400;
+/// The same for an account Bluesky last answered with no followers. Its count
+/// is the one most likely to be wrong soon: an account fetched an hour after
+/// it signed up had 15,530 followers six days later and still ranked last.
+pub const uncounted_interval = 86_400;
 pub const max_cursor_bytes = 64;
 
 pub fn retryDelay(requested: u64) u64 {

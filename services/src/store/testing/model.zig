@@ -158,18 +158,21 @@ pub const Model = struct {
         if (actor.last_activity_at + 3600 < self.now) actor.last_activity_at = self.now;
     }
 
-    fn wantRefresh(self: *const Model, actor: *Actor) void {
+    fn wantRefresh(self: *const Model, actor: *Actor, was_followed: bool) void {
         if (actor.handle.len == 0) return;
-        const due = if (actor.quality_score == 0 and self.outdated(actor.*)) self.now - 1_000_000_000 else self.now;
+        const unscored = actor.quality_score == 0 and actor.profile_checked_at + 30 * 86_400 < self.now;
+        const miscounted = was_followed and actor.followers_count == 0 and actor.profile_source == .bsky and self.outdated(actor.*);
+        const due = if (unscored or miscounted) self.now - 1_000_000_000 else self.now;
         actor.refresh_due = if (actor.refresh_due == 0) due else @min(actor.refresh_due, due);
     }
 
     fn outdated(self: *const Model, actor: Actor) bool {
-        return actor.profile_checked_at + 30 * 86_400 < self.now;
+        const days: u64 = if (actor.profile_source == .bsky and actor.followers_count == 0) 1 else 30;
+        return actor.profile_checked_at + days * 86_400 < self.now;
     }
 
-    fn stir(self: *const Model, actor: *Actor) void {
-        if (actor.refresh_due <= self.now and self.outdated(actor.*)) self.wantRefresh(actor);
+    fn stir(self: *const Model, actor: *Actor, was_followed: bool) void {
+        if (actor.refresh_due <= self.now and self.outdated(actor.*)) self.wantRefresh(actor, was_followed);
     }
 
     fn discover(self: *Model, did: []const u8, actor: *Actor) void {
@@ -200,7 +203,7 @@ pub const Model = struct {
         actor.pds = orKeep(actor.pds, pds);
         actor.identity_resolved_at = observed_at;
         const never_asked = actor.profile_checked_at == 0 and actor.refresh_due == 0;
-        if (never_asked or !std.mem.eql(u8, before, actor.handle)) self.wantRefresh(actor);
+        if (never_asked or !std.mem.eql(u8, before, actor.handle)) self.wantRefresh(actor, false);
         return true;
     }
 
@@ -310,14 +313,14 @@ pub const Model = struct {
                 var actor = known orelse self.fresh(c.did);
                 if (actor.status != .live) return 0;
                 self.stamp(&actor);
-                self.stir(&actor);
+                self.stir(&actor, false);
                 if (known == null and c.enqueue_identity) self.discover(c.did, &actor);
                 return @intFromBool(self.put(c.did, actor));
             },
             .followed => |did| {
                 var actor = self.liveActor(did) orelse return 0;
                 const before = actor.refresh_due;
-                self.stir(&actor);
+                self.stir(&actor, true);
                 return if (actor.refresh_due == before) 0 else @intFromBool(self.put(did, actor));
             },
             .profile => |c| {
@@ -332,7 +335,7 @@ pub const Model = struct {
                 if (c.description) |said| actor.description = said;
                 if (c.banner) |said| actor.banner = said;
                 self.stamp(&actor);
-                self.wantRefresh(&actor);
+                self.wantRefresh(&actor, false);
                 if (known == null and c.enqueue_identity) self.discover(c.did, &actor);
                 return @intFromBool(self.put(c.did, actor));
             },
@@ -353,7 +356,7 @@ pub const Model = struct {
                 var actor = known orelse self.fresh(did);
                 actor.status = .live;
                 self.stamp(&actor);
-                self.wantRefresh(&actor);
+                self.wantRefresh(&actor, false);
                 return @intFromBool(self.put(did, actor));
             },
             .label => |c| {

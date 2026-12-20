@@ -7,7 +7,8 @@
 //! 1. Lease up to 25 due entries. Nothing here fills the queue: the store
 //!    files an actor when its handle changes, when it is new, and when it
 //!    does something or is followed and its profile is stale
-//!    (`change.refresh_interval`). So the work follows what the network
+//!    (`change.refresh_interval`, or `change.uncounted_interval` for one last
+//!    answered with no followers). So the work follows what the network
 //!    does, and an account nobody touches costs nothing.
 //! 2. Ask the appview's `getProfiles` for the leased DIDs.
 //! 3. A profile that came back becomes an `enrichment` from Bluesky, with
