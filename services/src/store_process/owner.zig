@@ -906,7 +906,6 @@ pub const Owner = struct {
             if (actor.quality_score == 0) return;
             const score = authority.stored(authority.score(.{
                 .followers = @floatFromInt(actor.followers_count),
-                .follows = @floatFromInt(actor.follows_count),
                 .created_ms = profile.dateMs(actor.created_at),
                 .now_ms = self.now_ms,
             }));

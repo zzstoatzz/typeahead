@@ -130,7 +130,6 @@ export interface ProfileFields {
 export interface AuthorityScoreBreakdown {
   score: number;
   followersInfluence: number;
-  followerFollowRatioBonus: number;
   matureAccountBonus: number;
   freshness: {
     ageDays: number | null;
@@ -152,7 +151,6 @@ export interface AuthorityScoreBreakdown {
  * spam without requiring graph-derived rank.
  *
  *   log10(followers+1) * 100   base influence (saturating)
- *   +50 / +100                 follower:follow ratio (real accounts follow fewer than follow them)
  *   +30 / +60                  age bonuses for 1y+ / 3y+ accounts
  *
  * Typical output range: spam ~80, normal ~200-400, popular ~600-900, top ~1000+.
@@ -170,17 +168,10 @@ export function computeAuthorityScoreBreakdown(p: {
   const pc = Math.max(0, Number(p.postsCount) || 0);
 
   const followersInfluence = Math.log10(f + 1) * 100;
-  let followerFollowRatioBonus = 0;
   let matureAccountBonus = 0;
   let freshnessPenalty = 0;
   let ageDays: number | null = null;
   let bucket: AuthorityScoreBreakdown["freshness"]["bucket"] = "unknown";
-
-  if (f > 100 && fw > 0) {
-    const ratio = f / fw;
-    if (ratio > 10) followerFollowRatioBonus += 50;
-    if (ratio > 100) followerFollowRatioBonus += 100;
-  }
 
   if (p.createdAt) {
     const t = Date.parse(p.createdAt);
@@ -200,7 +191,7 @@ export function computeAuthorityScoreBreakdown(p: {
     }
   }
 
-  const score = Math.max(0, followersInfluence + followerFollowRatioBonus + matureAccountBonus + freshnessPenalty);
+  const score = Math.max(0, followersInfluence + matureAccountBonus + freshnessPenalty);
   const inputs: AuthorityScoreBreakdown["inputs"] = {
     followersCount: f,
     followsCount: fw,
@@ -211,7 +202,6 @@ export function computeAuthorityScoreBreakdown(p: {
   return {
     score: Math.round(score * 100) / 100,
     followersInfluence: Math.round(followersInfluence * 100) / 100,
-    followerFollowRatioBonus,
     matureAccountBonus,
     freshness: {
       ageDays: ageDays === null ? null : Math.round(ageDays * 100) / 100,

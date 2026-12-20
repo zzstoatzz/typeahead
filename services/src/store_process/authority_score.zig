@@ -1,13 +1,11 @@
 //! The quality score, a port of `computeAuthorityScore` in `src/utils.ts`:
 //!
 //!     log10(followers + 1) * 100
-//!   + 50 when followers > 100, follows > 0 and followers / follows > 10
-//!   + 100 more when that ratio is over 100
 //!   + 30 when the account is over 365 days old, 30 more over 1095 days
 //!   - 100 when it is under one day old, else - 50 under three days
 //!
 //! floored at zero and rounded to two decimals the way `Math.round` does.
-//! The inputs are the follower and follow counts, the profile's `createdAt` and the time
+//! The inputs are the follower count, the profile's `createdAt` and the time
 //! of the computation. The index stores the result as an f32.
 //!
 //! `Math.log10` is not correctly rounded and implementations differ in the
@@ -19,8 +17,9 @@ const std = @import("std");
 
 /// The version of the formula above. A store whose scores were computed
 /// under an older one recomputes them all once (the owner's rescore pass).
-/// 1 had `+ log10(posts + 1) * 20`.
-pub const version: u64 = 2;
+/// 1 had `+ log10(posts + 1) * 20`; 2 had up to 150 for a high ratio of
+/// followers to follows.
+pub const version: u64 = 3;
 
 fn words(x: f64) struct { hi: i32, lo: u32 } {
     const bits: u64 = @bitCast(x);
@@ -130,7 +129,6 @@ pub fn jsRound(x: f64) f64 {
 
 pub const Inputs = struct {
     followers: f64,
-    follows: f64,
     /// Milliseconds since the epoch of the profile's `createdAt`; null when
     /// it is absent or does not parse.
     created_ms: ?i64 = null,
@@ -139,16 +137,9 @@ pub const Inputs = struct {
 
 pub fn score(in: Inputs) f64 {
     const f = @max(0, in.followers);
-    const fw = @max(0, in.follows);
     const followers_influence = log10(f + 1) * 100;
-    var ratio_bonus: f64 = 0;
     var mature_bonus: f64 = 0;
     var freshness_penalty: f64 = 0;
-    if (f > 100 and fw > 0) {
-        const ratio = f / fw;
-        if (ratio > 10) ratio_bonus += 50;
-        if (ratio > 100) ratio_bonus += 100;
-    }
     if (in.created_ms) |created| {
         const age_days = @as(f64, @floatFromInt(in.now_ms - created)) / 86_400_000;
         if (age_days < 1) {
@@ -159,7 +150,7 @@ pub fn score(in: Inputs) f64 {
         if (age_days > 365) mature_bonus += 30;
         if (age_days > 365 * 3) mature_bonus += 30;
     }
-    const total = @max(0, followers_influence + ratio_bonus + mature_bonus + freshness_penalty);
+    const total = @max(0, followers_influence + mature_bonus + freshness_penalty);
     return jsRound(total * 100) / 100;
 }
 

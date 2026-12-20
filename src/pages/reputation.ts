@@ -270,15 +270,13 @@ export function reputationPage(): string {
       <summary>How ranking works</summary>
       <dl class="ranking-facts">
         <div><dt>${rankingIcon("search")}Matches</dt><dd>Handle and display-name prefixes.</dd></div>
-        <div><dt>${rankingIcon("score")}Score</dt><dd>Followers, posts, follow ratio, account age.</dd></div>
+        <div><dt>${rankingIcon("score")}Score</dt><dd>Followers and account age.</dd></div>
         <div><dt>${rankingIcon("exact")}Exact handle</dt><dd>Promoted ahead of other matches.</dd></div>
       </dl>
       <details class="weights">
         <summary>Weights and limits</summary>
         <dl class="factors">
           <div><dt>Followers</dt><dd>100 × log₁₀(count + 1)</dd></div>
-          <div><dt>Posts</dt><dd>20 × log₁₀(count + 1)</dd></div>
-          <div><dt>Follow ratio</dt><dd>+50 above 10; +150 above 100. Requires &gt;100 followers and &gt;0 following.</dd></div>
           <div><dt>Account age</dt><dd>−100 under 1 day; −50 under 3 days. +30 after 1 year; +60 after 3 years. Unknown: 0.</dd></div>
         </dl>
         <ul class="limits">
@@ -460,7 +458,7 @@ export function reputationPage(): string {
       const exact = d.sampleQueryPositions.exactHandle;
       const display = d.sampleQueryPositions.displayName;
       const prefix = d.sampleQueryPositions.handlePrefix;
-      const maxPart = Math.max(b.followersInfluence, b.followerFollowRatioBonus, b.matureAccountBonus, 1);
+      const maxPart = Math.max(b.followersInfluence, b.matureAccountBonus, 1);
       const pct = d.score.percentile || {};
       const applied = m.labelers.filter(l => l.labels.length);
       const appliedCount = applied.reduce((n, l) => n + l.labels.length, 0);
@@ -485,12 +483,11 @@ export function reputationPage(): string {
         '</div>' +
         '<div class="verdicts">' + verdictRank + verdictSearch + verdictMod + '</div>' +
         '<div class="secs">' +
-          sec('sec-rank', 'score breakdown', stale ? 'Recalculation: ' + signed(d.score.staleDelta) : 'Followers, ratio, age',
+          sec('sec-rank', 'score breakdown', stale ? 'Recalculation: ' + signed(d.score.staleDelta) : 'Followers, age',
             statusBadge(stale ? 'warn' : 'good', stale ? 'pending write' : 'current'), true,
             '<div class="card-sub">Stored score: ' + num(d.score.stored) + '. Recalculated: ' + num(d.score.computedNow) + '. ' + (stale ? 'Search uses the stored value.' : '') + '</div>' +
             '<div class="bars" style="margin-top:0.9rem">' +
               bar('followers', b.followersInfluence, maxPart) +
-              bar('follow ratio', b.followerFollowRatioBonus, maxPart) +
               bar('account age bonus', b.matureAccountBonus, maxPart) +
               bar('new-account penalty', Math.abs(b.freshness.penalty), maxPart, b.freshness.penalty < 0 ? 'penalty' : '') +
             '</div>' +

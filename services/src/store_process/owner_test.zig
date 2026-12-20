@@ -338,7 +338,6 @@ fn newScore(f: *Fixture, i: usize) u32 {
     const profile = @import("profile.zig");
     return @bitCast(authority.stored(authority.score(.{
         .followers = @floatFromInt(1000 * (i + 1)),
-        .follows = 10,
         .created_ms = profile.dateMs(rescore_created),
         .now_ms = @intCast(f.now() * 1000),
     })));
