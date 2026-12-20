@@ -47,7 +47,7 @@ test-supervise-image:
 [doc("the smoke suite's own logic")]
 [group('check')]
 test-smoke:
-    python3 -W error -m unittest scripts.test_smoke_failures scripts.test_smoke_overrides
+    python3 -W error -m unittest scripts.test_smoke_failures scripts.test_smoke_overrides scripts.test_replay
 
 # Planning, the guards and the tag, against scratch repositories; no network.
 [doc('the release script')]

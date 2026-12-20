@@ -324,6 +324,18 @@ require a clean one: no failures, and percentiles like the serving slot's.
 just bench-search --url https://<app>.fly.dev
 ```
 
+To compare two images on one slot, replay the same queries before and after
+the deploy. `replay.py` sends them at a fixed rate, refuses the serving slot,
+and reports the engine's own time beside the time seen from the caller, so a
+slow network does not read as a slow slot. Run it once and discard it before
+each measured run: the first pass after an idle period is slower.
+
+```sh
+./scripts/replay.py run --url https://<standby app>.fly.dev --rates 5 20 40 --out before.json
+./scripts/replay.py run --url https://<standby app>.fly.dev --rates 5 20 40 --out after.json
+./scripts/replay.py compare before.json after.json
+```
+
 The supervisor inside a slot restarts either process by itself and leaves the
 other running. The machine does not restart when a process exits.
 
