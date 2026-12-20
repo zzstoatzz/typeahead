@@ -273,7 +273,11 @@ fn a_prefix_longer_than_the_indexed_prefixes_finds_the_same_accounts() {
     // a word prefix and a whole word of a display name
     assert_eq!(handles("wrangl"), ["zzstoatz.example.test", "zzz.longdomain.example", "other.test"]);
     assert_eq!(handles("wrangler"), ["zzstoatz.example.test", "zzz.longdomain.example"]);
-    assert_eq!(handles("stoat wrangl"), ["zzstoatz.example.test"]);
+    // the account with both words first, then those with one
+    assert_eq!(
+        handles("stoat wrangl"),
+        ["zzstoatz.example.test", "zzz.longdomain.example", "other.test"]
+    );
     // a domain suffix past four characters needs its dot, as before
     assert_eq!(handles("longdomain.ex"), ["zzz.longdomain.example"]);
     assert!(handles("longdomain").is_empty());
@@ -638,4 +642,46 @@ fn the_merge_write_limit_lifts_when_segments_pile_up_and_returns_once_they_are_m
     assert!(!engine.merge_write_limit_lifted());
     engine.start_pending_merges().unwrap();
     assert!(engine.merge_write_limit_lifted());
+}
+
+#[test]
+fn several_words_are_answered_with_every_word_first_and_then_any() {
+    let (_directory, mut engine) = small_index(&[
+        ("did:fixture:both", "x1.test", "Paul Frazee", 10.0),
+        ("did:fixture:paul", "x2.test", "Paul Krugman", 900.0),
+        ("did:fixture:handle", "frazer.test", "Someone", 800.0),
+        ("did:fixture:domain", "x3.frazer.test", "Nobody", 950.0),
+        ("did:fixture:other", "x4.test", "Other", 990.0),
+        ("did:fixture:hidden", "x5.test", "Paul !hide", 999.0),
+        ("did:fixture:cjk", "x6.test", "日本太郎 Tokyo", 5.0),
+    ]);
+    let handles = |engine: &Engine, q: &str, limit: usize| {
+        engine.search(q, limit, None, None, false, None).unwrap().actors.into_iter().map(|a| a.handle).collect::<Vec<_>>()
+    };
+    let any = ["x1.test", "x5.test", "x2.test", "frazer.test"];
+    assert_eq!(handles(&engine, "paul fraz", 10), any);
+    // a full answer needs no fallback
+    assert_eq!(handles(&engine, "paul fraz", 1), ["x1.test"]);
+    assert_eq!(handles(&engine, "paul fraz", 2), ["x1.test", "x5.test"]);
+    // no account has both words
+    assert_eq!(handles(&engine, "krugman zzz", 10), ["x2.test"]);
+    assert_eq!(handles(&engine, "qqq zzz", 10), Vec::<String>::new());
+    // a CJK run that is checked against the whole query has no fallback
+    assert_eq!(handles(&engine, "日本太 paul", 10), Vec::<String>::new());
+    engine.relax_after_terms = 0;
+    assert_eq!(handles(&engine, "paul fraz", 10), any);
+    assert_eq!(handles(&engine, "krugman zzz", 10), ["x2.test"]);
+}
+
+#[test]
+fn a_fallback_that_runs_out_of_budget_leaves_the_accounts_that_match_every_word() {
+    let rows = (0..50)
+        .map(|n| (format!("did:fixture:{n:03}"), format!("a{n}.test"), if n == 49 { "Paul Frazee" } else { "Paul" }))
+        .collect::<Vec<_>>();
+    let rows = rows.iter().map(|(did, handle, name)| (did.as_str(), handle.as_str(), *name, 1.0)).collect::<Vec<_>>();
+    let (_directory, mut engine) = small_index(&rows);
+    assert_eq!(engine.search("paul frazee", 10, None, None, false, None).unwrap().actors.len(), 10);
+    engine.max_candidates = 5;
+    let answer = engine.search("paul frazee", 10, None, None, false, None).unwrap();
+    assert_eq!(answer.actors[0].handle, "a49.test");
 }

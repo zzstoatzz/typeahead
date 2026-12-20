@@ -1009,165 +1009,177 @@ impl Engine {
         } else {
             vec![None]
         };
-        for pass in [Pass::Exact, Pass::Handle, Pass::Any] {
+        for pass in [Pass::Exact, Pass::Handle, Pass::Any, Pass::SomeWord] {
             if pass == Pass::Handle && plan["handle_key"].is_null() {
                 continue;
             }
-            for bucket in &buckets {
-                let (query, relaxed) = make_query(
-                    self.fields,
-                    &generation.searcher,
-                    &plan,
-                    pass,
-                    pds.as_deref(),
-                    preference.as_deref(),
-                    *bucket,
-                    generation.policy.is_some(),
-                    relax_after,
-                )?;
-                let weight =
-                    query.weight(EnableScoring::disabled_from_searcher(&generation.searcher))?;
-                let hydrating = generation.policy.is_some()
-                    || relaxed
-                    || plan["needs_verification"].as_bool().unwrap_or(false);
-                let mut consider = |key: String, address: DocAddress| -> Result<bool> {
-                    let (_, did) = key
-                        .split_once('|')
-                        .ok_or_else(|| Error::Storage("invalid rank encoding".into()))?;
-                    let hydrated = if generation.policy.is_some()
+            if pass == Pass::SomeWord && (found.len() >= limit || !falls_back(&plan)) {
+                continue;
+            }
+            let mut read = || -> Result<()> {
+                for bucket in &buckets {
+                    let (query, relaxed) = make_query(
+                        self.fields,
+                        &generation.searcher,
+                        &plan,
+                        pass,
+                        pds.as_deref(),
+                        preference.as_deref(),
+                        *bucket,
+                        generation.policy.is_some(),
+                        relax_after,
+                    )?;
+                    let weight =
+                        query.weight(EnableScoring::disabled_from_searcher(&generation.searcher))?;
+                    let hydrating = generation.policy.is_some()
                         || relaxed
-                        || plan["needs_verification"].as_bool().unwrap_or(false)
-                    {
-                        Some(hydrate(address)?)
-                    } else {
-                        None
-                    };
-                    let eligible =
-                        if let (Some(policy), Some(actor)) = (&generation.policy, &hydrated) {
-                            if actor.deleted
-                                || actor.handle.is_empty()
-                                || actor.handle.to_ascii_lowercase().ends_with(".invalid")
-                            {
-                                false
-                            } else {
-                                let start = Instant::now();
-                                let hidden = policy
-                                    .hidden_at_ms(actor, query_epoch_ms)
-                                    .map_err(|_| Error::NotReady)?;
-                                moderation_ns += start.elapsed().as_nanos();
-                                !hidden
-                            }
-                        } else {
-                            true
-                        };
-                    let verified = eligible
-                        && (!relaxed || {
-                            let actor = hydrated.as_ref().unwrap();
-                            let keys = if actor.deleted {
-                                HashSet::new()
-                            } else {
-                                normalizer::actor_keys(&actor.handle, &actor.display_name)?.into_iter().collect()
-                            };
-                            lexical_matches(&plan, pass, &keys)?
-                        })
-                        && if plan["needs_verification"].as_bool().unwrap_or(false) {
-                            let actor = hydrated.as_ref().unwrap();
-                            normalizer::matches(&actor.handle, &actor.display_name, q)?
-                        } else {
-                            true
-                        };
-                    if verified {
-                        found
-                            .entry(did.to_owned())
-                            .and_modify(|c| {
-                                c.exact |= pass == Pass::Exact;
-                                c.handle |= pass == Pass::Handle;
-                            })
-                            .or_insert(Candidate {
-                                rank: key,
-                                address,
-                                exact: pass == Pass::Exact,
-                                handle: pass == Pass::Handle,
-                                local: *bucket == Some(true),
-                                actor: hydrated,
-                            });
-                        return Ok(true);
-                    }
-                    Ok(false)
-                };
-                match self.retrieval {
-                    RetrievalStrategy::PerSegment => {
-                        for (ordinal, segment) in
-                            generation.searcher.segment_readers().iter().enumerate()
+                        || plan["needs_verification"].as_bool().unwrap_or(false);
+                    let mut consider = |key: String, address: DocAddress| -> Result<bool> {
+                        let (_, did) = key
+                            .split_once('|')
+                            .ok_or_else(|| Error::Storage("invalid rank encoding".into()))?;
+                        let hydrated = if generation.policy.is_some()
+                            || relaxed
+                            || plan["needs_verification"].as_bool().unwrap_or(false)
                         {
-                            let rank = generation.ranks[ordinal]
-                                .as_ref()
-                                .ok_or_else(|| Error::Storage("rank column missing".into()))?;
-                            let mut scorer = weight.scorer(segment, 1.0)?;
-                            scorers_opened += 1;
-                            let mut accepted = 0;
-                            while scorer.doc() != TERMINATED && accepted < limit {
-                                let doc = scorer.doc();
-                                budget.visit()?;
-                                segments_visited.insert(ordinal);
-                                if !segment.is_deleted(doc) {
-                                    let key = rank_merge::rank_key(rank, doc)?;
-                                    rank_head_reads += 1;
-                                    if consider(key, DocAddress::new(ordinal as u32, doc))? {
-                                        accepted += 1;
-                                    }
-                                }
-                                scorer.advance();
-                            }
-                        }
-                    }
-                    RetrievalStrategy::GlobalMerge => {
-                        let mut merge =
-                            rank_merge::RankMerge::new(&generation.searcher, &generation.ranks, weight.as_ref())?;
-                        scorers_opened += generation.searcher.segment_readers().len();
-                        let mut accepted = 0;
-                        let mut ahead = std::collections::VecDeque::new();
-                        while accepted < limit {
-                            if ahead.is_empty() {
-                                // never more than could still be accepted, so
-                                // nothing is read that the loop would not reach
-                                while ahead.len() < (limit - accepted).min(PREFETCH) {
-                                    match merge.next()? {
-                                        Some(next) => ahead.push_back(next),
-                                        None => break,
-                                    }
-                                }
-                                if hydrating {
-                                    let wanted = ahead
-                                        .iter()
-                                        .map(|(_, address): &(String, DocAddress)| *address)
-                                        .filter(|address| {
-                                            !generation.searcher.segment_readers()[address.segment_ord as usize]
-                                                .is_deleted(address.doc_id)
-                                                && !prefetched.borrow().contains_key(address)
-                                        })
-                                        .collect::<Vec<_>>();
+                            Some(hydrate(address)?)
+                        } else {
+                            None
+                        };
+                        let eligible =
+                            if let (Some(policy), Some(actor)) = (&generation.policy, &hydrated) {
+                                if actor.deleted
+                                    || actor.handle.is_empty()
+                                    || actor.handle.to_ascii_lowercase().ends_with(".invalid")
+                                {
+                                    false
+                                } else {
                                     let start = Instant::now();
-                                    let read = self.hydrate_many(&generation.searcher, &wanted, deadline)?;
-                                    prefetch_ns.set(prefetch_ns.get() + start.elapsed().as_nanos());
-                                    prefetched.borrow_mut().extend(read);
+                                    let hidden = policy
+                                        .hidden_at_ms(actor, query_epoch_ms)
+                                        .map_err(|_| Error::NotReady)?;
+                                    moderation_ns += start.elapsed().as_nanos();
+                                    !hidden
+                                }
+                            } else {
+                                true
+                            };
+                        let verified = eligible
+                            && (!relaxed || {
+                                let actor = hydrated.as_ref().unwrap();
+                                let keys = if actor.deleted {
+                                    HashSet::new()
+                                } else {
+                                    normalizer::actor_keys(&actor.handle, &actor.display_name)?.into_iter().collect()
+                                };
+                                lexical_matches(&plan, pass, &keys)?
+                            })
+                            && if plan["needs_verification"].as_bool().unwrap_or(false) {
+                                let actor = hydrated.as_ref().unwrap();
+                                normalizer::matches(&actor.handle, &actor.display_name, q)?
+                            } else {
+                                true
+                            };
+                        if verified {
+                            found
+                                .entry(did.to_owned())
+                                .and_modify(|c| {
+                                    c.exact |= pass == Pass::Exact;
+                                    c.handle |= pass == Pass::Handle;
+                                })
+                                .or_insert(Candidate {
+                                    rank: key,
+                                    address,
+                                    exact: pass == Pass::Exact,
+                                    handle: pass == Pass::Handle,
+                                    some_word: pass == Pass::SomeWord,
+                                    local: *bucket == Some(true),
+                                    actor: hydrated,
+                                });
+                            return Ok(true);
+                        }
+                        Ok(false)
+                    };
+                    match self.retrieval {
+                        RetrievalStrategy::PerSegment => {
+                            for (ordinal, segment) in
+                                generation.searcher.segment_readers().iter().enumerate()
+                            {
+                                let rank = generation.ranks[ordinal]
+                                    .as_ref()
+                                    .ok_or_else(|| Error::Storage("rank column missing".into()))?;
+                                let mut scorer = weight.scorer(segment, 1.0)?;
+                                scorers_opened += 1;
+                                let mut accepted = 0;
+                                while scorer.doc() != TERMINATED && accepted < limit {
+                                    let doc = scorer.doc();
+                                    budget.visit()?;
+                                    segments_visited.insert(ordinal);
+                                    if !segment.is_deleted(doc) {
+                                        let key = rank_merge::rank_key(rank, doc)?;
+                                        rank_head_reads += 1;
+                                        if consider(key, DocAddress::new(ordinal as u32, doc))? {
+                                            accepted += 1;
+                                        }
+                                    }
+                                    scorer.advance();
                                 }
                             }
-                            let Some((key, address)) = ahead.pop_front() else {
-                                break;
-                            };
-                            budget.visit()?;
-                            segments_visited.insert(address.segment_ord as usize);
-                            if !generation.searcher.segment_readers()[address.segment_ord as usize]
-                                .is_deleted(address.doc_id)
-                                && consider(key, address)?
-                            {
-                                accepted += 1;
-                            }
                         }
-                        rank_head_reads += merge.head_reads;
+                        RetrievalStrategy::GlobalMerge => {
+                            let mut merge =
+                                rank_merge::RankMerge::new(&generation.searcher, &generation.ranks, weight.as_ref())?;
+                            scorers_opened += generation.searcher.segment_readers().len();
+                            let mut accepted = 0;
+                            let mut ahead = std::collections::VecDeque::new();
+                            while accepted < limit {
+                                if ahead.is_empty() {
+                                    // never more than could still be accepted, so
+                                    // nothing is read that the loop would not reach
+                                    while ahead.len() < (limit - accepted).min(PREFETCH) {
+                                        match merge.next()? {
+                                            Some(next) => ahead.push_back(next),
+                                            None => break,
+                                        }
+                                    }
+                                    if hydrating {
+                                        let wanted = ahead
+                                            .iter()
+                                            .map(|(_, address): &(String, DocAddress)| *address)
+                                            .filter(|address| {
+                                                !generation.searcher.segment_readers()[address.segment_ord as usize]
+                                                    .is_deleted(address.doc_id)
+                                                    && !prefetched.borrow().contains_key(address)
+                                            })
+                                            .collect::<Vec<_>>();
+                                        let start = Instant::now();
+                                        let read = self.hydrate_many(&generation.searcher, &wanted, deadline)?;
+                                        prefetch_ns.set(prefetch_ns.get() + start.elapsed().as_nanos());
+                                        prefetched.borrow_mut().extend(read);
+                                    }
+                                }
+                                let Some((key, address)) = ahead.pop_front() else {
+                                    break;
+                                };
+                                budget.visit()?;
+                                segments_visited.insert(address.segment_ord as usize);
+                                if !generation.searcher.segment_readers()[address.segment_ord as usize]
+                                    .is_deleted(address.doc_id)
+                                    && consider(key, address)?
+                                {
+                                    accepted += 1;
+                                }
+                            }
+                            rank_head_reads += merge.head_reads;
+                        }
                     }
                 }
+                Ok(())
+            };
+            match read() {
+                // the accounts that match every word are the answer already
+                Err(Error::Deadline | Error::Budget) if pass == Pass::SomeWord && !found.is_empty() => break,
+                outcome => outcome?,
             }
         }
         let mut candidates = found.into_values().collect::<Vec<_>>();
@@ -1178,8 +1190,8 @@ impl Engine {
                 + if a.handle { HANDLE_PREFIX_BONUS } else { 0.0 };
             let b_bonus = if b.local { boost.unwrap_or(0.0) } else { 0.0 }
                 + if b.handle { HANDLE_PREFIX_BONUS } else { 0.0 };
-            (!a.exact, !(pds_first && a.local))
-                .cmp(&(!b.exact, !(pds_first && b.local)))
+            (!a.exact, a.some_word, !(pds_first && a.local))
+                .cmp(&(!b.exact, b.some_word, !(pds_first && b.local)))
                 .then_with(|| boost::cmp_effective(b_score, b_bonus, a_score, a_bonus))
                 .then_with(|| a.rank[8..].cmp(&b.rank[8..]))
         });
@@ -1238,12 +1250,15 @@ fn hydration_threads() -> Result<&'static rayon::ThreadPool> {
 }
 
 /// The lookups a one-word query makes, in order: the exact handle, handles
-/// that start with it, then every match.
+/// that start with it, then every match. A query of several words looks up the
+/// accounts that match all of them and, when those do not fill the answer,
+/// the accounts that match any.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pass {
     Exact,
     Handle,
     Any,
+    SomeWord,
 }
 
 #[derive(Clone)]
@@ -1253,6 +1268,8 @@ struct Candidate {
     exact: bool,
     /// Found by the handle-prefix lookup.
     handle: bool,
+    /// Found only by the lookup for any of the words.
+    some_word: bool,
     local: bool,
     actor: Option<Actor>,
 }
@@ -1416,6 +1433,18 @@ fn plan_key(
         false,
     ))
 }
+/// Whether a query that matches too few accounts is answered with those that
+/// match any of its words. Not one whose candidates are checked against the
+/// whole query.
+fn falls_back(plan: &Value) -> bool {
+    plan["mode"] == "and"
+        && !plan["needs_verification"].as_bool().unwrap_or(false)
+        && plan["groups"].as_array().is_some_and(|groups| groups.len() > 1)
+}
+/// The key a handle that starts with one word of the query holds.
+fn word_handle_key(group: &Value) -> Option<String> {
+    (group["kind"] != "cjk").then(|| group["text"].as_str().map(|text| format!("h:{text}"))).flatten()
+}
 fn lexical(
     fields: Fields,
     searcher: &Searcher,
@@ -1445,7 +1474,7 @@ fn lexical(
             let query = key(plan["handle_key"].as_str())?;
             return Ok((query, relaxed));
         }
-        Pass::Any => {}
+        Pass::Any | Pass::SomeWord => {}
     }
     let mut display = vec![];
     if let Some(groups) = plan["groups"].as_array() {
@@ -1455,6 +1484,14 @@ fn lexical(
                 .ok_or_else(|| Error::Invalid("normalizer query groups missing keys".into()))?;
             display.push(all(keys.iter().map(|k| key(k.as_str())).collect::<Result<Vec<_>>>()?));
         }
+    }
+    if pass == Pass::SomeWord {
+        let groups = plan["groups"].as_array().map(Vec::as_slice).unwrap_or_default();
+        for value in groups.iter().filter_map(word_handle_key) {
+            display.push(key(Some(&value))?);
+        }
+        let any = display.into_iter().map(|query| (Occur::Should, query)).collect::<Vec<_>>();
+        return Ok((Box::new(BooleanQuery::new(any)), relaxed));
     }
     let display = all(display);
     if plan["mode"] == "and" {
@@ -1480,16 +1517,21 @@ fn lexical_matches(plan: &Value, pass: Pass, keys: &HashSet<String>) -> Result<b
     match pass {
         Pass::Exact => return Ok(plan["exact"].as_str().is_some_and(|value| keys.contains(value))),
         Pass::Handle => return Ok(held("handle_key")),
-        Pass::Any => {}
+        Pass::Any | Pass::SomeWord => {}
     }
     let groups = plan["groups"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let display = !groups.is_empty()
-        && groups.iter().all(|group| {
-            group["keys"].as_array().is_some_and(|group_keys| {
-                !group_keys.is_empty()
-                    && group_keys.iter().all(|k| k.as_str().is_some_and(|value| key_held(keys, value, prefix_chars)))
-            })
-        });
+    let named = |group: &Value| {
+        group["keys"].as_array().is_some_and(|group_keys| {
+            !group_keys.is_empty()
+                && group_keys.iter().all(|k| k.as_str().is_some_and(|value| key_held(keys, value, prefix_chars)))
+        })
+    };
+    if pass == Pass::SomeWord {
+        return Ok(groups
+            .iter()
+            .any(|group| named(group) || word_handle_key(group).is_some_and(|value| key_held(keys, &value, prefix_chars))));
+    }
+    let display = !groups.is_empty() && groups.iter().all(named);
     if plan["mode"] == "and" {
         return Ok(display);
     }
