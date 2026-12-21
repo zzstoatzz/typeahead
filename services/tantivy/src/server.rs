@@ -448,6 +448,8 @@ async fn status(State(app): State<App>) -> Response {
     value["machine_id"] = json!(app.machine_id.as_ref().map(|value| value.as_str()));
     value["instance_id"] = json!(app.instance_id.as_ref().map(|value| value.as_str()));
     value["binary_sha256"] = json!(app.binary_sha256.as_str());
+    // set by the image build (deploy/slot/Dockerfile); null outside one
+    value["commit"] = json!(std::env::var("TYPEAHEAD_COMMIT").ok().filter(|commit| !commit.is_empty()));
     value["retrieval_strategy"] = json!(app.engine.retrieval.name());
     value["query_config"] = json!({"retrieval_strategy":app.engine.retrieval.name(),"max_candidates":app.engine.max_candidates,"max_segments":app.engine.max_segments,"allow_partial":app.engine.allow_partial,"allow_stale":app.engine.allow_stale,"max_sync_lag_s":app.engine.max_sync_lag_s,"concurrency":app.configured_concurrency,"admission_wait_ms":app.admission_wait.as_millis() as u64,"merge":app.engine.merge_settings(),"merge_write_bytes_per_second":app.engine.merge_write_rate(),"merge_write_limit_lifted":app.engine.merge_write_limit_lifted()});
     value["ready"] = json!(app.engine.generation_ready(&g));

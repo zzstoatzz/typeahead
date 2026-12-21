@@ -71,6 +71,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     # prefer IPv4 over IPv6 for outbound connections
     && echo 'precedence ::ffff:0:0/96  100' >> /etc/gai.conf
 
+# the commit this image was built from, which a route flip requires to be on
+# main. `just deploy-slot` sets it.
+ARG COMMIT=
+ENV TYPEAHEAD_COMMIT=${COMMIT}
+
 WORKDIR /app
 COPY --from=store /src/services/zig-out/bin/typeahead-store .
 COPY --from=store /src/services/zig-out-aes/bin/typeahead-store ./typeahead-store.aes
