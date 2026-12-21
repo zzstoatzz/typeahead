@@ -22,8 +22,10 @@ rollback undoes the cutover before.
     slot_route.py standby  [--binary-sha256 HEX]              reads only public endpoints
 
 `standby` says whether the store slot that is not serving could take the route
-now, and exits 1 when it could not. `same_binary` is false while the two slots
-run different engines, which is the middle of an upgrade and never its end.
+now, and exits 1 when it could not. `same_commit` is false while the two slots
+run images of different commits, or one does not report its commit: the middle
+of an upgrade and never its end. `same_binary` compares the search engine only,
+so it stays true when just the store changed.
 
 The slot that would take the route is always named: there is no default origin.
 
@@ -207,6 +209,12 @@ def is_count(value):
     return type(value) is int and value >= 0
 
 
+def image_commit(seen):
+    """The commit a slot says its image was built from, or None."""
+    commit = seen['status']['body'].get('commit')
+    return commit if isinstance(commit, str) and COMMIT.fullmatch(commit) else None
+
+
 def commit_on_main(commit):
     """Whether `commit` is on origin/main, fetched now."""
     repository = Path(__file__).resolve().parents[2]
@@ -283,9 +291,9 @@ def admit(candidate_origin, candidate, serving_target, serving, binary_sha256, n
     }
     reasons += identity_reasons('candidate', candidate, identity)
 
-    commit = ours.get('commit')
+    commit = image_commit(candidate)
     if not serving_unhealthy:
-        if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
+        if commit is None:
             reasons.append('candidate does not report the commit its image was built from; deploy it with `just deploy-slot`')
         elif not commit_on_main(commit):
             reasons.append(f'candidate runs an image of {commit}, which is not on main; merge it first')
@@ -422,6 +430,7 @@ def admit(candidate_origin, candidate, serving_target, serving, binary_sha256, n
         'compared_with_serving': compared,
         'commit': commit,
         'commit_required_on_main': not serving_unhealthy,
+        'serving_commit': image_commit(serving) if compared else None,
         'machine_id': candidate['status']['headers'].get('x-typeahead-machine-id'),
     }
     return identity, gates
@@ -620,7 +629,7 @@ def standby(binary_sha256=None, *, rules_sha256=None, actor_count=None, plan_ver
     serving_target = serving_route(get)
     serving = observe(serving_target['origin'], get)
     serving_reasons = serving_slot_reasons(serving, serving_target)
-    slots, binaries = [], []
+    slots, binaries, commits = [], [], [image_commit(serving)]
     for origin in STORE_ORIGINS:
         if origin == serving_target['origin']:
             continue
@@ -630,13 +639,16 @@ def standby(binary_sha256=None, *, rules_sha256=None, actor_count=None, plan_ver
         try:
             observed = observe(origin, get)
             binaries.append(observed['status']['body'].get('binary_sha256'))
+            commits.append(image_commit(observed))
             identity, gates = admit(origin, observed, serving_target, serving, expected, int(time.time()) if now is None else now, bool(serving_reasons), rules_sha256, actor_count, plan_version)
             slots.append({'origin': origin, 'fit': True, 'cutover_needs_serving_slot_unhealthy': bool(serving_reasons),
                           'binary_sha256_expected_from': source, 'target': identity, 'gates': gates})
         except Refused as refusal:
             slots.append({'origin': origin, 'fit': False, 'refused': refusal.reasons})
     return {
-        'operation': 'standby', 'written': False, 'same_binary': all(binary == serving_target['binary_sha256'] for binary in binaries), 'fit': any(slot['fit'] for slot in slots), 'serving': serving_target,
+        'operation': 'standby', 'written': False, 'same_commit': commits[0] is not None and len(set(commits)) == 1, 'commits': {'serving': commits[0], 'standby': commits[1]},
+        'same_binary': all(binary == serving_target['binary_sha256'] for binary in binaries),
+        'fit': any(slot['fit'] for slot in slots), 'serving': serving_target,
         'serving_healthy': not serving_reasons, 'serving_unhealthy_reasons': serving_reasons, 'standby': slots,
     }
 

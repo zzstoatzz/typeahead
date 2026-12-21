@@ -72,7 +72,7 @@ curl -sS -D - -o /dev/null "https://typeahead.waow.tech/xrpc/tech.waow.typeahead
 Both slots run one image, built from a commit on main. To change it: push main,
 deploy to the standby, check it, flip the route, then deploy the same commit to
 the slot that was serving. The upgrade is not done until `standby` prints
-`"same_binary": true`.
+`"same_commit": true`.
 
 `just deploy-slot` deploys only a clean checkout of origin/main and records the
 commit in the image. A flip refuses a slot whose image has no commit, or one
@@ -109,7 +109,8 @@ that is not on main. A failover does not ask.
    origin and wait for a clean one. Fit is not fast.
 6. [Flip the route](#flip-the-route) to it.
 7. Deploy the same commit to the other slot and wait for `standby` to report it
-   fit, with `"same_binary": true`.
+   fit, with `"same_commit": true`. (`same_binary` compares the search engine
+   alone, so it says nothing about the store.)
 
 An image that changes `src/moderation.ts` reports a new moderation rules hash.
 On its first start the index process reads every document once to count label

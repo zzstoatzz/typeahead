@@ -205,6 +205,23 @@ class Admission(unittest.TestCase):
         world.slots[SLOT_A] = Slot(store_status(binary_sha256='5' * 64))
         self.assertIs(route.standby(now=NOW, get=world.get)['same_binary'], False)
 
+    def test_standby_compares_the_commits_and_not_only_the_engines(self):
+        world = World()
+        report = route.standby(now=NOW, get=world.get)
+        self.assertIs(report['same_commit'], True)
+        self.assertEqual(report['standby'][0]['gates']['serving_commit'], COMMIT)
+        world.slots[SLOT_A] = Slot(store_status(commit='d' * 40))
+        report = route.standby(now=NOW, get=world.get)
+        self.assertEqual((report['same_commit'], report['same_binary']), (False, True))
+        self.assertEqual(report['commits'], {'serving': COMMIT, 'standby': 'd' * 40})
+
+    def test_slots_that_report_no_commit_are_not_the_same(self):
+        world = World()
+        world.slots = {SLOT_A: Slot(store_status(commit=None)), SLOT_B: Slot(store_b_status(commit=None))}
+        self.assertIs(route.standby(now=NOW, get=world.get)['same_commit'], False)
+        world.slots[SLOT_A].down = True
+        self.assertIs(route.standby(now=NOW, get=world.get)['same_commit'], False)
+
     def test_a_round_older_than_a_day_still_counts_for_a_change_log(self):
         cursor = store_status()['source_cursor']
         settled = {**cursor['reconciliation'], 'last_completed_at': NOW - 5 * 86400, 'last_completed_started_at': NOW - 5 * 86400 - 6700}
