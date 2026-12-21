@@ -116,7 +116,7 @@ impl Engine {
             generation.policy_sha256.clone(),
             Some(&generation),
         )?;
-        *self.generation.write().unwrap() = Arc::new(next);
+        self.install(Arc::new(next), generation);
         Ok(())
     }
 }

@@ -82,6 +82,10 @@ impl PacedDirectory {
     pub(super) fn open(root: PathBuf, pace: Arc<Pace>) -> Result<Self, tantivy::directory::error::OpenDirectoryError> {
         Ok(Self { inner: MmapDirectory::open(&root)?, root, pace })
     }
+    /// The directory underneath, sharing its record of mapped files.
+    pub(super) fn mmap(&self) -> MmapDirectory {
+        self.inner.clone()
+    }
 }
 
 impl fmt::Debug for PacedDirectory {

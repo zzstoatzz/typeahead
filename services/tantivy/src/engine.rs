@@ -46,6 +46,7 @@ static QUARANTINED_HANDLES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLo
     .expect("valid committed identity quarantine")
 });
 mod boost;
+mod mapped_files;
 mod merge_pace;
 mod merge_threads;
 mod rank_merge;
@@ -55,6 +56,7 @@ pub use statistics::CorpusCounts;
 mod source;
 mod source_page;
 mod warm;
+pub use mapped_files::MappedFiles;
 pub use read::{MAX_ACTORS, StoredActor};
 pub use source::{SourceBatchReceipt, SourceReconcile};
 pub fn epoch() -> u64 {
@@ -372,6 +374,7 @@ pub struct Engine {
     /// cache for each segment a generation is the first to hold; empty
     /// reads nothing.
     warm: (std::path::PathBuf, Vec<String>),
+    directories: mapped_files::Directories,
     healthy: AtomicBool,
     hydration: &'static rayon::ThreadPool,
 }
@@ -389,10 +392,9 @@ pub struct ApplyReceipt {
 impl Engine {
     pub fn open(data: &Path, writer_memory: usize) -> Result<Self> {
         let merge_pace = Arc::new(merge_pace::Pace::default());
-        let index = Index::open(
-            merge_pace::PacedDirectory::open(data.join("index"), merge_pace.clone())
-                .map_err(|e| Error::Storage(format!("open index: {e}")))?,
-        )?;
+        let writer_directory = merge_pace::PacedDirectory::open(data.join("index"), merge_pace.clone())
+            .map_err(|e| Error::Storage(format!("open index: {e}")))?;
+        let index = Index::open(writer_directory.clone())?;
         check_format(&index)?;
         let fields = Fields::from_index(&index)?;
         let metadata = load_metadata(&index)?;
@@ -401,11 +403,9 @@ impl Engine {
         // one client saturated the disk (docs/investigations/
         // 2026-12-09-read-amplification.md). The writer keeps the default so
         // merges still read sequentially.
-        let search_index = Index::open(MmapDirectory::open_with_madvice(
-            data.join("index"),
-            Advice::Random,
-        )
-        .map_err(|e| Error::Storage(format!("open index for search: {e}")))?)?;
+        let search_directory = MmapDirectory::open_with_madvice(data.join("index"), Advice::Random)
+            .map_err(|e| Error::Storage(format!("open index for search: {e}")))?;
+        let search_index = Index::open(search_directory.clone())?;
         let reader = search_index
             .reader_builder()
             .reload_policy(ReloadPolicy::Manual)
@@ -427,6 +427,7 @@ impl Engine {
             merge: MergeSettings::default(),
             merge_pace,
             warm: (data.join("index"), Vec::new()),
+            directories: mapped_files::Directories::new(writer_directory.mmap(), search_directory),
             healthy: AtomicBool::new(true),
             hydration,
         })
@@ -555,7 +556,7 @@ impl Engine {
             "{}",
             json!({"event":"expiry_coverage_recounted","documents":documents,"live_actors":next.metadata.expiry_coverage.as_ref().map(|c| c.current.live_actors),"elapsed_s":started.elapsed().as_secs()})
         );
-        *self.generation.write().unwrap() = Arc::new(next);
+        self.install(Arc::new(next), generation);
         Ok(())
     }
     /// Start the merges the previous process left pending, before any write
@@ -573,6 +574,17 @@ impl Engine {
         }
         prepared.commit()?;
         Ok(())
+    }
+    /// Serve `next` in place of `previous`, the caller's hold on the
+    /// generation it replaces. Files only that one had open close here; those
+    /// a search or a merge still reads are forgotten after a later commit.
+    fn install(&self, next: Arc<Generation>, previous: Arc<Generation>) {
+        *self.generation.write().unwrap() = next;
+        drop(previous);
+        self.directories.forget_closed();
+    }
+    pub fn mapped_files(&self) -> MappedFiles {
+        self.directories.kept()
     }
     pub fn snapshot(&self) -> Arc<Generation> {
         self.generation.read().unwrap().clone()
@@ -852,7 +864,7 @@ impl Engine {
         };
         self.warm_new_segments(&next, Some(&generation));
         self.pace_merges(next.searcher.segment_readers().len());
-        *self.generation.write().unwrap() = next;
+        self.install(next, generation);
         receipt.watermark = metadata.watermark;
         receipt.source_cursor = metadata.source_cursor;
         Ok(receipt)
