@@ -86,8 +86,10 @@ mod tests {
             allow_stale: true,
             max_sync_lag_s: 1800,
             merge: crate::engine::MergeSettings::default(),
+            merge_pace: Arc::default(),
             warm: Default::default(),
             healthy: AtomicBool::new(true),
+            hydration: crate::engine::hydration_threads().unwrap(),
         }
     }
 

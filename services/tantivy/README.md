@@ -138,7 +138,9 @@ Public GET routes:
 - `/debug/search`, using the same matching/ranking path
 - `/health`: liveness plus truthful readiness, watermark lag and build metadata
 - `/ready`: readiness status
-- `/index/status` and `/index-status`: committed generation/source/cursor metadata
+- `/index/status` and `/index-status`: committed generation/source/cursor
+  metadata, and `memory`, the last sample of what the process holds (null off
+  Linux with glibc). It is taken once a minute, never by a request
 - `/actors?actor=<did or handle>`, the parameter up to 25 times: the stored
   fields of each live document under their stored names, with `hidden` (the
   moderation decision a search would make now) and `hidden_stored`. In the
@@ -230,7 +232,18 @@ process's. On `typeahead-slot-a` during a 13-million-document merge on two
 dedicated CPUs (2026-11-11, 400 loopback queries a sample), the 90th percentile
 was 4.9 ms with the merge threads at 0 and 3.0 ms at 19, twice.
 
-`/index/status` reports the settings in force as `query_config.merge`, and
+`--merge-write-mb-s N` holds everything merges write, together, to N megabytes a
+second, and syncs it every 8 MB so that it does not reach the disk in bursts;
+0 or unset, merges write as fast as they can. At 24 segments the limit is
+lifted until there are fewer than 12, so merges can catch up with a resync
+(`merge_write_limit` in the log). Niceness does not cover this: it orders
+the CPU and not the disk. On `typeahead-slot-a` on 2026-12-19, rewriting the
+19-million-document segment at full speed kept the volume at its 32 MB/s for
+four minutes, and 441 of 1,223 searches in them were refused.
+
+`/index/status` reports the settings in force as `query_config.merge`
+and `query_config.merge_write_bytes_per_second`, whether the limit is lifted now as
+`query_config.merge_write_limit_lifted`, and
 `documents` and `deleted_documents`, summed over the generation's segments. Merges
 run on Tantivy's merge threads, not under the writer lock; a merged segment is
 served from the next commit. `tests/merge_policy.py` runs a slot's

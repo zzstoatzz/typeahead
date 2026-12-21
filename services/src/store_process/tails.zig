@@ -49,14 +49,26 @@ pub const PlcTail = struct {
         try out.appendSlice(self.gpa, stored orelse isoSeconds(&buf, self.owner.now() -| plc_bootstrap_seconds));
     }
 
+    /// `startCursor`, tried again every `rest` until the store answers: it
+    /// refuses readers while it is reopened, and the tail runs only once.
+    pub fn awaitCursor(self: *PlcTail, out: *std.ArrayList(u8), rest: Io.Duration) Io.Cancelable!void {
+        while (true) {
+            return self.startCursor(out) catch |err| {
+                log.warn("plc cursor unavailable: {s}", .{@errorName(err)});
+                try self.io.sleep(rest, .awake);
+                continue;
+            };
+        }
+    }
+
     /// Commit one page: identity work for the accounts we hold, and the
     /// cursor past the page.
     pub fn apply(self: *PlcTail, page: plc_tail.Page) !void {
-        if (page.operations == 0) return;
+        if (page.lines == 0) return;
         const submission = try Submission.create(self.gpa);
         defer submission.destroy();
         var changes: events.Changes = .{ .arena = submission.arena.allocator() };
-        try changes.plc(page.dids);
+        try changes.plc(page.operations);
         submission.changes = changes.items();
         submission.cursor = .{ .plc = page.next };
         try self.owner.call(submission);
@@ -68,7 +80,7 @@ pub const PlcTail = struct {
         const page = try plc_tail.fetchPage(arena.allocator(), plc, cursor.items);
         try self.apply(page);
         try plc_tail.advance(self.gpa, cursor, page);
-        return page.operations;
+        return page.lines;
     }
 
     pub fn run(self: *PlcTail) void {
@@ -79,10 +91,7 @@ pub const PlcTail = struct {
 
         var cursor: std.ArrayList(u8) = .empty;
         defer cursor.deinit(self.gpa);
-        self.startCursor(&cursor) catch |err| {
-            log.warn("plc cursor unavailable: {s}", .{@errorName(err)});
-            return;
-        };
+        self.awaitCursor(&cursor, .fromSeconds(plc_tail.FAILURE_BACKOFF_SECS)) catch return;
         log.info("tailing plc export after {s}", .{cursor.items});
 
         while (true) {

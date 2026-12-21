@@ -15,8 +15,12 @@ serving. The transport reads that from the route record and works from a copy
 at most one second old. The slot's search engine matches handles and display
 names by prefix, ranks them with an exact handle first, then by quality score
 with a bonus for a handle that starts with the query, and returns the stored
-profiles. The part of a handle after a dot matches only a query that has a dot
-([handle-prefix ranking](investigations/2026-11-22-handle-prefix-ranking.md)). Answers are public and the same for every caller.
+profiles. A query of several words returns the accounts that match all of them
+in the display name first; when those do not fill the answer, accounts with
+any of the words in the display name or at the start of the handle follow. The
+part of a handle after a dot matches only a query that has a dot
+([handle-prefix ranking](investigations/2026-11-22-handle-prefix-ranking.md)).
+Answers are public and the same for every caller.
 
 ## Inside one slot
 
@@ -68,9 +72,20 @@ reactivated, writes a record the store follows, or is asked for with the
 button. An identity change alone, on the relay or in the PLC directory, only
 re-verifies an account the store already holds. A PDS that rewrites every DID
 document it hosts announces each as an identity change, and creating accounts
-from those would index every dormant account on the network. Accounts already in the store are refreshed on a schedule by the same
-steps: two walks, one over ranked accounts best first and one over the rest in
-DID order, each resuming where it stopped after a restart.
+from those would index every dormant account on the network. The relay and the
+PLC directory usually report the same operation seconds apart. The directory
+names the operation each document was made by, so the store looks the account
+up for the first report and passes over the second when the document it read
+was made by that same operation.
+
+A stored profile is asked for again when its account does something, or is
+followed, and the last answer is more than 30 days old, or more than a day old
+if Bluesky counted no followers then. An account with no
+ranking score yet goes ahead of every other, since no search can rank it until
+it has one, and so does one that was just followed and is stored with no
+followers. Nothing goes through the stored accounts on a schedule, because
+there are far more of them than a slot can ask about. An account that does
+nothing and gains no follower keeps the profile it has.
 
 A profile is replaced, not merged. When an account removes its display name,
 description, avatar or banner, the next profile record on the relay or the

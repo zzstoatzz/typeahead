@@ -57,15 +57,16 @@ fn successor(buf: *keys.Buf, key: []const u8) []const u8 {
     return buf[0 .. key.len + 1];
 }
 
-/// Every live DID holding `handle`, compared without case, in ascending DID
-/// order. More than one account can claim the same handle value.
-pub fn byHandle(db: *Db, arena: std.mem.Allocator, handle: []const u8) ![]const []const u8 {
+/// The first `limit` live DIDs holding `handle`, compared without case, in
+/// ascending DID order. Any number of accounts can hold the same value:
+/// `handle.invalid` is one.
+pub fn byHandle(db: *Db, arena: std.mem.Allocator, handle: []const u8, limit: usize) ![]const []const u8 {
     var start_buf: keys.Buf = undefined;
     var end_buf: keys.Buf = undefined;
     const start = try keys.handlePrefix(&start_buf, handle);
     @memcpy(end_buf[0..start.len], start);
     end_buf[start.len - 1] = 1;
-    const found = try collect(db, arena, start, end_buf[0..start.len], std.math.maxInt(usize));
+    const found = try collect(db, arena, start, end_buf[0..start.len], limit);
     const dids = try arena.alloc([]const u8, found.keys.items.len);
     for (dids, found.keys.items) |*did, key| did.* = (try keys.parseHandle(key)).did;
     return dids;
@@ -191,13 +192,6 @@ pub fn cursors(db: *Db, arena: std.mem.Allocator) !Cursors {
     if (try db.get(keys.cursor(&buf, .plc))) |borrowed| out.plc = try arena.dupe(u8, borrowed);
     if (try db.get(keys.cursor(&buf, .rescore_next))) |borrowed| out.rescore_next = try arena.dupe(u8, borrowed);
     return out;
-}
-
-/// Where a refresh walk stands; the default before its first step.
-pub fn walkState(db: *Db, arena: std.mem.Allocator, which: keys.Cursor) !record.WalkState {
-    var buf: keys.Buf = undefined;
-    const borrowed = try db.get(keys.cursor(&buf, which)) orelse return .{};
-    return record.WalkState.decode(try arena.dupe(u8, borrowed));
 }
 
 pub const LabelRow = struct {

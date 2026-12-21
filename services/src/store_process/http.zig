@@ -5,22 +5,24 @@
 //! |------------------------------------------------------|-----------------------------------------|
 //! | `GET /health`                                        | `HealthBody`, no auth                   |
 //! | `GET /store/actor?did=`                              | `{"actor": ActorBody}` or 404           |
-//! | `GET /store/handle?handle=`                          | `{"actors": [ActorBody]}`               |
+//! | `GET /store/handle?handle=`                          | `HoldersBody`                           |
 //!
 //! `/store/*` needs `Authorization: Bearer $STORE_READ_SECRET` and answers
 //! 404 when no secret is configured.
 //!
-//! Every `/store/*` read goes through a read-only handle on the store,
-//! refreshed per request. It takes no lock the owner takes, so a read
-//! cannot hold a commit back; it sees whole commits, as of the
-//! refresh. The handle keeps table metadata of its own. The role opens it
-//! after the index bridge and the upstream consumers are running, and until
-//! then a `/store/*` request with the right bearer is answered 503.
+//! Every `/store/*` read goes through the owner's handle (`Owner.acquire`),
+//! and one request is one read: an actor, or up to `max_holders` holders of
+//! a handle. It sees whole commits only, waits for the owner's turn to end,
+//! and holds the next one back until it has read. A
+//! handle of its own would keep a third copy of the table metadata, which
+//! grows with the store, in memory for an endpoint that is asked by hand.
+//! While the store is being reopened the answer is 503.
 
 const std = @import("std");
 const authority = @import("authority_score.zig");
 const store_mod = @import("../store/root.zig");
 const ingest = @import("../ingest.zig");
+const memory = @import("../memory.zig");
 const identity = @import("../identity.zig");
 const plc_tail = @import("../plc_tail.zig");
 const label_tail = @import("../label_tail.zig");
@@ -83,11 +85,40 @@ pub const ActorBody = struct {
 pub const ConsumerBody = struct { name: []const u8, position: u64, seen_at: u64 };
 pub const LevelBody = struct { tables: usize, bytes: u64 };
 
+/// What the process holds. `store.resident_metadata_bytes` is the writer's
+/// copy of the table metadata; the bridge's handle keeps one of its own.
+pub const MemoryBody = struct {
+    rss_anon_kb: u64,
+    /// The live heap: the bytes asked for (`memory.Heap`).
+    heap_requested_bytes: u64,
+    /// What malloc holds in use, freed and kept, and mapped by itself
+    /// (`memory.Malloc`).
+    malloc_in_use_bytes: u64,
+    malloc_free_bytes: u64,
+    malloc_mapped_bytes: u64,
+    /// 0 while the handle is not open.
+    bridge_metadata_bytes: u64,
+};
+
+pub fn memoryBody(bridge_reader: ?*const store_mod.Reader) MemoryBody {
+    const heap = memory.heap();
+    const malloc = memory.malloc();
+    return .{
+        .rss_anon_kb = ingest.getRssAnonKB(),
+        .heap_requested_bytes = heap.requested_bytes,
+        .malloc_in_use_bytes = malloc.in_use_bytes,
+        .malloc_free_bytes = malloc.free_bytes,
+        .malloc_mapped_bytes = malloc.mapped_bytes,
+        .bridge_metadata_bytes = if (bridge_reader) |r| load(&r.metadata_bytes) else 0,
+    };
+}
+
 pub const HealthBody = struct {
     statistics_version: u32 = 1,
     status: []const u8 = "ok",
     role: []const u8 = "store",
     rss_kb: u64,
+    memory: MemoryBody,
     relay: struct {
         /// The relay seq stored with the data it covers.
         cursor: ?u64 = null,
@@ -110,6 +141,15 @@ pub const HealthBody = struct {
         /// Refresh entries due now, and those a fetch holds a lease on.
         refresh_due: ?u64 = null,
         refresh_leased: ?u64 = null,
+        /// No refresh entry is due from before these times, for unscored
+        /// accounts, which go first, and for the rest; null when none is due,
+        /// or none has been leased since the store opened.
+        refresh_unscored_since: ?u64 = null,
+        refresh_due_since: ?u64 = null,
+        /// Actors that entered and left the refresh queue since the store
+        /// opened.
+        refresh_entered: u64,
+        refresh_left: u64,
         tombstones: ?u64 = null,
         /// A count above stopped at the cap, so it is a lower bound.
         capped: bool,
@@ -262,28 +302,6 @@ pub fn controlBody(loop: *control.Controller) ControlBody {
     };
 }
 
-/// Refresh progress; pool size and estimated period are unavailable.
-pub const WalkBody = struct {
-    per_hour: u64,
-    /// Actors this walk queued since the process started.
-    queued: u64,
-    passes: u64,
-    pass_started_at: u64,
-    last_pass_seconds: u64,
-    /// Where the pass stands: the last DID examined, and for the quality
-    /// walk its score. Empty and 0 at the top of a pass.
-    position_did: []const u8,
-    position_score: f32,
-    /// The restart stamp last acted on, whether the walk is still short of
-    /// where it was then, and the actors it has passed over since the
-    /// process started for holding no profile field.
-    restarted: u64,
-    catching_up: bool,
-    skipped: u64,
-    pool: ?u64 = null,
-    period_seconds: ?u64 = null,
-};
-
 /// The enrichment loop, from `enrich.Stats`, since this process started.
 pub const EnrichmentBody = struct {
     requests_per_second: f64,
@@ -311,8 +329,6 @@ pub const EnrichmentBody = struct {
     consecutive_failures: u64,
     backed_up: bool,
     handles: HandleChecksBody,
-    quality_walk: WalkBody,
-    rest_walk: WalkBody,
 };
 
 /// Handles a profile source reported that differed from the stored one.
@@ -331,24 +347,7 @@ pub const HandleChecksBody = struct {
     deferred: u64,
 };
 
-fn walkBody(arena: Allocator, walk: owner_mod.Walk, per_hour: u64, queued: u64, skipped: u64, pool: ?u64, period: ?u64) !WalkBody {
-    return .{
-        .per_hour = per_hour,
-        .queued = queued,
-        .passes = walk.passes,
-        .pass_started_at = walk.started_at,
-        .last_pass_seconds = walk.last_pass_seconds,
-        .position_did = try arena.dupe(u8, walk.position()),
-        .position_score = walk.score,
-        .restarted = walk.restarted,
-        .catching_up = walk.catching_up,
-        .skipped = skipped,
-        .pool = pool,
-        .period_seconds = period,
-    };
-}
-
-pub fn enrichmentBody(arena: Allocator, enricher: *enrich.Enricher, health: owner_mod.Health) !EnrichmentBody {
+pub fn enrichmentBody(enricher: *enrich.Enricher) EnrichmentBody {
     const s = &enricher.stats;
     const o = enricher.options;
     return .{
@@ -383,8 +382,6 @@ pub fn enrichmentBody(arena: Allocator, enricher: *enrich.Enricher, health: owne
             .settled = load(&s.handle_settled),
             .deferred = load(&s.handle_deferred),
         },
-        .quality_walk = try walkBody(arena, health.walks.get(.quality), o.walk_per_hour, load(&s.walk_queued), load(&s.walk_skipped), null, null),
-        .rest_walk = try walkBody(arena, health.walks.get(.rest), o.sweep_per_hour, load(&s.sweep_queued), load(&s.sweep_skipped), null, null),
     };
 }
 
@@ -439,14 +436,12 @@ pub fn bridgeBody(arena: Allocator, bridge: *Bridge) !BridgeBody {
 
 pub const Context = struct {
     owner: *Owner,
-    /// The handle `/store/*` reads through. Used by one thread at a time.
-    /// Null until the role has opened it, which it does after the index
-    /// bridge and the upstream consumers are running.
-    reader: ?*store_mod.Reader,
     intake: *const intake_mod.Signals,
     labels_ignored: *const std.atomic.Value(u64),
     read_secret: ?[]const u8,
     bridge: ?*Bridge = null,
+    /// The handle the bridge reads through.
+    bridge_reader: ?*store_mod.Reader = null,
     enricher: ?*enrich.Enricher = null,
     control: ?*control.Controller = null,
     /// Why the control loop is not running although it was asked for.
@@ -481,6 +476,7 @@ pub fn healthBody(ctx: *const Context, arena: Allocator) !HealthBody {
     const reactivated = load(&c.actors_reactivated);
     return .{
         .rss_kb = ingest.getRssKB(),
+        .memory = memoryBody(ctx.bridge_reader),
         .relay = .{
             .cursor = health.cursors.relay,
             .handed_cursor = load(&ctx.intake.handed_cursor),
@@ -499,6 +495,10 @@ pub fn healthBody(ctx: *const Context, arena: Allocator) !HealthBody {
             .refresh_pending = health.refresh_pending,
             .refresh_due = health.refresh_due,
             .refresh_leased = null,
+            .refresh_unscored_since = health.refresh_due_since.front,
+            .refresh_due_since = health.refresh_due_since.line,
+            .refresh_entered = health.refresh_flow.entered,
+            .refresh_left = health.refresh_flow.left,
             .tombstones = health.tombstones,
             .capped = health.counts_capped,
         },
@@ -588,7 +588,7 @@ pub fn healthBody(ctx: *const Context, arena: Allocator) !HealthBody {
             .newest_cts = load(&label_tail.stats.newest_cts),
         },
         .bridge = if (ctx.bridge) |bridge| try bridgeBody(arena, bridge) else null,
-        .enrichment = if (ctx.enricher) |enricher| try enrichmentBody(arena, enricher, health) else null,
+        .enrichment = if (ctx.enricher) |enricher| enrichmentBody(enricher) else null,
         .corpus = null,
         .control = if (ctx.control) |loop| controlBody(loop) else if (ctx.control_problem) |problem| .{ .state = "misconfigured", .problem = problem } else null,
     };
@@ -677,17 +677,40 @@ pub fn authorized(secret: []const u8, header: ?[]const u8) bool {
     return diff == 0;
 }
 
-/// A point read through the reader. The owner can collect a table the
-/// reader's snapshot still names; a refresh finds the table that replaced it.
-fn readActor(reader: *store_mod.Reader, arena: Allocator, did: []const u8) !?Actor {
-    var attempts: usize = 0;
-    while (true) : (attempts += 1) {
-        return reader.actor(arena, did) catch |err| {
-            if (err != error.Missing or attempts == 8) return err;
-            try reader.refresh();
-            continue;
-        };
+fn readActor(owner: *Owner, arena: Allocator, did: []const u8) !?Actor {
+    const store = try owner.acquire();
+    defer owner.release();
+    return store.actor(arena, did);
+}
+
+/// The most holders of one handle that are answered.
+pub const max_holders = 100;
+
+pub const HoldersBody = struct {
+    /// In ascending DID order.
+    actors: []const ActorBody,
+    /// Whether more accounts hold the handle than are answered.
+    truncated: bool,
+};
+
+const Holder = struct { did: []const u8, actor: Actor };
+
+/// The first holders of `handle`, one more than is answered when there are
+/// more, read between the same two commits.
+fn readHolders(owner: *Owner, arena: Allocator, handle: []const u8) ![]const Holder {
+    const store = try owner.acquire();
+    defer owner.release();
+    const dids = try store.byHandle(arena, handle, max_holders + 1);
+    var holders: std.ArrayList(Holder) = try .initCapacity(arena, dids.len);
+    for (dids) |did| {
+        if (try store.actor(arena, did)) |actor| holders.appendAssumeCapacity(.{ .did = did, .actor = actor });
     }
+    return holders.items;
+}
+
+fn unread(arena: Allocator, err: anyerror) !Response {
+    if (err != error.StoreBroken) return err;
+    return failure(arena, .service_unavailable, "the store is not open");
 }
 
 /// Answer one request. `target` is the request target with its query.
@@ -701,25 +724,23 @@ pub fn respond(ctx: *const Context, arena: Allocator, method: std.http.Method, t
     const secret = ctx.read_secret orelse return failure(arena, .not_found, "not found");
     if (!authorized(secret, authorization)) return failure(arena, .unauthorized, "unauthorized");
 
-    const reader = ctx.reader orelse return failure(arena, .service_unavailable, "the store reader is not open yet");
-    try reader.refresh();
     if (method != .GET) return failure(arena, .method_not_allowed, "method not allowed");
 
     if (std.mem.eql(u8, path, "/store/actor")) {
         const did = try single(arena, query, "did") orelse return failure(arena, .bad_request, "did is required");
         store_mod.keys.validDid(did) catch return failure(arena, .bad_request, "invalid did");
-        const actor = try readActor(reader, arena, did) orelse return failure(arena, .not_found, "not found");
+        const found = readActor(ctx.owner, arena, did) catch |err| return unread(arena, err);
+        const actor = found orelse return failure(arena, .not_found, "not found");
         return json(arena, .ok, .{ .actor = try actorBody(arena, did, actor) });
     }
     if (std.mem.eql(u8, path, "/store/handle")) {
         const handle = try single(arena, query, "handle") orelse return failure(arena, .bad_request, "handle is required");
         if (handle.len > store_mod.keys.max_handle) return failure(arena, .bad_request, "handle is too long");
-        const dids = try reader.byHandle(arena, handle);
-        var bodies: std.ArrayList(ActorBody) = .empty;
-        for (dids) |did| {
-            if (try readActor(reader, arena, did)) |actor| try bodies.append(arena, try actorBody(arena, did, actor));
-        }
-        return json(arena, .ok, .{ .actors = bodies.items });
+        const holders = readHolders(ctx.owner, arena, handle) catch |err| return unread(arena, err);
+        const answered = holders[0..@min(holders.len, max_holders)];
+        const bodies = try arena.alloc(ActorBody, answered.len);
+        for (bodies, answered) |*body, holder| body.* = try actorBody(arena, holder.did, holder.actor);
+        return json(arena, .ok, HoldersBody{ .actors = bodies, .truncated = holders.len > max_holders });
     }
     return failure(arena, .not_found, "not found");
 }

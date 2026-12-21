@@ -1,12 +1,7 @@
 import { expect, test } from "bun:test";
-import { DAILY_BUDGET, GAP_MS, cacheState, cooldown, nextAllowed, pairs, summarize, type Observation } from "./model";
-import { sample } from "./sampling";
-
-export function observation(fields: Partial<Observation> = {}): Observation {
-  return { id: "test", run: "run", corpus: "v1", provider: "typeahead", q: "alice.test", category: "exact handle", round: 0,
-    startedAt: 100, finishedAt: 200, ms: 100, outcome: "ok", status: 200,
-    actors: [{ did: "did:plc:alice", handle: "alice.test", displayName: "Alice" }], headers: {}, error: null, cooldownUntil: 0, ...fields };
-}
+import { DAILY_BUDGET, GAP_MS, HISTORY_QUERIES, PROVIDERS, QUERIES, cacheState, cooldown, nextAllowed, pairs, summarize } from "./model";
+import { observation } from "./fixture";
+import { newRun, reservation, sample } from "./sampling";
 
 test("failures and interrupted attempts stay out of successful latency and completeness denominators", () => {
   const s = summarize([observation(), observation({ outcome: "http-error", status: 503, ms: 9000, actors: [] }),
@@ -38,6 +33,16 @@ test("429 honors both Retry-After formats and reset without shrinking the minimu
   expect(cooldown(429, new Headers({ "Retry-After": new Date(now + 7_200_000).toUTCString() }), now)).toBe(now + 7_200_000);
   expect(cooldown(429, new Headers({ "Retry-After": "garbage" }), now)).toBe(now + 3_600_000);
   expect(cooldown(200, new Headers({ "ratelimit-remaining": "0", "ratelimit-reset": String((now + 7_200_000) / 1000) }), now)).toBe(now + 7_200_000);
+});
+
+test("a run asks forty different queries once each, the first test set among them", () => {
+  const run = newRun(0, "local");
+  expect(new Set(QUERIES.map(query => query.q)).size).toBe(40);
+  expect(QUERIES.slice(0, HISTORY_QUERIES.length)).toEqual([...HISTORY_QUERIES]);
+  for (let next = reservation(run, 0); next; next = reservation(run, 0)) run.observations.push(next);
+  expect(run.observations.length).toBe(QUERIES.length * PROVIDERS.length);
+  expect(new Set(run.observations.map(o => o.provider + o.q)).size).toBe(run.observations.length);
+  expect(run.observations.filter(o => o.provider === "typeahead").length).toBeLessThanOrEqual(DAILY_BUDGET);
 });
 
 test("cache observations distinguish unknown from miss", () => {

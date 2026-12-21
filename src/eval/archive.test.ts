@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { INDEX_KEY, publishReports, readSnapshot } from "./archive";
 import { reportSchema, type Report } from "./model";
+import { RELEVANCE_VERSION } from "./relevance";
+import { observation } from "./fixture";
 
 const report: Report = { version: 1, run: "r", corpus: "v1", location: "local", startedAt: 1, updatedAt: 2, expected: 2, observations: [] };
 function memory() {
@@ -33,6 +35,23 @@ test("snapshot failure leaves the published index untouched; corrupted reads fai
   const key = store.writes[0];
   store.values.set(key, "{}");
   await expect(readSnapshot(store, "r")).rejects.toThrow("checksum");
+});
+
+test("publishing fills in the relevance of runs saved before it was measured, and an unreadable one holds nothing back", async () => {
+  const store = memory();
+  const answered = (run: string, startedAt: number): Report => ({ ...report, run, startedAt, corpus: "v1",
+    observations: (["typeahead", "bluesky"] as const).map(provider => observation({ id: provider, run, provider, q: "nate" })) });
+  await publishReports(store, [answered("old", 1), answered("lost", 2)]);
+  const index = JSON.parse(store.values.get(INDEX_KEY) ?? "");
+  for (const entry of index.runs) delete entry.relevance;
+  store.values.set(INDEX_KEY, JSON.stringify(index));
+  store.values.delete(`evaluation:run:${index.runs[0].hash}`);
+
+  await publishReports(store, [answered("new", 3)]);
+  const { runs } = await readSnapshot(store, null);
+  expect(runs.map(r => r.run)).toEqual(["new", "lost", "old"]);
+  expect(runs[1].relevance).toBeUndefined();
+  expect(runs[2].relevance).toMatchObject({ version: RELEVANCE_VERSION, bluesky: { overlap: 100, first: 100, queries: 1 }, tern: null });
 });
 
 test("import validation rejects duplicate observations and mismatched run provenance", () => {

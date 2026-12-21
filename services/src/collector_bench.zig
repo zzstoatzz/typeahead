@@ -23,7 +23,7 @@
 //! CPU is `getrusage` user + system of this process. `decode` is measured in
 //! a pass of its own over the same frames; `intake` is the relay pass less
 //! that and less the owner's turns. `refresh` is the enrichment loop's
-//! queue work (walk, lease, report), which shares the owner's thread and
+//! queue work (fill, lease, report), which shares the owner's thread and
 //! is reported beside the relay path, not in its total.
 
 const std = @import("std");
@@ -66,12 +66,11 @@ const Config = struct {
     /// 1 decrypts every frame as one AES-256-GCM record, the suite
     /// bsky.network picks from what Zig's TLS client offers.
     tls: u64 = 1,
-    /// Profile refreshes the quality walk and the rest walk queue per
-    /// simulated hour. Every other simulated second they are queued, leased
-    /// and completed in the order the enrichment loop does it. 0 and 0
-    /// leave the relay alone with the store.
-    walk: u64 = 20_000,
-    sweep: u64 = 10_000,
+    /// Profile refreshes per simulated hour. Every other simulated second
+    /// that many known actors are queued, then leased and completed as the
+    /// enrichment loop does it. The default is a little over what the loop
+    /// gets through in production. 0 leaves the relay alone with the store.
+    refresh: u64 = 30_000,
     /// Refresh steps taken before the measured run, two simulated seconds
     /// apart, so the queue ranges hold the dead keys of a process that has
     /// been up that long.
@@ -279,6 +278,7 @@ const Pooled = struct { cid: zat.cbor.Cid, block: zat.car.Block };
 const Collection = struct { nsid: []const u8, share: u64 };
 const wanted = [_]Collection{ .{ .nsid = "app.bsky.feed.like", .share = 60 }, .{ .nsid = "app.bsky.feed.post", .share = 22 }, .{ .nsid = "app.bsky.graph.follow", .share = 18 } };
 const unwanted = [_]Collection{ .{ .nsid = "app.bsky.feed.repost", .share = 60 }, .{ .nsid = "app.bsky.graph.listitem", .share = 20 }, .{ .nsid = "app.bsky.graph.block", .share = 10 }, .{ .nsid = "app.bsky.feed.threadgate", .share = 10 } };
+const follows = 2;
 const pool_size = 32;
 
 const Frame = struct {
@@ -367,6 +367,20 @@ const Relay = struct {
             .{ .key = "subject", .value = subject },
             .{ .key = "createdAt", .value = .{ .text = "2026-11-12T08:00:00.000Z" } },
         } });
+    }
+
+    /// A follow of any account in the corpus, each as likely as the next. Real
+    /// follows favour accounts that are followed often, so this reads more of
+    /// the store than they do.
+    fn follow(self: *Relay, a: Allocator) !Pooled {
+        const subject = didOf(self.config.seed, self.random.random().uintLessThan(u64, self.config.actors));
+        const bytes = try zat.cbor.encodeAlloc(a, .{ .map = &.{
+            .{ .key = "$type", .value = .{ .text = wanted[follows].nsid } },
+            .{ .key = "subject", .value = .{ .text = &subject } },
+            .{ .key = "createdAt", .value = .{ .text = "2026-11-12T08:00:00.000Z" } },
+        } });
+        const cid = try zat.cbor.Cid.forDagCbor(a, bytes);
+        return .{ .cid = cid, .block = .{ .cid_raw = cid.raw, .data = bytes } };
     }
 
     fn pick(r: std.Random, comptime list: []const Collection) usize {
@@ -483,7 +497,8 @@ const Relay = struct {
             });
         } else blk: {
             const which = pick(r, &wanted);
-            break :blk try self.commit(a, &self.known(), .create, wanted[which].nsid, &rkey, self.wanted_records[which][r.uintLessThan(usize, pool_size)], time);
+            const body = if (which == follows) try self.follow(a) else self.wanted_records[which][r.uintLessThan(usize, pool_size)];
+            break :blk try self.commit(a, &self.known(), .create, wanted[which].nsid, &rkey, body, time);
         };
 
         var frame: Frame = .{ .wire = plain, .plain = plain, .micros = self.micros };
@@ -564,8 +579,7 @@ const Refresher = struct {
     config: Config,
     owner: *owner_mod.Owner,
     random: std.Random.DefaultPrng,
-    walk_tokens: f64 = 0,
-    sweep_tokens: f64 = 0,
+    tokens: f64 = 0,
     steps: u64 = 0,
     leased: u64 = 0,
     cpu: f64 = 0,
@@ -578,7 +592,7 @@ const Refresher = struct {
     const batch = 25;
 
     fn enabled(self: *const Refresher) bool {
-        return self.config.walk + self.config.sweep > 0;
+        return self.config.refresh > 0;
     }
 
     fn settle(self: *Refresher, submission: *owner_mod.Submission) !void {
@@ -594,17 +608,11 @@ const Refresher = struct {
         defer leasing.destroy();
         const a = leasing.arena.allocator();
         var asks: std.ArrayList(store_mod.Change) = .empty;
-        self.walk_tokens = @min(4 * batch, self.walk_tokens + @as(f64, @floatFromInt(self.config.walk * step_seconds)) / 3600.0);
-        self.sweep_tokens = @min(4 * batch, self.sweep_tokens + @as(f64, @floatFromInt(self.config.sweep * step_seconds)) / 3600.0);
-        if (self.walk_tokens >= batch) {
-            const limit: usize = @intFromFloat(self.walk_tokens);
-            self.walk_tokens -= @floatFromInt(limit);
-            try asks.append(a, .{ .refresh_walk = .{ .pool = .quality, .limit = limit, .scan = limit * 4 } });
-        }
-        if (self.sweep_tokens >= batch) {
-            const limit: usize = @intFromFloat(self.sweep_tokens);
-            self.sweep_tokens -= @floatFromInt(limit);
-            try asks.append(a, .{ .refresh_walk = .{ .pool = .rest, .limit = limit, .scan = limit * 8 } });
+        self.tokens = @min(4 * batch, self.tokens + @as(f64, @floatFromInt(self.config.refresh * step_seconds)) / 3600.0);
+        const now = self.owner.options.clock.seconds(self.owner.options.clock.context, self.owner.io);
+        while (self.tokens >= 1) : (self.tokens -= 1) {
+            const did = didOf(self.config.seed, self.random.random().uintLessThan(u64, self.config.actors));
+            try asks.append(a, .{ .refresh_enqueue = .{ .did = try a.dupe(u8, &did), .due = now } });
         }
         try asks.append(a, .{ .refresh_lease = .{ .limit = batch } });
         leasing.changes = asks.items;

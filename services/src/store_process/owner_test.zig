@@ -518,3 +518,60 @@ test "a queueing reverify sweep waits on the identity backlog and queues only ne
     try testing.expect((try f.actor(reverify_dids[0])).?.identity_due != 0);
     for (reverify_dids[1..]) |did| try testing.expectEqual(@as(u64, 0), (try f.actor(did)).?.identity_due);
 }
+
+/// Keeps every turn busy for a moment, so the owner is always about to take
+/// the store's lock again, as it is behind a full queue.
+fn busy(_: ?*anyopaque, _: *Store) anyerror!maintain.Pressure {
+    testing.io.sleep(.fromMilliseconds(2), .awake) catch {};
+    return .stalled;
+}
+
+test "a reader gets the store within a few turns of an owner that never rests" {
+    const f = try Fixture.create(.{ .maintenance = .{ .step = busy } });
+    defer f.destroy();
+    var running = try harness.Running.start(f);
+    defer running.stop();
+    while (f.owner.counters.stall_turns.load(.monotonic) == 0) try testing.io.sleep(.fromMilliseconds(1), .awake);
+    var longest: u64 = 0;
+    for (0..40) |_| {
+        const before = f.owner.counters.stall_turns.load(.monotonic);
+        _ = try f.owner.acquire();
+        const after = f.owner.counters.stall_turns.load(.monotonic);
+        f.owner.release();
+        longest = @max(longest, after - before);
+    }
+    try testing.expect(longest <= 10);
+}
+
+/// Fails one step, once a reader is waiting for the store.
+const FailOnce = struct {
+    owner: ?*owner_mod.Owner = null,
+    failed: bool = false,
+
+    fn step(context: ?*anyopaque, _: *Store) anyerror!maintain.Pressure {
+        const self: *FailOnce = @ptrCast(@alignCast(context.?));
+        const owner = self.owner orelse return .none;
+        if (self.failed) return .none;
+        while (owner.readers_waiting.load(.monotonic) == 0) try testing.io.sleep(.fromMilliseconds(1), .awake);
+        self.failed = true;
+        return error.StoreBroken;
+    }
+};
+
+test "a reader waiting when the store breaks is refused instead of held through the reopen" {
+    var fail: FailOnce = .{};
+    const f = try Fixture.create(.{ .maintenance = .{ .context = &fail, .step = FailOnce.step } });
+    defer f.destroy();
+    _ = try f.commit(&.{.{ .observe = .{ .did = alice } }}, .{ .relay = 1 });
+    fail.owner = f.owner;
+    var running = try harness.Running.start(f);
+    defer running.stop();
+    while (f.owner.store_lock.tryLock()) {
+        f.owner.store_lock.unlock(testing.io);
+        try testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    try testing.expectError(error.StoreBroken, f.owner.acquire());
+    running.stop();
+    try testing.expectEqual(@as(u64, 1), f.owner.counters.reopens.load(.monotonic));
+    _ = try f.live(alice);
+}

@@ -7,6 +7,7 @@ const zat = @import("zat");
 const store_mod = @import("../store/root.zig");
 const identity = @import("../identity.zig");
 const label_tail = @import("../label_tail.zig");
+const plc_tail = @import("../plc_tail.zig");
 const events = @import("events.zig");
 const harness = @import("testing.zig");
 const Fixture = harness.Fixture;
@@ -30,6 +31,18 @@ fn profile(f: *Fixture, did: []const u8, record: zat.cbor.Value) !zat.FirehoseEv
         .{ .action = .update, .collection = "app.bsky.actor.profile", .rkey = "self", .record = record },
     });
     return .{ .commit = .{ .seq = 0, .repo = did, .rev = "", .time = stamp, .ops = ops } };
+}
+
+fn follow(f: *Fixture, did: []const u8, action: zat.firehose.CommitAction, body: ?zat.cbor.Value) !zat.FirehoseEvent {
+    const ops = try f.arena.allocator().dupe(zat.firehose.RepoOp, &.{
+        .{ .action = action, .collection = "app.bsky.graph.follow", .rkey = "3k", .record = body },
+    });
+    return .{ .commit = .{ .seq = 0, .repo = did, .rev = "", .time = stamp, .ops = ops } };
+}
+
+fn naming(f: *Fixture, subject: []const u8) !zat.cbor.Value {
+    const fields = try f.arena.allocator().dupe(zat.cbor.Value.MapEntry, &.{.{ .key = "subject", .value = .{ .text = subject } }});
+    return .{ .map = fields };
 }
 
 const named: zat.cbor.Value = .{ .map = &.{
@@ -63,12 +76,16 @@ fn lease(f: *Fixture, limit: usize) ![]const store_mod.change.Job {
 }
 
 fn jobOf(leased: store_mod.change.Job) identity.Job {
-    return .{ .did = identity.Did.fromSlice(leased.did).?, .gen = leased.generation, .attempts = @intCast(leased.attempts) };
+    return .{ .did = identity.Did.fromSlice(leased.did).?, .gen = leased.generation, .attempts = @intCast(leased.attempts), .ticket = leased.ticket };
 }
 
 fn settle(f: *Fixture, leased: store_mod.change.Job, observed_at: u64, outcome: identity.Outcome) !void {
     const job = jobOf(leased);
     _ = try f.commit(&.{events.completion(&job, .{ .observed_at = @intCast(observed_at), .outcome = outcome })}, null);
+}
+
+fn operation(did: []const u8, cid: []const u8) plc_tail.Operation {
+    return .{ .did = did, .cid = cid };
 }
 
 fn frame(uri: []const u8, val: []const u8, seq: i64) label_tail.Wire {
@@ -237,7 +254,7 @@ test "#identity for an account the store does not hold creates nothing" {
 test "#identity rides the cursor-protected batch as durable identity work" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 7, &.{signal(alice)});
     try testing.expectEqual(@as(?u64, 7), (try f.cursors()).relay);
     const state = (try f.queued(alice)).?;
@@ -332,7 +349,7 @@ test "a gone account ignores what it emits until it is reactivated" {
 test "#identity signals coalesce into one entry per DID and bump its generation" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 1, &.{signal(alice)});
     try hear(f, 2, &.{ signal(alice), account(bob, true, null) });
     const a = (try f.queued(alice)).?;
@@ -341,6 +358,39 @@ test "#identity signals coalesce into one entry per DID and bump its generation"
     const b = (try f.queued(bob)).?;
     try testing.expectEqual(@as(u64, 1), b.generation);
     try testing.expectEqual(store_mod.record.IdentityReason.account, b.reason);
+}
+
+test "a follow asks for the profile of the account it names, and creates none" {
+    const f = try Fixture.create(.{});
+    defer f.destroy();
+    try know(f, &.{ alice, bob });
+    for ([_][]const u8{ alice, bob }) |did| {
+        _ = try f.commit(&.{.{ .identity_resolved = .{ .did = did, .observed_at = f.now(), .handle = "h.test" } }}, null);
+        _ = try f.commit(&.{.{ .refresh_complete = .{ .did = did } }}, null);
+    }
+    try hear(f, 1, &.{try follow(f, carol, .create, try naming(f, bob))});
+    try testing.expectEqual(@as(u64, 0), (try f.live(bob)).refresh_due);
+
+    f.advance(store_mod.change.refresh_interval + 1);
+    try hear(f, 2, &.{
+        try follow(f, carol, .delete, null),
+        try follow(f, carol, .create, null),
+        try follow(f, carol, .create, named),
+        try follow(f, carol, .create, try naming(f, "did:plc:nonsense")),
+        try follow(f, carol, .create, try naming(f, "did:plc:dddddddddddddddddddddddd")),
+        try follow(f, carol, .create, try naming(f, bob)),
+        try follow(f, carol, .create, try naming(f, bob)),
+    });
+    try testing.expect((try f.live(bob)).refresh_due != 0);
+    try testing.expect((try f.live(bob)).last_activity_at < f.now());
+    try testing.expectEqual(@as(u64, 0), (try f.live(alice)).refresh_due);
+    try testing.expect(try f.actor("did:plc:dddddddddddddddddddddddd") == null);
+    try testing.expect((try f.live(carol)).last_activity_at == f.now());
+
+    var changes = f.changes();
+    try changes.firehose(post(bob));
+    try changes.firehose(try follow(f, carol, .create, try naming(f, bob)));
+    try testing.expectEqual(@as(usize, 2), changes.items().len);
 }
 
 test "discovery enqueues only actors this batch created" {
@@ -359,7 +409,7 @@ test "discovery enqueues only actors this batch created" {
 test "discovery never resets a pending entry's backoff" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 1, &.{signal(alice)});
     const jobs = try lease(f, 10);
     try settle(f, jobs[0], f.now(), .{ .retry = .{ .delay_seconds = 3600, .@"error" = "did_unavailable" } });
@@ -392,7 +442,7 @@ test "a lease hides its work until it lapses, so a crashed resolver's work retur
 test "a resolved result writes the identity and settles its generation" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 1, &.{signal(alice)});
     const jobs = try lease(f, 10);
     try settle(f, jobs[0], f.now(), .{ .resolved = .{ .handle = "alice.example", .handle_verified = true, .pds = "https://pds.example" } });
@@ -403,13 +453,13 @@ test "a resolved result writes the identity and settles its generation" {
     try testing.expect(try f.queued(alice) == null);
     const store = try f.owner.acquire();
     defer f.owner.release();
-    try testing.expectEqualStrings(alice, (try store.byHandle(f.arena.allocator(), "ALICE.example"))[0]);
+    try testing.expectEqualStrings(alice, (try store.byHandle(f.arena.allocator(), "ALICE.example", 2))[0]);
 }
 
 test "a signal that arrives during resolution survives the older completion" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 1, &.{signal(alice)});
     const jobs = try lease(f, 10);
     try hear(f, 2, &.{signal(alice)});
@@ -423,7 +473,7 @@ test "a signal that arrives during resolution survives the older completion" {
 test "an older observation never overwrites a newer one" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 1, &.{signal(alice)});
     const newer = f.now();
     try settle(f, (try lease(f, 10))[0], newer, .{ .resolved = .{ .pds = "https://new.example" } });
@@ -434,6 +484,98 @@ test "an older observation never overwrites a newer one" {
     try testing.expectEqualStrings("https://new.example", actor.pds);
     try testing.expectEqual(newer, actor.identity_resolved_at);
     try testing.expect(try f.queued(alice) == null);
+}
+
+test "a lookup overtaken by a later one is dropped, even from the same second" {
+    const old: identity.Outcome = .{ .resolved = .{ .handle = "old.example", .handle_verified = true, .pds = "https://old.example" } };
+    const new: identity.Outcome = .{ .resolved = .{ .handle = "new.example", .handle_verified = true, .pds = "https://new.example" } };
+    for ([_]identity.Outcome{ old, .{ .retry = .{ .pds = "https://old.example", .delay_seconds = 60, .@"error" = "handle_unverified" } } }) |late| {
+        const f = try Fixture.create(.{});
+        defer f.destroy();
+        try know(f, &.{alice});
+        try hear(f, 1, &.{signal(alice)});
+        const first = (try lease(f, 10))[0];
+        try hear(f, 2, &.{signal(alice)});
+        const second = (try lease(f, 10))[0];
+        try settle(f, second, f.now(), new);
+        try testing.expect(try f.queued(alice) == null);
+        try settle(f, first, f.now(), late);
+        try testing.expectEqualStrings("new.example", (try f.live(alice)).handle);
+        try testing.expectEqualStrings("https://new.example", (try f.live(alice)).pds);
+
+        // Nor does it settle the next entry, whose generation is its own again.
+        try hear(f, 3, &.{signal(alice)});
+        try testing.expectEqual(first.generation, (try f.queued(alice)).?.generation);
+        try settle(f, first, f.now(), late);
+        try testing.expectEqual(@as(u64, 0), (try f.queued(alice)).?.attempts);
+        try testing.expectEqual(f.now(), (try f.actor(alice)).?.identity_due);
+        const third = (try lease(f, 10))[0];
+        try settle(f, first, f.now(), late);
+        try testing.expectEqualStrings("https://new.example", (try f.live(alice)).pds);
+        try settle(f, third, f.now(), new);
+        try testing.expect(try f.queued(alice) == null);
+    }
+}
+
+test "a lookup overtaken by a later lease is dropped though it finishes first" {
+    const f = try Fixture.create(.{});
+    defer f.destroy();
+    try know(f, &.{alice});
+    try hear(f, 1, &.{signal(alice)});
+    const first = (try lease(f, 10))[0];
+    try hear(f, 2, &.{signal(alice)});
+    const second = (try lease(f, 10))[0];
+    try settle(f, first, f.now(), .{ .resolved = .{ .handle = "old.example", .handle_verified = true } });
+    try testing.expectEqualStrings("", (try f.live(alice)).handle);
+    try settle(f, second, f.now(), .{ .resolved = .{ .handle = "new.example", .handle_verified = true } });
+    try testing.expectEqualStrings("new.example", (try f.live(alice)).handle);
+}
+
+test "an answer and the next lease in one batch leave the next lease standing" {
+    const f = try Fixture.create(.{});
+    defer f.destroy();
+    try know(f, &.{alice});
+    try hear(f, 1, &.{signal(alice)});
+    const first = jobOf((try lease(f, 10))[0]);
+    const next = (try f.commit(&.{
+        events.completion(&first, .{ .observed_at = @intCast(f.now()), .outcome = .{ .resolved = .{ .handle = "old.example", .handle_verified = true } } }),
+        .{ .identity_enqueue = .{ .did = alice, .reason = .identity } },
+        .{ .identity_lease = .{ .limit = 1 } },
+    }, null)).jobs[0];
+    try settle(f, next, f.now(), .{ .resolved = .{ .handle = "new.example", .handle_verified = true } });
+    try testing.expectEqualStrings("new.example", (try f.live(alice)).handle);
+    try testing.expect(try f.queued(alice) == null);
+}
+
+test "a lookup from before an account went does not answer for its return" {
+    const f = try Fixture.create(.{});
+    defer f.destroy();
+    try know(f, &.{alice});
+    try hear(f, 1, &.{signal(alice)});
+    const first = (try lease(f, 10))[0];
+    try hear(f, 2, &.{account(alice, false, .deactivated)});
+    try hear(f, 3, &.{account(alice, true, null)});
+    try settle(f, first, f.now(), .{ .resolved = .{ .handle = "old.example", .handle_verified = true } });
+    try testing.expectEqualStrings("", (try f.live(alice)).handle);
+    try testing.expect(try f.queued(alice) != null);
+    try settle(f, (try lease(f, 10))[0], f.now(), .{ .resolved = .{ .handle = "new.example", .handle_verified = true } });
+    try testing.expectEqualStrings("new.example", (try f.live(alice)).handle);
+}
+
+test "a lookup that outlives its store is dropped and its work returns" {
+    const f = try Fixture.create(.{});
+    defer f.destroy();
+    try know(f, &.{alice});
+    try hear(f, 1, &.{signal(alice)});
+    const first = (try lease(f, 10))[0];
+    try f.restart();
+    try settle(f, first, f.now(), .{ .resolved = .{ .handle = "old.example", .handle_verified = true } });
+    try testing.expectEqualStrings("", (try f.live(alice)).handle);
+    f.advance(300);
+    const again = (try lease(f, 10))[0];
+    try testing.expect(again.ticket != first.ticket);
+    try settle(f, again, f.now(), .{ .resolved = .{ .handle = "new.example", .handle_verified = true } });
+    try testing.expectEqualStrings("new.example", (try f.live(alice)).handle);
 }
 
 test "unverified and quarantined handles are not written; handle.invalid is" {
@@ -460,7 +602,7 @@ test "unverified and quarantined handles are not written; handle.invalid is" {
 test "a new verified handle replaces the old one; a sighting keeps it" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 1, &.{signal(alice)});
     try settle(f, (try lease(f, 10))[0], f.now(), .{ .resolved = .{ .handle = "moltrust.bsky.social", .handle_verified = true } });
     try hear(f, 2, &.{signal(alice)});
@@ -470,13 +612,13 @@ test "a new verified handle replaces the old one; a sighting keeps it" {
     try testing.expectEqualStrings("moltrust.ch", (try f.live(alice)).handle);
     const store = try f.owner.acquire();
     defer f.owner.release();
-    try testing.expectEqual(@as(usize, 0), (try store.byHandle(f.arena.allocator(), "moltrust.bsky.social")).len);
+    try testing.expectEqual(@as(usize, 0), (try store.byHandle(f.arena.allocator(), "moltrust.bsky.social", 1)).len);
 }
 
 test "a PDS migration replaces the old host and a lookup without one preserves it" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     for ([_][]const u8{ "https://old.example", "https://new.example" }, 1..) |pds, seq| {
         try hear(f, seq, &.{signal(alice)});
         f.advance(1);
@@ -492,7 +634,7 @@ test "a PDS migration replaces the old host and a lookup without one preserves i
 test "a retry keeps the entry, records the PDS it learned, and clamps the delay" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 1, &.{signal(alice)});
     try settle(f, (try lease(f, 10))[0], f.now(), .{ .retry = .{ .pds = "https://pds.example", .delay_seconds = 10 * 86_400, .@"error" = "handle_unverified" } });
     try testing.expectEqualStrings("handle_unverified", (try f.queued(alice)).?.last_error);
@@ -503,7 +645,7 @@ test "a retry keeps the entry, records the PDS it learned, and clamps the delay"
 test "work that keeps failing is abandoned after its attempt budget" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 1, &.{signal(alice)});
     var attempts: u64 = 0;
     while (try f.queued(alice) != null) {
@@ -520,7 +662,7 @@ test "work that keeps failing is abandoned after its attempt budget" {
 test "a result the key layout cannot hold is refused without writing anything" {
     const f = try Fixture.create(.{});
     defer f.destroy();
-    try know(f, &.{ alice });
+    try know(f, &.{alice});
     try hear(f, 1, &.{signal(alice)});
     const job = (try lease(f, 10))[0];
     const long: [254]u8 = @splat('a');
@@ -537,12 +679,62 @@ test "PLC operations re-request resolution only for accounts already held" {
     try hear(f, 1, &.{post(alice)});
     try settle(f, (try lease(f, 10))[0], f.now(), .{ .resolved = .{} });
     var changes = f.changes();
-    try changes.plc(&.{ alice, bob, alice });
+    try changes.plc(&.{ operation(alice, "one"), operation(bob, "two"), operation(alice, "three") });
     try testing.expectEqual(@as(usize, 2), changes.items().len);
     _ = try f.commit(changes.items(), .{ .plc = "2026-10-31T00:00:00.000Z" });
     try testing.expectEqual(store_mod.record.IdentityReason.plc, (try f.queued(alice)).?.reason);
     try testing.expect(try f.actor(bob) == null);
     try testing.expectEqualStrings("2026-10-31T00:00:00.000Z", (try f.cursors()).plc.?);
+}
+
+test "a PLC export page names the one operation it has for an account" {
+    const f = try Fixture.create(.{});
+    defer f.destroy();
+    var changes = f.changes();
+    try changes.plc(&.{ operation(alice, "one"), operation(bob, "two"), operation(alice, "three") });
+    try testing.expectEqualStrings("", changes.items()[0].identity_enqueue.operation);
+    try testing.expectEqualStrings("two", changes.items()[1].identity_enqueue.operation);
+}
+
+test "the export's report of an operation already read is passed over, and no late answer undoes it" {
+    const before: [59]u8 = @splat('a');
+    const after: [59]u8 = @splat('b');
+    const held = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+    const old: identity.Outcome = .{ .resolved = .{ .handle = "old.example", .handle_verified = true, .pds = "https://old.example" } };
+    for ([_]identity.Outcome{ old, .{ .retry = .{ .pds = "https://old.example", .delay_seconds = 60, .@"error" = "handle_unverified" } } }) |late| {
+        const f = try Fixture.create(.{});
+        defer f.destroy();
+        try know(f, &.{held});
+        try hear(f, 1, &.{signal(held)});
+        const slow = jobOf((try lease(f, 10))[0]);
+        try hear(f, 2, &.{signal(held)});
+        const quick = jobOf((try lease(f, 10))[0]);
+        const observed_at: i64 = @intCast(f.now());
+        _ = try f.commit(&.{events.completion(&quick, .{ .observed_at = observed_at, .operation = &after, .outcome = .{ .resolved = .{ .handle = "new.example", .handle_verified = true, .pds = "https://new.example" } } })}, null);
+
+        var changes = f.changes();
+        try changes.plc(&.{operation(held, &after)});
+        _ = try f.commit(changes.items(), null);
+        try testing.expect(try f.queued(held) == null);
+
+        _ = try f.commit(&.{events.completion(&slow, .{ .observed_at = observed_at, .operation = &before, .outcome = late })}, null);
+        try testing.expectEqualStrings("new.example", (try f.live(held)).handle);
+        try testing.expectEqualStrings("https://new.example", (try f.live(held)).pds);
+
+        changes = f.changes();
+        try changes.plc(&.{operation(held, &before)});
+        _ = try f.commit(changes.items(), null);
+        try testing.expect(try f.queued(held) != null);
+    }
+}
+
+test "only a verified result names the operation it was read from" {
+    const job: identity.Job = .{ .did = identity.Did.fromSlice(alice).?, .gen = 1, .attempts = 3, .ticket = 1 };
+    for ([_]bool{ true, false }) |verified| {
+        const outcome = identity.decide(.{ .handle = "alice.test", .verified = verified }, job.attempts);
+        const result = events.completion(&job, .{ .observed_at = 1, .outcome = outcome, .operation = "one" });
+        try testing.expectEqualStrings(if (verified) "one" else "", result.identity_complete.operation);
+    }
 }
 
 test "the PLC cursor only moves forward" {

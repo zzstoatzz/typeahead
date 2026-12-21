@@ -5,8 +5,9 @@ const std = @import("std");
 const keys = @import("keys.zig");
 const record = @import("record.zig");
 
-/// First sight of a DID. A known DID is left as it is, apart from its hourly
-/// activity stamp.
+/// The account did something. A known one is left as it is, apart from its
+/// hourly activity stamp, and has its profile asked for when no fetch settled
+/// in the last `refresh_interval`, or `uncounted_interval` without followers.
 pub const Observe = struct {
     did: []const u8,
     /// Queue the new actor for identity resolution. A known actor's queue
@@ -141,6 +142,10 @@ pub const IdentityEnqueue = struct {
     /// hosts announces each one this way, and an account heard of only so
     /// has never been seen to do anything.
     known_only: bool = false,
+    /// The PLC operation the signal reports, by its CID. Nothing is queued
+    /// when the actor's stored identity was read from the document that very
+    /// operation made.
+    operation: []const u8 = "",
 };
 
 pub const IdentityLease = struct {
@@ -152,7 +157,13 @@ pub const IdentityResult = struct {
     did: []const u8,
     generation: u64,
     observed_at: u64,
+    /// The `Job.ticket` this answers. A result whose ticket is no longer the
+    /// actor's latest is dropped whole; null skips that check.
+    ticket: ?u64 = null,
     pds: []const u8 = "",
+    /// The CID of the PLC operation that made the document this was read
+    /// from, when the result needs no second look.
+    operation: []const u8 = "",
     outcome: union(enum) {
         resolved: struct { handle: []const u8 = "" },
         retry: struct { attempts: u64, delay_seconds: u64, reason: []const u8 = "" },
@@ -186,38 +197,6 @@ pub const RefreshRetry = struct {
     due: u64,
 };
 
-pub const WalkPool = enum {
-    /// The quality range: every actor a search can rank, best first.
-    quality,
-    /// The actor range, less what the quality walk covers: live actors with
-    /// a handle that are hidden or unscored.
-    rest,
-
-    pub fn cursor(self: WalkPool) keys.Cursor {
-        return switch (self) {
-            .quality => .walk_quality,
-            .rest => .walk_rest,
-        };
-    }
-};
-
-/// One step of a standing walk: request a refresh, due now, for the next
-/// actors of `pool` after the walk's stored position, and store the new
-/// position. An actor already queued is passed over. At the end of the
-/// range the walk starts again from the top.
-pub const RefreshWalk = struct {
-    pool: WalkPool,
-    /// Actors to queue at most.
-    limit: usize,
-    /// Keys to examine at most.
-    scan: usize,
-    /// A Unix time. Greater than the last one the walk acted on, it starts
-    /// the walk again from the top, passing over actors that hold no profile
-    /// field until it reaches where it was (`WalkState.catch_up`). 0 never
-    /// restarts.
-    restart: u64 = 0,
-};
-
 /// Replace one actor's quality score, from a rescore that recomputed it out
 /// of the counts the actor already holds. Nothing else about the actor
 /// changes, and an equal score writes nothing.
@@ -234,6 +213,10 @@ pub const TombstonesPruned = struct {
 
 pub const Change = union(enum) {
     observe: Observe,
+    /// Another account followed this one. A known actor's profile is asked
+    /// for as its own activity would ask; nothing else changes, and an
+    /// unknown DID stays unknown.
+    followed: []const u8,
     profile: Profile,
     identity_resolved: IdentityResolved,
     gone: Gone,
@@ -252,7 +235,6 @@ pub const Change = union(enum) {
     refresh_complete: RefreshComplete,
     refresh_lease: RefreshLease,
     refresh_retry: RefreshRetry,
-    refresh_walk: RefreshWalk,
     hidden_refreshed: []const u8,
     tombstones_pruned: TombstonesPruned,
     quality_set: QualitySet,
@@ -280,6 +262,8 @@ pub const Job = struct {
     generation: u64,
     attempts: u64,
     reason: record.IdentityReason,
+    /// Names this lease alone, for as long as the process lives.
+    ticket: u64,
 };
 
 /// A leased refresh, with what the fetcher needs from the record.
@@ -291,26 +275,6 @@ pub const RefreshJob = struct {
     pds: []const u8,
     override: record.Override,
 };
-
-pub const Walked = struct {
-    examined: u64 = 0,
-    queued: u64 = 0,
-    /// Passes completed by reaching the end of the range.
-    wrapped: u64 = 0,
-    /// Actors passed over after a restart because they hold no profile field.
-    skipped: u64 = 0,
-
-    pub fn since(self: Walked, earlier: Walked) Walked {
-        return .{
-            .examined = self.examined - earlier.examined,
-            .queued = self.queued - earlier.queued,
-            .wrapped = self.wrapped - earlier.wrapped,
-            .skipped = self.skipped - earlier.skipped,
-        };
-    }
-};
-
-pub const WalkTally = std.EnumArray(WalkPool, Walked);
 
 pub const CursorUpdate = union(enum) {
     /// The relay sequence the batch's events run up to.
@@ -351,6 +315,13 @@ pub const max_attempts = 12;
 pub const min_retry_seconds = 30;
 pub const max_retry_seconds = 86_400;
 pub const activity_interval = 3600;
+/// How old a stored profile may be before the account's next activity, or the
+/// next follow of it, asks for it again.
+pub const refresh_interval = 30 * 86_400;
+/// The same for an account Bluesky last answered with no followers. Its count
+/// is the one most likely to be wrong soon: an account fetched an hour after
+/// it signed up had 15,530 followers six days later and still ranked last.
+pub const uncounted_interval = 86_400;
 pub const max_cursor_bytes = 64;
 
 pub fn retryDelay(requested: u64) u64 {
@@ -380,7 +351,7 @@ pub fn validate(one: Change) Invalid!void {
             try part(c.handle, keys.max_handle, false);
         },
         .gone => |c| try checkDid(c.did),
-        .reactivated, .override_cleared, .hidden_refreshed => |text| try checkDid(text),
+        .followed, .reactivated, .override_cleared, .hidden_refreshed => |text| try checkDid(text),
         .label => |c| {
             try checkDid(c.did);
             try part(c.source, keys.max_label_source, true);
@@ -411,7 +382,7 @@ pub fn validate(one: Change) Invalid!void {
         .refresh_enqueue => |c| try checkDid(c.did),
         .refresh_complete => |c| try checkDid(c.did),
         .refresh_retry => |c| try checkDid(c.did),
-        .identity_lease, .refresh_lease, .refresh_walk, .tombstones_pruned => {},
+        .identity_lease, .refresh_lease, .tombstones_pruned => {},
     }
 }
 

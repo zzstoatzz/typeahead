@@ -36,6 +36,9 @@ pub const Model = struct {
     flagged: ?*const fn ([]const u8) bool = null,
     actors: std.StringArrayHashMapUnmanaged(Actor) = .empty,
     queue: std.StringHashMapUnmanaged(record.QueueState) = .empty,
+    /// The PLC operation an actor's identity was last read from. Forgotten
+    /// with the store's own when it reopens.
+    sources: std.StringHashMapUnmanaged([]const u8) = .empty,
     labels: std.StringArrayHashMapUnmanaged(std.ArrayList(Row)) = .empty,
     overrides: std.StringArrayHashMapUnmanaged(record.PolicyEntry) = .empty,
     domains: std.StringArrayHashMapUnmanaged(record.PolicyEntry) = .empty,
@@ -53,7 +56,6 @@ pub const Model = struct {
     rescore_next: ?[]const u8 = null,
     /// Lowercase domains whose sweep is owed.
     owed: std.StringArrayHashMapUnmanaged(void) = .empty,
-    walks: std.EnumArray(change.WalkPool, record.WalkState) = .initFill(.{}),
     pending: std.ArrayList([]const u8) = .empty,
     now: u64 = 0,
 
@@ -142,6 +144,8 @@ pub const Model = struct {
             @field(new, name) = self.own(@field(new, name));
         }
         new.labels = self.ownLabels(new.labels);
+        const reread = if (old) |o| o.identity_resolved_at != new.identity_resolved_at or !std.mem.eql(u8, o.handle, new.handle) or !std.mem.eql(u8, o.pds, new.pds) else true;
+        if (reread or new.status != .live) _ = self.sources.remove(did);
         self.actors.put(self.mem(), self.own(did), new) catch @panic("out of memory");
         return changed;
     }
@@ -154,9 +158,21 @@ pub const Model = struct {
         if (actor.last_activity_at + 3600 < self.now) actor.last_activity_at = self.now;
     }
 
-    fn wantRefresh(self: *const Model, actor: *Actor) void {
+    fn wantRefresh(self: *const Model, actor: *Actor, was_followed: bool) void {
         if (actor.handle.len == 0) return;
-        actor.refresh_due = if (actor.refresh_due == 0) self.now else @min(actor.refresh_due, self.now);
+        const unscored = actor.quality_score == 0 and actor.profile_checked_at + 30 * 86_400 < self.now;
+        const miscounted = was_followed and actor.followers_count == 0 and actor.profile_source == .bsky and self.outdated(actor.*);
+        const due = if (unscored or miscounted) self.now - 1_000_000_000 else self.now;
+        actor.refresh_due = if (actor.refresh_due == 0) due else @min(actor.refresh_due, due);
+    }
+
+    fn outdated(self: *const Model, actor: Actor) bool {
+        const days: u64 = if (actor.profile_source == .bsky and actor.followers_count == 0) 1 else 30;
+        return actor.profile_checked_at + days * 86_400 < self.now;
+    }
+
+    fn stir(self: *const Model, actor: *Actor, was_followed: bool) void {
+        if (actor.refresh_due <= self.now and self.outdated(actor.*)) self.wantRefresh(actor, was_followed);
     }
 
     fn discover(self: *Model, did: []const u8, actor: *Actor) void {
@@ -182,10 +198,12 @@ pub const Model = struct {
 
     fn resolved(self: *const Model, actor: *Actor, observed_at: u64, handle: []const u8, pds: []const u8) bool {
         if (actor.identity_resolved_at > observed_at) return false;
+        const before = actor.handle;
         actor.handle = orKeep(actor.handle, handle);
         actor.pds = orKeep(actor.pds, pds);
         actor.identity_resolved_at = observed_at;
-        self.wantRefresh(actor);
+        const never_asked = actor.profile_checked_at == 0 and actor.refresh_due == 0;
+        if (never_asked or !std.mem.eql(u8, before, actor.handle)) self.wantRefresh(actor, false);
         return true;
     }
 
@@ -295,8 +313,15 @@ pub const Model = struct {
                 var actor = known orelse self.fresh(c.did);
                 if (actor.status != .live) return 0;
                 self.stamp(&actor);
+                self.stir(&actor, false);
                 if (known == null and c.enqueue_identity) self.discover(c.did, &actor);
                 return @intFromBool(self.put(c.did, actor));
+            },
+            .followed => |did| {
+                var actor = self.liveActor(did) orelse return 0;
+                const before = actor.refresh_due;
+                self.stir(&actor, true);
+                return if (actor.refresh_due == before) 0 else @intFromBool(self.put(did, actor));
             },
             .profile => |c| {
                 const known = self.actors.get(c.did);
@@ -310,7 +335,7 @@ pub const Model = struct {
                 if (c.description) |said| actor.description = said;
                 if (c.banner) |said| actor.banner = said;
                 self.stamp(&actor);
-                self.wantRefresh(&actor);
+                self.wantRefresh(&actor, false);
                 if (known == null and c.enqueue_identity) self.discover(c.did, &actor);
                 return @intFromBool(self.put(c.did, actor));
             },
@@ -331,7 +356,7 @@ pub const Model = struct {
                 var actor = known orelse self.fresh(did);
                 actor.status = .live;
                 self.stamp(&actor);
-                self.wantRefresh(&actor);
+                self.wantRefresh(&actor, false);
                 return @intFromBool(self.put(did, actor));
             },
             .label => |c| {
@@ -405,6 +430,7 @@ pub const Model = struct {
                 if (known != null and c.reason == .discovered) return 0;
                 var actor = known orelse self.fresh(c.did);
                 if (actor.status != .live) return 0;
+                if (!self.queue.contains(c.did)) if (self.sources.get(c.did)) |operation| if (std.mem.eql(u8, operation, c.operation)) return 0;
                 if (self.queue.getPtr(c.did)) |state| {
                     state.generation += 1;
                     state.attempts = 0;
@@ -433,16 +459,17 @@ pub const Model = struct {
             .identity_complete => |c| {
                 var actor = self.liveActor(c.did) orelse return 0;
                 const current = if (self.queue.get(c.did)) |state| state.generation == c.generation else false;
+                var took = false;
                 switch (c.outcome) {
                     .resolved => |r| {
-                        _ = self.resolved(&actor, c.observed_at, r.handle, c.pds);
+                        took = self.resolved(&actor, c.observed_at, r.handle, c.pds);
                         if (current) {
                             actor.identity_due = 0;
                             _ = self.queue.remove(c.did);
                         }
                     },
                     .retry => |r| {
-                        if (c.pds.len > 0) _ = self.resolved(&actor, c.observed_at, "", c.pds);
+                        if (c.pds.len > 0) took = self.resolved(&actor, c.observed_at, "", c.pds);
                         if (current) {
                             if (r.attempts >= 12) {
                                 actor.identity_due = 0;
@@ -454,7 +481,9 @@ pub const Model = struct {
                         }
                     },
                 }
-                return @intFromBool(self.put(c.did, actor));
+                const altered = self.put(c.did, actor);
+                if (took and c.operation.len > 0) self.sources.put(self.mem(), self.own(c.did), self.own(c.operation)) catch @panic("out of memory");
+                return @intFromBool(altered);
             },
             .refresh_enqueue => |c| {
                 var actor = self.liveActor(c.did) orelse return 0;
@@ -486,10 +515,6 @@ pub const Model = struct {
                 if (c.due == 0 or actor.refresh_due != c.lease) return 0;
                 actor.refresh_due = c.due;
                 return @intFromBool(self.put(c.did, actor));
-            },
-            .refresh_walk => |c| {
-                self.walk(c);
-                return 0;
             },
             .hidden_refreshed => |did| {
                 const actor = self.actors.get(did) orelse return 0;
@@ -531,72 +556,6 @@ pub const Model = struct {
         const x = self.actors.get(a).?.refresh_due;
         const y = self.actors.get(b).?.refresh_due;
         return if (x != y) x < y else std.mem.order(u8, a, b) == .lt;
-    }
-
-    /// The keys of a walk's range as the store holds them, in order.
-    fn walkKeys(self: *Model, pool: change.WalkPool) []const []const u8 {
-        var out: std.ArrayList([]const u8) = .empty;
-        var buf: keys.Buf = undefined;
-        for (self.actors.keys(), self.actors.values()) |did, actor| {
-            const key = switch (pool) {
-                .quality => if (actor.ranked()) keys.quality(&buf, actor.quality_score, did) catch unreachable else continue,
-                .rest => keys.actor(&buf, did) catch unreachable,
-            };
-            out.append(self.mem(), self.own(key)) catch @panic("out of memory");
-        }
-        std.mem.sort([]const u8, out.items, {}, struct {
-            fn before(_: void, a: []const u8, b: []const u8) bool {
-                return std.mem.order(u8, a, b) == .lt;
-            }
-        }.before);
-        return out.items;
-    }
-
-    fn walk(self: *Model, c: change.RefreshWalk) void {
-        const state = self.walks.getPtr(c.pool);
-        if (c.restart > state.restarted) {
-            const prefix: keys.Prefix = switch (c.pool) {
-                .quality => .quality,
-                .rest => .actor,
-            };
-            const end = prefix.bounds();
-            const reached: []const u8 = if (state.position.len > 0) state.position else if (state.passes > 0) self.own(&end[1]) else "";
-            if (std.mem.order(u8, reached, state.catch_up) == .gt) state.catch_up = reached;
-            state.restarted = c.restart;
-            state.position = "";
-        }
-        if (state.position.len == 0) state.started_at = self.now;
-        const all = self.walkKeys(c.pool);
-        var from: usize = 0;
-        if (state.position.len != 0) {
-            while (from < all.len and std.mem.order(u8, all[from], state.position) != .gt) from += 1;
-        }
-        const page = all[from..@min(all.len, from + c.scan)];
-        var examined: usize = 0;
-        var queued: usize = 0;
-        for (page) |key| {
-            if (queued == c.limit) break;
-            examined += 1;
-            state.position = key;
-            if (state.catch_up.len > 0 and std.mem.order(u8, key, state.catch_up) == .gt) state.catch_up = "";
-            const did = switch (c.pool) {
-                .quality => (keys.parseQuality(key) catch unreachable).did,
-                .rest => keys.parseActor(key) catch unreachable,
-            };
-            var actor = self.actors.get(did).?;
-            if (actor.status != .live or actor.handle.len == 0 or actor.refresh_due != 0) continue;
-            if (c.pool == .rest and actor.ranked()) continue;
-            if (state.catch_up.len > 0 and actor.display_name.len == 0 and actor.description.len == 0 and actor.avatar.len == 0 and actor.banner.len == 0) continue;
-            actor.refresh_due = self.now;
-            _ = self.put(did, actor);
-            queued += 1;
-        }
-        if (examined == page.len and page.len < c.scan) {
-            state.passes += 1;
-            state.last_pass_seconds = self.now - state.started_at;
-            state.position = "";
-            state.catch_up = "";
-        }
     }
 
     fn dueBefore(self: *Model, a: []const u8, b: []const u8) bool {

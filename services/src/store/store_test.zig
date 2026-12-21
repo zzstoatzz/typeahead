@@ -16,6 +16,11 @@ const alice = "did:plc:alice";
 const bob = "did:plc:bob";
 const carol = "did:plc:carol";
 const t0 = 1_794_000_000;
+/// The due time of an unscored actor asked for at `at`.
+fn ahead(at: u64) u64 {
+    return at - store_mod.refresh_head_start;
+}
+
 const filler: [300]u8 = @splat('d');
 
 const Fixture = struct {
@@ -50,7 +55,7 @@ const Fixture = struct {
     }
 
     fn handleDids(self: *Fixture, handle: []const u8) ![]const []const u8 {
-        return self.store.byHandle(self.arena.allocator(), handle);
+        return self.store.byHandle(self.arena.allocator(), handle, std.math.maxInt(usize));
     }
 
     fn logged(self: *Fixture) ![]const read.ChangeEntry {
@@ -99,7 +104,7 @@ test "a profile update keeps the fields an event does not speak for and clears t
     try testing.expectEqualStrings("https://pds.test", stored.pds);
     try testing.expectEqualStrings("hello", stored.description);
     try testing.expectEqual(@as(u64, t0 + 5), stored.updated_at);
-    try testing.expectEqual(@as(u64, t0), stored.refresh_due);
+    try testing.expectEqual(ahead(t0), stored.refresh_due);
 
     const unchanged = try f.apply(t0 + 9, .{ .profile = .{ .did = alice, .display_name = "Alice A." } });
     try testing.expectEqual(@as(usize, 0), unchanged.changed);
@@ -460,6 +465,100 @@ test "the identity queue coalesces signals, leases by due time and settles by ge
     try testing.expectEqual(@as(u64, t0 + 85), (try f.actor(bob)).identity_resolved_at);
 }
 
+test "an answer lost with its batch can be given again, once" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    _ = try f.apply(t0, .{ .observe = .{ .did = alice, .enqueue_identity = true } });
+    var batch = try f.store.begin(t0);
+    _ = try batch.apply(.{ .identity_lease = .{ .limit = 1 } });
+    const ticket = batch.leased()[0].ticket;
+    try batch.commit();
+    const answer: change.Change = .{ .identity_complete = .{ .did = alice, .generation = 1, .observed_at = t0, .ticket = ticket, .outcome = .{ .resolved = .{ .handle = "alice.test" } } } };
+    batch = try f.store.begin(t0);
+    try testing.expect((try batch.apply(answer)).applied);
+    batch.abort();
+    try testing.expect((try f.apply(t0, answer)).applied);
+    try testing.expectEqualStrings("alice.test", (try f.actor(alice)).handle);
+    try testing.expect(!(try f.apply(t0, answer)).applied);
+    try testing.expectEqual(@as(u32, 0), f.store.tickets.latest.count());
+}
+
+fn readFrom(did: []const u8, observed_at: u64, handle: []const u8, operation: []const u8) change.Change {
+    return .{ .identity_complete = .{ .did = did, .generation = 1, .observed_at = observed_at, .pds = "https://pds.test", .operation = operation, .outcome = .{ .resolved = .{ .handle = handle } } } };
+}
+
+test "what the store remembers of operations stays within its limit" {
+    var f = try Fixture.init(.{ .sources_limit = 2 });
+    defer f.deinit();
+    const cid: [59]u8 = @splat('a');
+    for ([_][]const u8{ "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb", "did:plc:cccccccccccccccccccccccc" }, [_]u32{ 1, 2, 1 }) |did, held| {
+        _ = try f.apply(t0, .{ .observe = .{ .did = did } });
+        _ = try f.apply(t0, readFrom(did, t0, "a.test", &cid));
+        try testing.expectEqual(held, f.store.sources.entries.count());
+    }
+}
+
+test "a signal is passed over only for the operation the stored identity was read from" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    const did = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+    const first: [59]u8 = @splat('a');
+    const second: [59]u8 = @splat('b');
+    const Queues = struct {
+        fn check(fixture: *Fixture, expected: bool, operation: []const u8) !void {
+            var batch = try fixture.store.begin(t0 + 100);
+            const outcome = try batch.apply(.{ .identity_enqueue = .{ .did = did, .reason = .plc, .operation = operation } });
+            try batch.commit();
+            try testing.expectEqual(expected, outcome.applied);
+            try testing.expectEqual(expected, (try fixture.actor(did)).identity_due != 0);
+            if (expected) {
+                const queued = try fixture.store.timed(fixture.arena.allocator(), .identity, null, std.math.maxInt(u64), 10);
+                const state = (try read.queueState(fixture.store.db(), fixture.arena.allocator(), queued[0])).?;
+                // Settle it without learning anything, so nothing is queued and what was read stands.
+                _ = try fixture.apply(t0 + 100, .{ .identity_complete = .{ .did = did, .generation = state.generation, .observed_at = 0, .outcome = .{ .retry = .{ .attempts = change.max_attempts, .delay_seconds = 0 } } } });
+            }
+        }
+    };
+    _ = try f.apply(t0, .{ .observe = .{ .did = did } });
+    _ = try f.apply(t0 + 10, readFrom(did, t0 + 10, "a.test", &first));
+    try Queues.check(&f, false, &first);
+    try Queues.check(&f, true, &second);
+    try Queues.check(&f, true, "");
+    try Queues.check(&f, false, &first);
+
+    // An older document that lands late in the same second replaces what was read.
+    _ = try f.apply(t0 + 11, readFrom(did, t0 + 10, "old.test", ""));
+    try testing.expectEqualStrings("old.test", (try f.actor(did)).handle);
+    try Queues.check(&f, true, &first);
+
+    // One refused as older than what is stored changes nothing.
+    _ = try f.apply(t0 + 20, readFrom(did, t0 + 20, "b.test", &second));
+    _ = try f.apply(t0 + 21, readFrom(did, t0 + 19, "a.test", &first));
+    try Queues.check(&f, false, &second);
+    try Queues.check(&f, true, &first);
+
+    // A later look that could not verify the handle is what the store now knows.
+    _ = try f.apply(t0 + 30, .{ .identity_complete = .{ .did = did, .generation = 1, .observed_at = t0 + 30, .pds = "https://pds.test", .outcome = .{ .retry = .{ .attempts = 1, .delay_seconds = 60 } } } });
+    try Queues.check(&f, true, &second);
+
+    // Work already queued is brought forward as ever.
+    _ = try f.apply(t0 + 40, readFrom(did, t0 + 40, "b.test", &second));
+    _ = try f.apply(t0 + 41, .{ .identity_enqueue = .{ .did = did, .reason = .identity } });
+    try Queues.check(&f, true, &second);
+    try Queues.check(&f, false, &second);
+
+    // What an aborted batch read was never stored.
+    var batch = try f.store.begin(t0 + 50);
+    _ = try batch.apply(readFrom(did, t0 + 50, "a.test", &first));
+    batch.abort();
+    try Queues.check(&f, true, &first);
+
+    _ = try f.apply(t0 + 60, readFrom(did, t0 + 60, "a.test", &first));
+    try Queues.check(&f, false, &first);
+    try f.reopen();
+    try Queues.check(&f, true, &first);
+}
+
 test "the refresh queue takes the earliest request and empties on completion" {
     var f = try Fixture.init(.{});
     defer f.deinit();
@@ -507,14 +606,14 @@ test "a lease moves due refreshes ahead and settles only what still carries it" 
     try testing.expectEqual(@as(u64, 0), (try f.actor(alice)).refresh_due);
 
     _ = try f.apply(t0 + 20, .{ .profile = .{ .did = bob, .display_name = "Bob" } });
-    try testing.expectEqual(@as(u64, t0 + 20), (try f.actor(bob)).refresh_due);
+    try testing.expectEqual(ahead(t0 + 20), (try f.actor(bob)).refresh_due);
     _ = try f.apply(t0 + 30, .{ .enrichment = .{ .did = bob, .source = .bsky, .followers_count = 9, .lease = t0 + 310 } });
-    try testing.expectEqual(@as(u64, t0 + 20), (try f.actor(bob)).refresh_due);
+    try testing.expectEqual(ahead(t0 + 20), (try f.actor(bob)).refresh_due);
     try testing.expectEqual(@as(u64, 9), (try f.actor(bob)).followers_count);
     _ = try f.apply(t0 + 30, .{ .refresh_complete = .{ .did = bob, .lease = t0 + 310 } });
-    try testing.expectEqual(@as(u64, t0 + 20), (try f.actor(bob)).refresh_due);
+    try testing.expectEqual(ahead(t0 + 20), (try f.actor(bob)).refresh_due);
     _ = try f.apply(t0 + 30, .{ .refresh_retry = .{ .did = bob, .lease = t0 + 310, .due = t0 + 900 } });
-    try testing.expectEqual(@as(u64, t0 + 20), (try f.actor(bob)).refresh_due);
+    try testing.expectEqual(ahead(t0 + 20), (try f.actor(bob)).refresh_due);
 
     _ = try f.apply(t0 + 40, .{ .refresh_lease = .{ .limit = 5, .lease_seconds = 300 } });
     try testing.expectEqual(@as(u64, t0 + 340), (try f.actor(carol)).refresh_due);
@@ -598,6 +697,237 @@ test "an entry queued for a time before the last lease is still leased" {
     _ = try f.apply(t0 + 50, .{ .gone = .{ .did = bob, .status = .deleted } });
     try testing.expectEqual(@as(u64, 1), (try f.apply(t0 + 900, .{ .tombstones_pruned = .{ .before = t0 + 100, .limit = 5 } })).changed);
     try testing.expectEqual(@as(u64, 1), try f.count(.tombstone));
+}
+
+test "a resolution asks for the profile only when the handle changed or none was ever fetched" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    _ = try f.apply(t0, .{ .observe = .{ .did = alice } });
+    const first: change.IdentityResolved = .{ .did = alice, .observed_at = t0 + 1, .handle = "alice.test", .pds = "https://a.test" };
+    _ = try f.apply(t0 + 1, .{ .identity_resolved = first });
+    try testing.expectEqual(ahead(t0 + 1), (try f.actor(alice)).refresh_due);
+
+    _ = try f.apply(t0 + 2, .{ .refresh_lease = .{ .limit = 5, .lease_seconds = 300 } });
+    var again = first;
+    again.observed_at = t0 + 3;
+    _ = try f.apply(t0 + 3, .{ .identity_resolved = again });
+    try testing.expectEqual(@as(u64, t0 + 302), (try f.actor(alice)).refresh_due);
+    _ = try f.apply(t0 + 4, .{ .refresh_complete = .{ .did = alice, .lease = t0 + 302 } });
+
+    again.observed_at = t0 + 5;
+    again.pds = "https://b.test";
+    try testing.expect((try f.apply(t0 + 5, .{ .identity_resolved = again })).applied);
+    try testing.expectEqualStrings("https://b.test", (try f.actor(alice)).pds);
+    _ = try f.apply(t0 + 6, .{ .identity_enqueue = .{ .did = alice, .reason = .plc } });
+    _ = try f.apply(t0 + 7, .{ .identity_complete = .{ .did = alice, .generation = 1, .observed_at = t0 + 7, .outcome = .{ .resolved = .{ .handle = "alice.test" } } } });
+    try testing.expectEqual(@as(u64, t0 + 7), (try f.actor(alice)).identity_resolved_at);
+    try testing.expectEqual(@as(u64, 0), try f.count(.refresh));
+
+    again.observed_at = t0 + 8;
+    again.handle = "renamed.test";
+    _ = try f.apply(t0 + 8, .{ .identity_resolved = again });
+    try testing.expectEqual(@as(u64, t0 + 8), (try f.actor(alice)).refresh_due);
+}
+
+test "the refresh queue reports what entered, what left and how far behind it is" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    for ([_][]const u8{ alice, bob, carol, dave }, 0..) |did, n| _ = try f.apply(t0 + n, .{ .profile = .{ .did = did, .handle = "a.test" } });
+    _ = try f.apply(t0 + 5, .{ .profile = .{ .did = alice, .display_name = "Alice" } });
+    for ([_][]const u8{ alice, carol }) |did| _ = try f.apply(t0 + 6, .{ .enrichment = .{ .did = did, .source = .bsky, .quality_score = 300, .next_refresh = t0 + 6 } });
+    const none: store_mod.RefreshBehind = .{};
+    try testing.expectEqual(store_mod.RefreshFlow{ .entered = 4 }, f.store.refresh_flow);
+    try testing.expectEqual(none, f.store.refreshDueSince(t0 + 10));
+
+    _ = try f.apply(t0 + 10, .{ .refresh_lease = .{ .limit = 1, .lease_seconds = 300 } });
+    _ = try f.apply(t0 + 11, .{ .refresh_lease = .{ .limit = 2, .lease_seconds = 300 } });
+    try testing.expectEqual(store_mod.RefreshFlow{ .entered = 4 }, f.store.refresh_flow);
+    try testing.expectEqual(store_mod.RefreshBehind{ .front = t0 + 3, .line = t0 + 6 }, f.store.refreshDueSince(t0 + 11));
+
+    _ = try f.apply(t0 + 25, .{ .refresh_complete = .{ .did = alice } });
+    _ = try f.apply(t0 + 26, .{ .gone = .{ .did = bob, .status = .deactivated } });
+    _ = try f.apply(t0 + 26 + change.activity_interval, .{ .observe = .{ .did = alice } });
+    try testing.expectEqual(store_mod.RefreshFlow{ .entered = 4, .left = 2 }, f.store.refresh_flow);
+    {
+        const batch = try f.store.begin(t0 + 27);
+        _ = try batch.apply(.{ .refresh_enqueue = .{ .did = alice, .due = t0 + 27 } });
+        batch.abort();
+    }
+    try testing.expectEqual(store_mod.RefreshFlow{ .entered = 4, .left = 2 }, f.store.refresh_flow);
+
+    _ = try f.apply(t0 + 30, .{ .refresh_lease = .{ .limit = 5, .lease_seconds = 300 } });
+    _ = try f.apply(t0 + 31, .{ .refresh_lease = .{ .limit = 5, .lease_seconds = 300 } });
+    try testing.expectEqual(none, f.store.refreshDueSince(t0 + 31));
+}
+
+test "activity asks for a profile that was never fetched or is a month old, and for no other" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    const month = change.refresh_interval;
+    _ = try f.apply(t0, .{ .observe = .{ .did = dave } });
+    try testing.expectEqual(@as(u64, 0), (try f.actor(dave)).refresh_due);
+    _ = try f.apply(t0 + 1, .{ .profile = .{ .did = dave, .handle = "dave.test" } });
+    _ = try f.apply(t0 + 2, .{ .enrichment = .{ .did = dave, .source = .bsky, .followers_count = 900, .quality_score = 300 } });
+
+    _ = try f.apply(t0 + 2 + month, .{ .observe = .{ .did = dave } });
+    try testing.expectEqual(@as(u64, 0), (try f.actor(dave)).refresh_due);
+    try testing.expectEqual(@as(u64, t0 + 2 + month), (try f.actor(dave)).last_activity_at);
+    _ = try f.apply(t0 + 3 + month, .{ .observe = .{ .did = dave } });
+    try testing.expectEqual(@as(u64, t0 + 3 + month), (try f.actor(dave)).refresh_due);
+    _ = try f.apply(t0 + 9000 + month, .{ .observe = .{ .did = dave } });
+    try testing.expectEqual(@as(u64, t0 + 3 + month), (try f.actor(dave)).refresh_due);
+
+    // A fetch that finds no score is an answer too.
+    _ = try f.apply(t0 + 1, .{ .profile = .{ .did = erin, .handle = "erin.test" } });
+    _ = try f.apply(t0 + 2, .{ .refresh_complete = .{ .did = erin } });
+    _ = try f.apply(t0 + 2 + month, .{ .observe = .{ .did = erin } });
+    try testing.expectEqual(@as(u64, 0), (try f.actor(erin)).refresh_due);
+    _ = try f.apply(t0 + 3 + month, .{ .observe = .{ .did = erin } });
+    try testing.expectEqual(ahead(t0 + 3 + month), (try f.actor(erin)).refresh_due);
+}
+
+test "a follow asks as activity does, and is remembered until it could matter again" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    const month = change.refresh_interval;
+    try testing.expect(!(try f.apply(t0, .{ .followed = dave })).applied);
+    try testing.expect(try f.store.actor(f.arena.allocator(), dave) == null);
+
+    _ = try f.apply(t0, .{ .profile = .{ .did = dave, .handle = "dave.test" } });
+    _ = try f.apply(t0, .{ .enrichment = .{ .did = dave, .source = .bsky, .followers_count = 900, .quality_score = 300 } });
+    try f.reopen();
+    _ = try f.apply(t0 + 1, .{ .followed = dave });
+
+    try testing.expectEqual(t0 + month, f.store.seen.entries.get(dave[0..32].*).?.settled_until);
+    try testing.expect(!(try f.apply(t0 + month, .{ .followed = dave })).applied);
+    try testing.expectEqual(@as(u64, t0), (try f.actor(dave)).last_activity_at);
+    const asked = try f.apply(t0 + month + 1, .{ .followed = dave });
+    try testing.expect(asked.applied and asked.changed == 0);
+    try testing.expectEqual(@as(u64, t0 + month + 1), (try f.actor(dave)).refresh_due);
+    try testing.expectEqual(@as(u64, t0), (try f.actor(dave)).last_activity_at);
+
+    _ = try f.apply(t0 + month + 2, .{ .gone = .{ .did = dave, .status = .deleted } });
+    try testing.expect(!(try f.apply(t0 + month + 3, .{ .followed = dave })).applied);
+    try testing.expect(!(try f.actor(dave)).live());
+}
+
+test "an account Bluesky last counted no followers for is asked about a day later, first when it was followed" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    const day = change.uncounted_interval;
+    for ([_][]const u8{ dave, erin, carol }) |did| _ = try f.apply(t0, .{ .profile = .{ .did = did, .handle = "a.test" } });
+    _ = try f.apply(t0, .{ .enrichment = .{ .did = dave, .source = .bsky } });
+    _ = try f.apply(t0, .{ .enrichment = .{ .did = erin, .source = .bsky, .followers_count = 1, .quality_score = 30 } });
+    _ = try f.apply(t0, .{ .enrichment = .{ .did = carol, .source = .pds } });
+
+    for ([_][]const u8{ dave, erin, carol }) |did| _ = try f.apply(t0 + day, .{ .followed = did });
+    try testing.expectEqual(@as(u64, 0), (try f.actor(dave)).refresh_due);
+    for ([_][]const u8{ dave, erin, carol }) |did| _ = try f.apply(t0 + day + 1, .{ .followed = did });
+    try testing.expectEqual(ahead(t0 + day + 1), (try f.actor(dave)).refresh_due);
+    try testing.expectEqual(@as(u64, 0), (try f.actor(erin)).refresh_due);
+    try testing.expectEqual(@as(u64, 0), (try f.actor(carol)).refresh_due);
+
+    // Asked once a day at most, however often it is followed.
+    _ = try f.apply(t0 + day + 2, .{ .refresh_complete = .{ .did = dave } });
+    _ = try f.apply(t0 + day + 3, .{ .followed = dave });
+    _ = try f.apply(t0 + day + 4, .{ .observe = .{ .did = dave } });
+    try testing.expectEqual(@as(u64, 0), (try f.actor(dave)).refresh_due);
+
+    _ = try f.apply(t0 + 2 * day + 3, .{ .observe = .{ .did = dave } });
+    try testing.expectEqual(@as(u64, t0 + 2 * day + 3), (try f.actor(dave)).refresh_due);
+    _ = try f.apply(t0 + 2 * day + 4, .{ .followed = dave });
+    try testing.expectEqual(ahead(t0 + 2 * day + 4), (try f.actor(dave)).refresh_due);
+    _ = try f.apply(t0 + 2 * day + 5, .{ .enrichment = .{ .did = dave, .source = .bsky, .followers_count = 15_530, .quality_score = 419 } });
+    _ = try f.apply(t0 + 4 * day, .{ .followed = dave });
+    try testing.expectEqual(@as(u64, 0), (try f.actor(dave)).refresh_due);
+}
+
+test "an unscored account is leased before the line, and moves ahead when it was already waiting" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    for ([_][]const u8{ alice, bob }) |did| {
+        _ = try f.apply(t0, .{ .profile = .{ .did = did, .handle = "a.test" } });
+        _ = try f.apply(t0, .{ .enrichment = .{ .did = did, .source = .bsky, .quality_score = 300, .next_refresh = t0 + 1 } });
+    }
+    _ = try f.apply(t0 + 2, .{ .observe = .{ .did = dave } });
+    _ = try f.apply(t0 + 2, .{ .refresh_enqueue = .{ .did = dave, .due = t0 + 2 } });
+    _ = try f.apply(t0 + 3, .{ .identity_resolved = .{ .did = dave, .observed_at = t0 + 3, .handle = "dave.test" } });
+    try testing.expectEqual(ahead(t0 + 3), (try f.actor(dave)).refresh_due);
+    {
+        const batch = try f.store.begin(t0 + 10);
+        _ = try batch.apply(.{ .refresh_lease = .{ .limit = 2, .lease_seconds = 300 } });
+        try testing.expectEqualStrings(dave, batch.refreshLeased()[0].did);
+        try testing.expectEqualStrings(alice, batch.refreshLeased()[1].did);
+        try batch.commit();
+    }
+
+    // Activity leaves a lease and a retry alone until they lapse.
+    _ = try f.apply(t0 + 11, .{ .observe = .{ .did = dave } });
+    try testing.expectEqual(@as(u64, t0 + 310), (try f.actor(dave)).refresh_due);
+    _ = try f.apply(t0 + 12, .{ .refresh_retry = .{ .did = dave, .lease = t0 + 310, .due = t0 + 60 } });
+    _ = try f.apply(t0 + 59, .{ .observe = .{ .did = dave } });
+    try testing.expectEqual(@as(u64, t0 + 60), (try f.actor(dave)).refresh_due);
+    _ = try f.apply(t0 + 60, .{ .observe = .{ .did = dave } });
+    try testing.expectEqual(ahead(t0 + 60), (try f.actor(dave)).refresh_due);
+}
+
+test "the front of the refresh queue has a floor of its own" {
+    var f = try Fixture.init(.{});
+    defer f.deinit();
+    _ = try f.apply(t0, .{ .refresh_lease = .{ .limit = 5 } });
+    _ = try f.apply(t0 + 9, .{ .observe = .{ .did = alice } });
+    _ = try f.apply(t0 + 9, .{ .refresh_enqueue = .{ .did = alice, .due = t0 + 9 } });
+    _ = try f.apply(t0 + 10, .{ .refresh_lease = .{ .limit = 5 } });
+
+    // Keys no lease leaves behind, for an actor the store does not hold: a
+    // lease that scanned from before either floor would find one and fail.
+    var key: keys.Buf = undefined;
+    for ([_]u64{ t0 + 5, ahead(t0 + 5) }) |at| try f.store.db().put(try keys.timed(&key, .refresh, at, "did:plc:ghost"), "");
+    try f.store.db().commit();
+    _ = try f.apply(t0 + 20, .{ .profile = .{ .did = dave, .handle = "dave.test" } });
+    const batch = try f.store.begin(t0 + 30);
+    _ = try batch.apply(.{ .refresh_lease = .{ .limit = 5 } });
+    try testing.expectEqual(@as(usize, 1), batch.refreshLeased().len);
+    try testing.expectEqualStrings(dave, batch.refreshLeased()[0].did);
+    try batch.commit();
+}
+
+test "what is remembered about an actor never hides a fetch its activity should ask for" {
+    var remembering = try Fixture.init(.{});
+    defer remembering.deinit();
+    var reading = try Fixture.init(.{ .seen_limit = 0 });
+    defer reading.deinit();
+    var prng: std.Random.DefaultPrng = .init(20261212);
+    const random = prng.random();
+    var now: u64 = t0;
+    for (0..4000) |_| {
+        now += switch (random.uintLessThan(u8, 10)) {
+            0 => random.uintLessThan(u64, 40 * 86_400),
+            1, 2 => random.uintLessThan(u64, 4000),
+            else => random.uintLessThan(u64, 200),
+        };
+        const did = ([_][]const u8{ dave, erin })[random.uintLessThan(usize, 2)];
+        const one: change.Change = switch (random.uintLessThan(u8, 16)) {
+            0 => .{ .profile = .{ .did = did, .handle = "h.test", .display_name = if (random.boolean()) "a" else "b" } },
+            1 => .{ .enrichment = .{ .did = did, .source = .bsky, .quality_score = if (random.boolean()) 0 else 300 } },
+            2 => .{ .refresh_lease = .{ .limit = 1, .lease_seconds = 300 } },
+            3 => .{ .refresh_complete = .{ .did = did } },
+            4 => .{ .refresh_enqueue = .{ .did = did, .due = now + random.uintLessThan(u64, 2000) } },
+            5 => .{ .quality_set = .{ .did = did, .quality_score = if (random.boolean()) 0 else 200 } },
+            6 => .{ .identity_resolved = .{ .did = did, .observed_at = now, .handle = "h.test" } },
+            7 => if (random.uintLessThan(u8, 10) == 0) .{ .forgotten = did } else .{ .observe = .{ .did = did } },
+            8, 9, 10, 11 => .{ .followed = did },
+            else => .{ .observe = .{ .did = did } },
+        };
+        _ = try remembering.apply(now, one);
+        _ = try reading.apply(now, one);
+        const a = try remembering.store.actor(remembering.arena.allocator(), did) orelse continue;
+        const b = (try reading.store.actor(reading.arena.allocator(), did)).?;
+        try testing.expectEqual(b.refresh_due, a.refresh_due);
+        try testing.expectEqual(b.last_activity_at, a.last_activity_at);
+        _ = remembering.arena.reset(.retain_capacity);
+        _ = reading.arena.reset(.retain_capacity);
+    }
 }
 
 test "a lease in a batch that is dropped does not hide what it leased" {
@@ -708,163 +1038,6 @@ test "a sighting in a batch that is dropped is not remembered" {
     try f.reopen();
     try testing.expect(!(try f.apply(t0 + 4, .{ .observe = .{ .did = dave } })).created);
     try testing.expectEqual(@as(u64, t0 + 1), (try f.actor(dave)).last_activity_at);
-}
-
-test "the quality walk queues ranked actors best first and starts again at the end" {
-    var f = try Fixture.init(.{});
-    defer f.deinit();
-    const dids = [_][]const u8{ alice, bob, carol, "did:plc:dave", "did:plc:erin" };
-    const scores = [_]f32{ 300, 500, 0, 100, 400 };
-    for (dids, scores, 0..) |did, value, index| {
-        _ = try f.apply(t0, .{ .profile = .{ .did = did, .handle = if (index == 3) "" else "h.test" } });
-        _ = try f.apply(t0, .{ .enrichment = .{ .did = did, .source = .bsky, .quality_score = value } });
-    }
-    try testing.expectEqual(@as(u64, 0), try f.count(.refresh));
-    const logged = (try f.logged()).len;
-
-    const step: change.Change = .{ .refresh_walk = .{ .pool = .quality, .limit = 2, .scan = 2 } };
-    const first = try f.store.begin(t0 + 100);
-    _ = try first.apply(step);
-    try testing.expectEqual(change.Walked{ .examined = 2, .queued = 2 }, first.walked(.quality));
-    try first.commit();
-    try testing.expectEqual(@as(u64, t0 + 100), (try f.actor(bob)).refresh_due);
-    try testing.expectEqual(@as(u64, t0 + 100), (try f.actor("did:plc:erin")).refresh_due);
-    try testing.expectEqual(@as(u64, 0), (try f.actor(alice)).refresh_due);
-    try testing.expectEqual(logged, (try f.logged()).len);
-
-    const second = try f.store.begin(t0 + 160);
-    _ = try second.apply(step);
-    try testing.expectEqual(change.Walked{ .examined = 1, .queued = 1, .wrapped = 1 }, second.walked(.quality));
-    try second.commit();
-    try testing.expectEqual(@as(u64, t0 + 160), (try f.actor(alice)).refresh_due);
-    const state = try read.walkState(f.store.db(), f.arena.allocator(), .walk_quality);
-    try testing.expectEqual(@as(u64, 1), state.passes);
-    try testing.expectEqual(@as(u64, 60), state.last_pass_seconds);
-    try testing.expectEqualStrings("", state.position);
-
-    const third = try f.store.begin(t0 + 200);
-    _ = try third.apply(step);
-    try testing.expectEqual(change.Walked{ .examined = 2, .queued = 0 }, third.walked(.quality));
-    try third.commit();
-
-    try f.reopen();
-    const resumed = try f.store.begin(t0 + 300);
-    _ = try resumed.apply(step);
-    try testing.expectEqual(change.Walked{ .examined = 1, .queued = 0, .wrapped = 1 }, resumed.walked(.quality));
-    try resumed.commit();
-}
-
-test "the rest walk covers live actors with a handle that the quality walk does not" {
-    var f = try Fixture.init(.{});
-    defer f.deinit();
-    _ = try f.apply(t0, .{ .profile = .{ .did = alice, .handle = "ranked.test" } });
-    _ = try f.apply(t0, .{ .enrichment = .{ .did = alice, .source = .bsky, .quality_score = 300 } });
-    _ = try f.apply(t0, .{ .profile = .{ .did = bob, .handle = "unscored.test" } });
-    _ = try f.apply(t0, .{ .refresh_complete = .{ .did = bob } });
-    _ = try f.apply(t0, .{ .profile = .{ .did = carol, .handle = "hidden.test" } });
-    _ = try f.apply(t0, .{ .enrichment = .{ .did = carol, .source = .bsky, .quality_score = 200 } });
-    _ = try f.apply(t0, .{ .override_set = .{ .did = carol, .action = .hide } });
-    _ = try f.apply(t0, .{ .observe = .{ .did = "did:plc:nohandle" } });
-    _ = try f.apply(t0, .{ .profile = .{ .did = "did:plc:gone", .handle = "gone.test" } });
-    _ = try f.apply(t0, .{ .gone = .{ .did = "did:plc:gone", .status = .deleted } });
-
-    const batch = try f.store.begin(t0 + 5);
-    _ = try batch.apply(.{ .refresh_walk = .{ .pool = .rest, .limit = 10, .scan = 100 } });
-    try testing.expectEqual(change.Walked{ .examined = 5, .queued = 2, .wrapped = 1 }, batch.walked(.rest));
-    try batch.commit();
-    try testing.expectEqual(@as(u64, t0 + 5), (try f.actor(bob)).refresh_due);
-    try testing.expectEqual(@as(u64, t0 + 5), (try f.actor(carol)).refresh_due);
-    try testing.expectEqual(@as(u64, 0), (try f.actor(alice)).refresh_due);
-    try testing.expectEqual(@as(u64, 2), try f.count(.refresh));
-}
-
-test "a restarted walk starts at the top and passes over bare profiles up to where it was" {
-    var f = try Fixture.init(.{});
-    defer f.deinit();
-    const frank = "did:plc:ffffffffffffffffffffffff";
-    const dids = [_][]const u8{ bob, erin, alice, dave, frank };
-    const scores = [_]f32{ 500, 400, 300, 200, 100 };
-    for (dids, scores) |did, value| {
-        _ = try f.apply(t0, .{ .profile = .{ .did = did, .handle = "h.test" } });
-        _ = try f.apply(t0, .{ .enrichment = .{ .did = did, .source = .bsky, .quality_score = value } });
-    }
-    _ = try f.apply(t0, .{ .profile = .{ .did = bob, .display_name = "Bob" } });
-    _ = try f.apply(t0, .{ .profile = .{ .did = dave, .avatar = "bafyavatar" } });
-    const settle = struct {
-        fn all(fx: *Fixture, at: u64, list: []const []const u8) !void {
-            for (list) |did| _ = try fx.apply(at, .{ .refresh_complete = .{ .did = did } });
-        }
-    }.all;
-    try settle(&f, t0, &dids);
-
-    const partway = try f.store.begin(t0 + 100);
-    _ = try partway.apply(.{ .refresh_walk = .{ .pool = .quality, .limit = 3, .scan = 3 } });
-    try testing.expectEqual(change.Walked{ .examined = 3, .queued = 3 }, partway.walked(.quality));
-    try partway.commit();
-    try settle(&f, t0 + 101, &dids);
-
-    // Bob, Erin and Alice were refreshed in this pass; of them only Bob holds
-    // a profile field. Dave and Frank are past where the walk was.
-    const restart: change.Change = .{ .refresh_walk = .{ .pool = .quality, .limit = 10, .scan = 10, .restart = t0 + 150 } };
-    const restarted = try f.store.begin(t0 + 200);
-    _ = try restarted.apply(restart);
-    try testing.expectEqual(change.Walked{ .examined = 5, .queued = 3, .wrapped = 1, .skipped = 2 }, restarted.walked(.quality));
-    try restarted.commit();
-    for (dids) |did| {
-        const queued = std.mem.eql(u8, did, bob) or std.mem.eql(u8, did, dave) or std.mem.eql(u8, did, frank);
-        try testing.expectEqual(@as(u64, if (queued) t0 + 200 else 0), (try f.actor(did)).refresh_due);
-    }
-    var state = try read.walkState(f.store.db(), f.arena.allocator(), .walk_quality);
-    try testing.expectEqual(@as(u64, t0 + 150), state.restarted);
-    try testing.expectEqualStrings("", state.catch_up);
-    try settle(&f, t0 + 201, &dids);
-
-    // The same stamp again is a plain step.
-    const again = try f.store.begin(t0 + 250);
-    _ = try again.apply(restart);
-    try testing.expectEqual(change.Walked{ .examined = 5, .queued = 5, .wrapped = 1 }, again.walked(.quality));
-    try again.commit();
-    try settle(&f, t0 + 251, &dids);
-
-    // Restarted just after finishing a pass, the whole range was refreshed in
-    // it. Where the catch-up ends survives a reopen.
-    const top = try f.store.begin(t0 + 300);
-    _ = try top.apply(.{ .refresh_walk = .{ .pool = .quality, .limit = 1, .scan = 2, .restart = t0 + 300 } });
-    try testing.expectEqual(change.Walked{ .examined = 1, .queued = 1 }, top.walked(.quality));
-    try top.commit();
-    try f.reopen();
-    state = try read.walkState(f.store.db(), f.arena.allocator(), .walk_quality);
-    try testing.expect(state.catch_up.len > 0);
-    const rest = try f.store.begin(t0 + 360);
-    _ = try rest.apply(.{ .refresh_walk = .{ .pool = .quality, .limit = 10, .scan = 10, .restart = t0 + 300 } });
-    try testing.expectEqual(change.Walked{ .examined = 4, .queued = 1, .wrapped = 1, .skipped = 3 }, rest.walked(.quality));
-    try rest.commit();
-    try testing.expectEqual(@as(u64, t0 + 360), (try f.actor(dave)).refresh_due);
-    state = try read.walkState(f.store.db(), f.arena.allocator(), .walk_quality);
-    try testing.expectEqualStrings("", state.catch_up);
-    try testing.expectEqual(@as(u64, 60), state.last_pass_seconds);
-}
-
-test "a restart reaches the rest walk too" {
-    var f = try Fixture.init(.{});
-    defer f.deinit();
-    _ = try f.apply(t0, .{ .profile = .{ .did = alice, .handle = "a.test", .description = "hello" } });
-    _ = try f.apply(t0, .{ .profile = .{ .did = bob, .handle = "b.test" } });
-    _ = try f.apply(t0, .{ .profile = .{ .did = carol, .handle = "c.test" } });
-    for ([_][]const u8{ alice, bob, carol }) |did| _ = try f.apply(t0, .{ .refresh_complete = .{ .did = did } });
-    const first = try f.store.begin(t0 + 10);
-    _ = try first.apply(.{ .refresh_walk = .{ .pool = .rest, .limit = 2, .scan = 2 } });
-    try testing.expectEqual(change.Walked{ .examined = 2, .queued = 2 }, first.walked(.rest));
-    try first.commit();
-    for ([_][]const u8{ alice, bob }) |did| _ = try f.apply(t0 + 11, .{ .refresh_complete = .{ .did = did } });
-
-    const restarted = try f.store.begin(t0 + 20);
-    _ = try restarted.apply(.{ .refresh_walk = .{ .pool = .rest, .limit = 10, .scan = 10, .restart = t0 + 20 } });
-    try testing.expectEqual(change.Walked{ .examined = 3, .queued = 2, .wrapped = 1, .skipped = 1 }, restarted.walked(.rest));
-    try restarted.commit();
-    try testing.expectEqual(@as(u64, t0 + 20), (try f.actor(alice)).refresh_due);
-    try testing.expectEqual(@as(u64, 0), (try f.actor(bob)).refresh_due);
-    try testing.expectEqual(@as(u64, t0 + 20), (try f.actor(carol)).refresh_due);
 }
 
 test "a quality score set moves the actor's rank key once, and the rescore cursor records its pass" {
@@ -1122,6 +1295,26 @@ const Seen = struct {
     }
 };
 
+test "a reader's metadata size follows the tables it has refreshed to" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const layout: engine.Layout = .{ .block_bytes = 512, .cache_bytes = 0 };
+    const writer = try Store.open(testing.allocator, testing.io, tmp.dir, "store", .{ .layout = layout });
+    defer writer.close();
+    _ = try writer.apply(t0, .{ .observe = .{ .did = "did:plc:0001" } }, .{ .relay = 1 });
+    try writer.maintainer.flush();
+    const reader = try Reader.open(testing.allocator, testing.io, tmp.dir, "store", layout);
+    defer reader.close();
+    const one = reader.metadata_bytes.load(.monotonic);
+
+    _ = try writer.apply(t0, .{ .observe = .{ .did = "did:plc:0002" } }, .{ .relay = 2 });
+    try writer.maintainer.flush();
+    try testing.expectEqual(one, reader.metadata_bytes.load(.monotonic));
+    try reader.refresh();
+    try testing.expect(reader.metadata_bytes.load(.monotonic) > one);
+    try testing.expectEqual(reader.db().residentMetadataBytes(), reader.metadata_bytes.load(.monotonic));
+}
+
 test "a reader sees whole commits after a refresh and scans across collected tables" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
@@ -1141,8 +1334,11 @@ test "a reader sees whole commits after a refresh and scans across collected tab
 
     const reader = try Reader.open(testing.allocator, testing.io, tmp.dir, "store", layout);
     defer reader.close();
-    try testing.expectEqual(@as(usize, 200), (try reader.byHandle(arena.allocator(), "H.TEST")).len);
+    try testing.expectEqual(@as(usize, 200), (try reader.byHandle(arena.allocator(), "H.TEST", 201)).len);
     try testing.expectError(error.ReadOnly, reader.db().put("a", "b"));
+
+    try testing.expect(reader.metadata_bytes.load(.monotonic) > 0);
+    try testing.expectEqual(reader.db().residentMetadataBytes(), reader.metadata_bytes.load(.monotonic));
 
     const staged = try writer.begin(t0);
     _ = try staged.apply(.{ .observe = .{ .did = "did:plc:9000" } });

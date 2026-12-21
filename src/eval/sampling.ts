@@ -1,4 +1,4 @@
-import { CORPUS_VERSION, ENDPOINTS, LIMIT, PROVIDERS, QUERIES, cooldown, reportProviders, responseSchema, type Observation, type Report } from "./model";
+import { CORPUS_VERSION, ENDPOINTS, LIMIT, PASSES, PROVIDERS, QUERIES, cooldown, reportProviders, responseSchema, type Observation, type Report } from "./model";
 
 const HEADERS = ["server-timing", "cdn-cache", "age", "cache-control", "retry-after", "ratelimit-limit", "ratelimit-remaining", "ratelimit-reset", "x-typeahead-engine", "x-typeahead-failover", "x-typeahead-build", "x-typeahead-binary-sha256", "cf-ray"];
 
@@ -55,7 +55,7 @@ export function nextRunAt(lastStart: number | null): number {
 
 export function newRun(startedAt: number, location: string): Report {
   return { version: 1, run: new Date(startedAt).toISOString(), corpus: CORPUS_VERSION, location,
-    startedAt, updatedAt: startedAt, expected: QUERIES.length * PROVIDERS.length * 2, queries: [...QUERIES], providers: [...PROVIDERS], actorFieldsVersion: 1, observations: [] };
+    startedAt, updatedAt: startedAt, expected: QUERIES.length * PROVIDERS.length * PASSES, queries: [...QUERIES], providers: [...PROVIDERS], actorFieldsVersion: 1, observations: [] };
 }
 
 export function reservation(run: Report, startedAt: number): Observation | undefined {

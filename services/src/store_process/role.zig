@@ -14,6 +14,7 @@ const fatal = @import("../fatal.zig");
 const http_guard = @import("../http_guard.zig");
 const identity = @import("../identity.zig");
 const ingest = @import("../ingest.zig");
+const memory = @import("../memory.zig");
 const store_mod = @import("../store/root.zig");
 const config_mod = @import("config.zig");
 const http = @import("http.zig");
@@ -47,20 +48,16 @@ pub const Stage = enum {
     /// The relay, the labeler, the PLC export and the identity work are
     /// following. Offline, nothing is started here.
     intake_started,
-    /// `/store/*` has its handle.
-    reader_opened,
 };
 
 pub const State = struct {
     owner: *Owner,
-    reader_open: bool,
     corpus_scans: u64,
 };
 
 pub const Options = struct {
     /// How long after the start the process does only what feeds the
-    /// index: the owner leaves its scans (`owner.Options.startup_seconds`)
-    /// and the `/store/*` handle is not opened.
+    /// index: the owner leaves its scans (`owner.Options.startup_seconds`).
     startup_seconds: u64 = 30,
     context: ?*anyopaque = null,
     /// Called as each stage is reached, on the thread that reached it.
@@ -138,20 +135,12 @@ fn heartbeat(owner: *Owner) void {
         span.setAttribute("enrich_last_success_at", s.last_success_at.load(.monotonic));
         span.setAttribute("enrich_backoff_until", s.backoff_until.load(.monotonic));
         span.setAttribute("enrich_backed_up", s.backed_up.load(.monotonic));
-        span.setAttribute("enrich_walk_queued", s.walk_queued.load(.monotonic));
-        span.setAttribute("enrich_sweep_queued", s.sweep_queued.load(.monotonic));
-        span.setAttribute("enrich_walk_per_hour", enricher.options.walk_per_hour);
-        span.setAttribute("enrich_sweep_per_hour", enricher.options.sweep_per_hour);
         span.setAttribute("enrich_requests_per_second", enricher.options.requests_per_second);
     }
-    const quality_walk = health.walks.get(.quality);
-    const rest_walk = health.walks.get(.rest);
-    span.setAttribute("walk_quality_passes", quality_walk.passes);
-    span.setAttribute("walk_quality_score", @as(f64, quality_walk.score));
-    span.setAttribute("walk_quality_last_pass_seconds", quality_walk.last_pass_seconds);
-    span.setAttribute("walk_rest_passes", rest_walk.passes);
-    span.setAttribute("walk_rest_position", rest_walk.position());
-    span.setAttribute("walk_rest_last_pass_seconds", rest_walk.last_pass_seconds);
+    span.setAttribute("refresh_unscored_behind_seconds", if (health.refresh_due_since.front) |since| health.taken_at -| since else 0);
+    span.setAttribute("refresh_behind_seconds", if (health.refresh_due_since.line) |since| health.taken_at -| since else 0);
+    span.setAttribute("refresh_entered", health.refresh_flow.entered);
+    span.setAttribute("refresh_left", health.refresh_flow.left);
 
     span.setAttribute("commits", c.commits.load(.monotonic));
     span.setAttribute("changes_applied", c.changes_applied.load(.monotonic));
@@ -167,6 +156,8 @@ fn heartbeat(owner: *Owner) void {
         span.setAttribute("level0_tables", stats.levels[0].tables);
         span.setAttribute("table_bytes", stats.table_bytes);
         span.setAttribute("resident_metadata_bytes", stats.resident_metadata_bytes);
+        span.setAttribute("memtable_bytes", stats.memtable_bytes);
+        span.setAttribute("unflushed_segments", stats.unflushed_segments);
         span.setAttribute("stalls", stats.stalls.count);
         span.setAttribute("stall_ms", stats.stalls.total_ns / std.time.ns_per_ms);
         span.setAttribute("compactions", stats.compactions);
@@ -205,7 +196,15 @@ fn heartbeat(owner: *Owner) void {
     }
     span.setAttribute("control_misconfigured", self.config.control == .misconfigured);
     span.setAttribute("last_commit_at", c.last_commit_at.load(.monotonic));
+    const held = http.memoryBody(self.bridge_reader);
     span.setAttribute("rss_kb", ingest.getRssKB());
+    span.setAttribute("rss_anon_kb", held.rss_anon_kb);
+    span.setAttribute("heap_requested_bytes", held.heap_requested_bytes);
+    span.setAttribute("malloc_in_use_bytes", held.malloc_in_use_bytes);
+    span.setAttribute("malloc_free_bytes", held.malloc_free_bytes);
+    span.setAttribute("malloc_mapped_bytes", held.malloc_mapped_bytes);
+    span.setAttribute("malloc_trim_us", self.trim_us.load(.monotonic));
+    span.setAttribute("bridge_metadata_bytes", held.bridge_metadata_bytes);
     span.setAttribute("mem_available_kb", ingest.getMemAvailableKB());
 }
 
@@ -216,8 +215,6 @@ const Role = struct {
     options: Options,
     started: Io.Timestamp,
     owner: *Owner,
-    /// The handle `/store/*` reads through, once `late` has opened it.
-    reader: std.atomic.Value(?*store_mod.Reader) = .init(null),
     /// The relay cursor the store held when it was opened, read before
     /// the owner's first turn so the relay consumer never waits on one.
     stored_relay: ?u64,
@@ -227,10 +224,15 @@ const Role = struct {
     resolver: identity.Resolver,
     work: identity_work.Work,
     bridge: ?*bridge_mod.Bridge = null,
+    /// The handle the bridge reads through.
+    bridge_reader: ?*store_mod.Reader = null,
     enricher: ?*enrich.Enricher = null,
     controller: ?*control.Controller = null,
     bridge_stop: std.atomic.Value(bool) = .init(false),
     stopping: std.atomic.Value(bool) = .init(false),
+    connected: std.atomic.Value(u32) = .init(0),
+    /// How long the watchdog's last `memory.trim` took.
+    trim_us: std.atomic.Value(u64) = .init(0),
 
     fn reached(self: *Role, stage: Stage) void {
         const elapsed = self.started.untilNow(self.io, .awake);
@@ -238,22 +240,8 @@ const Role = struct {
         const report = self.options.on_stage orelse return;
         report(self.options.context, stage, .{
             .owner = self.owner,
-            .reader_open = self.reader.load(.acquire) != null,
             .corpus_scans = 0,
         });
-    }
-
-    /// What waits until the index is fed: the `/store/*` handle, whose
-    /// open reads every table's metadata.
-    fn late(self: *Role) void {
-        self.io.sleep(Io.Duration.fromSeconds(@intCast(self.options.startup_seconds)), .awake) catch return;
-        const reader = store_mod.Reader.open(self.allocator, self.io, Io.Dir.cwd(), self.config.store_dir, self.owner.options.store.layout) catch |err| {
-            if (stopping()) return;
-            log.err("store reader open failed: {s}, exiting for restart", .{@errorName(err)});
-            fatal.exitForRestart();
-        };
-        self.reader.store(reader, .release);
-        self.reached(.reader_opened);
     }
 
     fn relay(self: *Role) void {
@@ -282,6 +270,9 @@ const Role = struct {
         const started_at = self.owner.now();
         while (true) {
             self.io.sleep(Io.Duration.fromSeconds(60), .awake) catch return;
+            const trimming = Io.Timestamp.now(self.io, .awake);
+            _ = memory.trim();
+            self.trim_us.store(@intCast(@max(0, trimming.untilNow(self.io, .awake).toMicroseconds())), .monotonic);
             const signals = &self.intake.signals;
             const wedge = intake_mod.wedged(
                 self.owner.now(),
@@ -296,6 +287,21 @@ const Role = struct {
             fatal.exitForRestart();
         }
     }
+
+    /// Answer `stream` on a thread of its own, so that a read waiting for the
+    /// store, or a client that sends nothing, does not hold `/health` back
+    /// while fewer than `max_connections` are open.
+    fn accept(self: *Role, connections: *Io.Group, stream: Io.net.Stream) void {
+        if (self.connected.fetchAdd(1, .monotonic) < max_connections) {
+            if (connections.concurrent(self.io, connection, .{ self, stream })) |_| return else |_| {}
+        }
+        self.connection(stream);
+    }
+
+    fn connection(self: *Role, stream: Io.net.Stream) void {
+        defer _ = self.connected.fetchSub(1, .monotonic);
+        serveOne(self, stream);
+    }
 };
 
 fn setSocketTimeout(fd: std.posix.fd_t, seconds: u32) !void {
@@ -303,6 +309,10 @@ fn setSocketTimeout(fd: std.posix.fd_t, seconds: u32) !void {
     try std.posix.setsockopt(fd, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, &timeout);
     try std.posix.setsockopt(fd, std.posix.SOL.SOCKET, std.posix.SO.SNDTIMEO, &timeout);
 }
+
+/// Connections answered at once. One more is answered on the accepting
+/// thread, which holds up the ones after it.
+const max_connections = 16;
 
 fn serveOne(self: *Role, stream: Io.net.Stream) void {
     defer stream.close(self.io);
@@ -327,11 +337,11 @@ fn serveOne(self: *Role, stream: Io.net.Stream) void {
     const target = a.dupe(u8, request.head.target) catch return;
     const context: http.Context = .{
         .owner = self.owner,
-        .reader = self.reader.load(.acquire),
         .intake = &self.intake.signals,
         .labels_ignored = &self.labels.ignored,
         .read_secret = self.config.read_secret,
         .bridge = self.bridge,
+        .bridge_reader = self.bridge_reader,
         .enricher = self.enricher,
         .control = self.controller,
         .control_problem = switch (self.config.control) {
@@ -408,7 +418,6 @@ pub fn run(allocator: std.mem.Allocator, io: Io, listener: *Io.net.Server, confi
         .work = undefined,
     };
     defer self.intake.deinit();
-    defer if (self.reader.load(.acquire)) |reader| reader.close();
     self.work = .{ .gpa = allocator, .io = io, .owner = owner, .resolver = &self.resolver };
     role = &self;
     defer role = null;
@@ -434,6 +443,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, listener: *Io.net.Server, confi
         };
         bridge = bridge_mod.Bridge.init(allocator, io, .{ .source_id = index.source_id, .adopt_foreign_cursor = index.adopt_cursor, .poll_interval_ms = index.push_interval_ms, .resync_after = index.resync_after, .relay_event_at = &self.intake.signals.source_event_at }, bridge_source.interface(), bridge_endpoint.transport());
         self.bridge = &bridge;
+        self.bridge_reader = bridge_source.reader;
     }
     defer if (config.index != null) {
         bridge.deinit();
@@ -508,8 +518,10 @@ pub fn run(allocator: std.mem.Allocator, io: Io, listener: *Io.net.Server, confi
 
     if (self.enricher) |starting| try tasks.concurrent(io, enrich.Enricher.run, .{starting});
     if (self.controller) |starting| try tasks.concurrent(io, control.Controller.run, .{starting});
-    try tasks.concurrent(io, Role.late, .{&self});
 
+    // Canceled before anything a request reads goes away.
+    var connections: Io.Group = .init;
+    defer connections.cancel(io);
     while (true) {
         const stream = listener.accept(io) catch |err| switch (err) {
             error.SocketNotListening => break,
@@ -522,7 +534,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, listener: *Io.net.Server, confi
             stream.close(io);
             break;
         };
-        serveOne(&self, stream);
+        self.accept(&connections, stream);
     }
 
     log.info("SIGTERM received, stopping the store role", .{});

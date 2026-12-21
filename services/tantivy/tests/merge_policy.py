@@ -24,7 +24,7 @@ from smoke import BIN, query, request, start, stop, write_seed
 ACTORS = 3000
 REWRITTEN = 1500
 SETTINGS = {'min_segments': 3, 'level_log_size': 3.0, 'min_layer_size': 1000, 'delete_ratio': 0.2, 'max_docs': 1000000000}
-FLAGS = ['--merge-min-segments', '3', '--merge-level-log-size', '3', '--merge-min-layer-size', '1000', '--merge-delete-ratio', '0.2', '--merge-max-docs', '1000000000']
+FLAGS = ['--merge-min-segments', '3', '--merge-level-log-size', '3', '--merge-min-layer-size', '1000', '--merge-delete-ratio', '0.2', '--merge-max-docs', '1000000000', '--merge-write-mb-s', '4']
 
 
 def actor(n, generation):
@@ -107,6 +107,7 @@ def run():
             child, public, admin = start(data, log, secret, extra=FLAGS)
             try:
                 assert request(public, '/index/status')[2]['query_config']['merge'] == SETTINGS
+                assert request(public, '/index/status')[2]['query_config']['merge_write_bytes_per_second'] == 4000000
                 source = Source(admin, secret)
                 most = 0
                 for at in range(0, ACTORS, 500):

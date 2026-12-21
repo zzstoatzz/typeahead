@@ -226,8 +226,9 @@ regression is pinned). Extend it, don't prune it.
 - profiles, the reputation report and the corpus counts on `/stats` are read from the routed
   slot: its index serves `/actors` and `/corpus` on its public port and the Worker reaches
   them through the transport (`src/slot-read.ts`). Anything a slot must publish goes through
-  the index. Never refill descriptions or banners from Bluesky in bulk; the store refreshes
-  each account on its own schedule.
+  the index. Never refill descriptions or banners from Bluesky in bulk; the store asks
+  for a profile when its account does something or is followed. Never add a pass over the
+  stored accounts to keep them fresh: the request budget cannot cover the corpus.
 - ranking is by the stored quality score, not live followers; writes that touch
   aggregate counts must keep the score consistent with them (see the clobber regression
   guarded in `bench.py` + `smoke.py`).

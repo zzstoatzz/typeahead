@@ -29,7 +29,7 @@ if [ -s "$plan" ]; then
   tail -n +2 "$plan" > "$plan.next"
   mv "$plan.next" "$plan"
 fi
-echo "up MODE=${MODE:-} STORE_DIR=${STORE_DIR:-} PORT=${PORT:-} args=$*"
+echo "up MODE=${MODE:-} STORE_DIR=${STORE_DIR:-} PORT=${PORT:-} MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX:-} args=$*"
 echo "binary ${0##*/}"
 note start
 set -- $step
@@ -207,8 +207,8 @@ class SuperviseTest(unittest.TestCase):
         self.assertTrue(alive(second))
         self.assertEqual([index], slot.pids("start", "index"))
         self.assertEqual([], slot.pids("term", "index"))
-        slot.expect(f"[store] up MODE=store STORE_DIR={slot.root}/data/store PORT=18082 args=\n", 2)
-        slot.expect("[index] up MODE= STORE_DIR= PORT= args=serve --data")
+        slot.expect(f"[store] up MODE=store STORE_DIR={slot.root}/data/store PORT=18082 MALLOC_ARENA_MAX= args=\n", 2)
+        slot.expect("[index] up MODE= STORE_DIR= PORT= MALLOC_ARENA_MAX= args=serve --data")
         slot.expect("[supervisor] store exited with status 3 after ")
         slot.expect("store stopped on its own, 1 time(s) without staying up 300s: starting it again in 1s, index keeps running")
         self.assertIsNone(slot.process.poll())
@@ -364,6 +364,69 @@ class SuperviseTest(unittest.TestCase):
         self.assertEqual(1, slot.exit_status())
         self.assertEqual([], slot.events())
         self.assertIn("TYPEAHEAD_SECRET is set", slot.output())
+
+    def test_the_index_arena_cap_reaches_the_index_and_not_the_store(self) -> None:
+        slot = Slot(self, INDEX_MALLOC_ARENA_MAX="2")
+        slot.wait_for("start", "store", 1)
+        slot.wait_for("start", "index", 1)
+        slot.expect("[index] up MODE= STORE_DIR= PORT= MALLOC_ARENA_MAX=2 args=serve")
+        slot.expect(f"[store] up MODE=store STORE_DIR={slot.root}/data/store PORT=8082 MALLOC_ARENA_MAX= args=\n")
+        self.stop(slot)
+
+    def test_without_the_setting_the_index_gets_no_arena_cap(self) -> None:
+        slot = Slot(self)
+        slot.wait_for("start", "store", 1)
+        slot.wait_for("start", "index", 1)
+        slot.expect("[index] up MODE= STORE_DIR= PORT= MALLOC_ARENA_MAX= args=serve")
+        self.stop(slot)
+
+    def test_the_merge_write_rate_reaches_the_index(self) -> None:
+        slot = Slot(self, INDEX_MERGE_WRITE_MB_S="4")
+        slot.wait_for("start", "store", 1)
+        slot.wait_for("start", "index", 1)
+        slot.expect("--merge-write-mb-s 4")
+        self.stop(slot)
+
+    def memory_hierarchy(self) -> Path:
+        root = Path(tempfile.mkdtemp(prefix="supervise-cgroup."))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / "cgroup.procs").touch()
+        return root
+
+    def test_each_process_runs_under_its_own_memory_limit(self) -> None:
+        root = self.memory_hierarchy()
+        slot = Slot(self, SLOT_CGROUP_MEMORY=str(root), STORE_MEMORY_MAX_MB=640, INDEX_MEMORY_MAX_MB=1000)
+        store = slot.wait_for("start", "store", 1)[0]
+        index = slot.wait_for("start", "index", 1)[0]
+        for name, mb, pid in (("store", 640, store), ("index", 1000, index)):
+            self.assertEqual(str(mb * 1024 * 1024), (root / f"slot.{name}" / "memory.limit_in_bytes").read_text().strip())
+            self.assertEqual(str(mb * 1024 * 1024), (root / f"slot.{name}" / "memory.memsw.limit_in_bytes").read_text().strip())
+            self.assertEqual(str(pid), (root / f"slot.{name}" / "cgroup.procs").read_text().strip())
+        slot.expect("[supervisor] store memory limit: 640 MB")
+        slot.expect("[supervisor] index memory limit: 1000 MB")
+        self.stop(slot)
+
+    def test_a_restarted_process_goes_back_under_its_limit(self) -> None:
+        root = self.memory_hierarchy()
+        slot = Slot(self, plans={"store": ["exit 1"]}, SLOT_CGROUP_MEMORY=str(root), STORE_MEMORY_MAX_MB=640)
+        slot.wait_for("start", "index", 1)
+        second = slot.wait_for("start", "store", 2)[1]
+        self.assertEqual(str(second), (root / "slot.store" / "cgroup.procs").read_text().strip())
+        self.assertFalse((root / "slot.index").exists())
+        self.stop(slot)
+
+    def test_without_a_memory_hierarchy_the_processes_run_unlimited(self) -> None:
+        slot = Slot(self, SLOT_CGROUP_MEMORY=str(Path(tempfile.gettempdir()) / "no-such-hierarchy"), STORE_MEMORY_MAX_MB=640)
+        slot.wait_for("start", "store", 1)
+        slot.wait_for("start", "index", 1)
+        slot.expect("store memory limit: none, no v1 memory hierarchy")
+        self.stop(slot)
+
+    def test_a_memory_limit_that_is_not_a_number_starts_nothing(self) -> None:
+        slot = Slot(self, SLOT_CGROUP_MEMORY=str(self.memory_hierarchy()), INDEX_MEMORY_MAX_MB="1g")
+        self.assertEqual(1, slot.exit_status())
+        self.assertEqual([], slot.events())
+        self.assertIn("INDEX_MEMORY_MAX_MB must be a whole number of MB", slot.output())
 
 
 if __name__ == "__main__":

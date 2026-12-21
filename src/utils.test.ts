@@ -13,8 +13,24 @@ test("computeAuthorityScoreBreakdown matches the legacy total", () => {
   const b = computeAuthorityScoreBreakdown(input, NOW);
   expect(b.score).toBe(computeAuthorityScore(input));
   expect(b.followersInfluence).toBeGreaterThan(500);
-  expect(b.followerFollowRatioBonus).toBe(150);
   expect(b.matureAccountBonus).toBe(60);
+});
+
+test("following almost nobody does not raise the score", () => {
+  const score = (followersCount: number, followsCount: number) =>
+    computeAuthorityScoreBreakdown({ followersCount, followsCount, postsCount: 0, createdAt: "2024-10-17T00:00:00.000Z" }, NOW).score;
+  expect(score(764, 2)).toBe(score(764, 700));
+  expect(score(764, 2)).toBeLessThan(score(3096, 608));
+});
+
+test("an account that follows about as many as follow it loses points", () => {
+  const penalty = (followersCount: number, followsCount: number) =>
+    computeAuthorityScoreBreakdown({ followersCount, followsCount, postsCount: 0 }, NOW).followBackPenalty;
+  expect(penalty(40_000, 100_000)).toBe(-50);
+  expect(penalty(40_000, 32_000)).toBe(-50);
+  expect(penalty(40_000, 31_999)).toBe(0);
+  expect(penalty(900, 1_000)).toBe(0);
+  expect(penalty(100, 5_000)).toBe(0);
 });
 
 test("computeAuthorityScoreBreakdown penalizes very fresh accounts", () => {

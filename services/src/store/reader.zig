@@ -13,12 +13,19 @@ const Io = std.Io;
 pub const Reader = struct {
     gpa: std.mem.Allocator,
     handle: *engine.Handle,
+    /// What this handle's own copy of the tables' metadata holds, as of the
+    /// last `refresh` here. The handle belongs to one thread; this is for
+    /// the others.
+    metadata_bytes: std.atomic.Value(u64) = .init(0),
+    /// The manifest `metadata_bytes` was summed for.
+    measured: ?u64 = null,
 
     pub fn open(gpa: std.mem.Allocator, io: Io, root: Io.Dir, path: []const u8, layout: engine.Layout) !*Reader {
         const handle = try engine.Handle.open(gpa, io, root, path, layout, .reader);
         errdefer handle.close();
         const self = try gpa.create(Reader);
         self.* = .{ .gpa = gpa, .handle = handle };
+        self.measure();
         return self;
     }
 
@@ -34,6 +41,14 @@ pub const Reader = struct {
     /// Catch up to the writer's newest durable commit.
     pub fn refresh(self: *Reader) !void {
         try self.db().refresh();
+        self.measure();
+    }
+
+    fn measure(self: *Reader) void {
+        const at = self.db().etag;
+        if (self.measured == at) return;
+        self.metadata_bytes.store(self.db().residentMetadataBytes(), .monotonic);
+        self.measured = at;
     }
 
     /// Deliver every entry of `prefix` from `position` on to
@@ -59,8 +74,8 @@ pub const Reader = struct {
         return read.walk(self.db(), arena, after_did, limit);
     }
 
-    pub fn byHandle(self: *Reader, arena: std.mem.Allocator, handle: []const u8) ![]const []const u8 {
-        return read.byHandle(self.db(), arena, handle);
+    pub fn byHandle(self: *Reader, arena: std.mem.Allocator, handle: []const u8, limit: usize) ![]const []const u8 {
+        return read.byHandle(self.db(), arena, handle, limit);
     }
 
     pub fn timed(self: *Reader, arena: std.mem.Allocator, prefix: keys.Prefix, after: ?read.Timed, until: u64, limit: usize) ![]const read.Timed {

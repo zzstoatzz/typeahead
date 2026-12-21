@@ -65,9 +65,9 @@ def main():
      assert identity.get('x-typeahead-machine-version')==os.environ.get('FLY_MACHINE_VERSION')
      if route=='/index/status':assert body['binary_sha256']==expected_binary and body['retrieval_strategy']==expected_strategy and body['machine_id']==os.environ.get('FLY_MACHINE_ID') and body['instance_id']==os.environ.get('FLY_MACHINE_VERSION')
     checks.append('actual_runtime_binary_and_strategy_fingerprints_all_success_routes')
-    answer,_=query(base,'Justin Fa');assert [a['did'] for a in answer]==[rows[2]['did']]
+    answer,_=query(base,'Justin Fa');assert [a['did'] for a in answer[:3]]==[rows[2]['did'],rows[0]['did'],rows[1]['did']] and len(answer)==10
     reverse,_=query(base,'Fa Justin');assert reverse==answer
-    checks.append('multiword_complete_intersection')
+    checks.append('multiword_every_word_first_then_any_word_by_rank')
     for params in [{},{'pds':'local.test'},{'prefer_pds':'local.test','preference':'pds_first'}]:assert [a['did'] for a in query(base,'Placeholder',limit=1,**params)[0]]==['did:plc:test0013']
     assert not query(base,'HANDLE.INVALID')[0]
     checks.append('normalized_placeholder_exclusion_before_topk_scope_and_preference')
@@ -102,7 +102,7 @@ def main():
     receipt=request(admin,'/admin/apply',{'actors':[changed],'source_cursor':{'page':1},'expected_source_cursor':None},secret)
     assert receipt[0]==200,receipt
     assert receipt[2]['source_cursor']=={'page':1}
-    assert not query(base,'Justin Fa')[0] and query(base,'Renamed User')[0]
+    assert rows[2]['did'] not in [a['did'] for a in query(base,'Justin Fa')[0]] and query(base,'Renamed User')[0]
     changed.update(version=102,pds='https://remote.test')
     assert request(admin,'/admin/apply',{'actors':[changed]},secret)[0]==200
     assert not query(base,'Renamed User',pds='local.test')[0] and query(base,'Renamed User',pds='remote.test')[0]

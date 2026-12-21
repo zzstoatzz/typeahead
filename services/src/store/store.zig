@@ -38,10 +38,15 @@ pub const Options = struct {
     /// Unicode regexes (src/moderation-regexes.json) that Zig cannot run, so
     /// the owner supplies the predicate; without one no handle is flagged.
     handle_flagged: ?*const fn (handle: []const u8) bool = null,
-    /// Actors `Seen` remembers at most; 0 turns it off. An entry is 40
+    /// Actors `Seen` remembers at most; 0 turns it off. An entry is 48
     /// bytes, and the slot heard from about 143,000 actors an hour on
     /// 2026-11-12.
     seen_limit: usize = 1 << 18,
+    /// Actors `Sources` remembers at most; 0 turns it off. The default takes
+    /// 3 MB when full. The PLC export reports an operation within a minute of the
+    /// lookup its `#identity` caused, and a slot made 660 a minute on
+    /// 2026-12-14.
+    sources_limit: usize = 1 << 14,
 };
 
 pub const Error = error{
@@ -56,42 +61,79 @@ pub const Error = error{
 /// The ranges keyed by time: the two queues and the tombstones.
 pub const Timed = enum {
     identity,
+    /// The refresh queue's front, where `Batch.requestRefresh` files actors
+    /// no search can rank yet.
+    refresh_front,
     refresh,
     tombstone,
 
     pub fn prefix(self: Timed) keys.Prefix {
         return switch (self) {
             .identity => .identity,
-            .refresh => .refresh,
+            .refresh_front, .refresh => .refresh,
             .tombstone => .tombstone,
         };
     }
 };
+
+/// An entry at the front of the refresh queue is due this long before it was
+/// asked for, so the queue's own order puts it ahead of every other entry.
+/// The front is the part of the range below `refresh_line`, which holds
+/// while the clock reads less than 2,000,000,000 (2033). It has a floor of
+/// its own: with one for both, each arrival at the front would send the next
+/// lease over every dead key in between.
+pub const refresh_head_start = 1_000_000_000;
+pub const refresh_line = 1_000_000_000;
 
 /// Per timed range, a time below which it holds no entry. An entry leaves a
 /// queue by deletion, and the deleted key stays in the tables until a
 /// compaction reaches it, so a scan from time 0 reads every key the queue
 /// ever held: 20 MB a second on the owner's thread after ten hours of
 /// leases, 2026-11-12. The writer is the only one that adds entries, so it
-/// knows where the first one can be. Kept in memory: 0 after an open, which
-/// costs the first scan of each range the whole walk once.
+/// knows where the first one can be. Kept in memory: each is its range's start
+/// after an open, which costs the first scan of the range the whole walk once.
 pub const Floors = std.EnumArray(Timed, u64);
+
+const range_starts: Floors = .init(.{ .identity = 0, .refresh_front = 0, .refresh = refresh_line, .tombstone = 0 });
+
+/// See `Store.refreshDueSince`.
+pub const RefreshBehind = struct {
+    front: ?u64 = null,
+    line: ?u64 = null,
+};
+
+/// Actors that entered and left the refresh queue since the store opened. A
+/// lease or a new due time moves an entry without counting here, so the
+/// difference is how far the queue grew or shrank, with no scan of it.
+pub const RefreshFlow = struct {
+    entered: u64 = 0,
+    left: u64 = 0,
+};
 
 /// Known actors that a sighting cannot change yet, each with the last second
 /// for which that holds.
 ///
 /// `observe` on a known actor changes it only when its hourly activity
-/// stamp is due or its `hidden` flag would come out different, and it had
-/// to read the record to learn that neither was: one point read for nearly
-/// every relay event. `save` is the only place an actor record is written,
-/// and it leaves an entry here for every live actor whose `hidden` does not
-/// depend on the time (no label with an expiry) and removes the entry of
-/// every other, so an entry says what the record says. Everything is
-/// dropped when a batch aborts, because its saves did not land, when the
-/// blocked domains change, because `hidden` can then come out different,
-/// and when the map is full. In memory only: empty after an open.
+/// stamp is due, its profile is to be asked for (`Batch.settledUntil`) or
+/// its `hidden` flag would come out different, and it had to read the record
+/// to learn that none was: one point read for nearly every relay event.
+/// `followed` changes it only for the second reason. `save` is the only
+/// place an actor record is written, and it leaves an entry here for every
+/// live actor and removes the entry of every other, so an entry says what
+/// the record says. `quiet_until` is 0 when `hidden` depends on the time (a
+/// label with an expiry). Everything is dropped when a batch aborts, because
+/// its saves did not land, when the blocked domains change, because `hidden`
+/// can then come out different, and when the map is full. In memory only:
+/// empty after an open.
 const Seen = struct {
-    quiet_until: std.AutoHashMapUnmanaged(Key, u64) = .empty,
+    entries: std.AutoHashMapUnmanaged(Key, Entry) = .empty,
+
+    const Entry = struct {
+        /// Through this second `observe` changes nothing.
+        quiet_until: u64 = 0,
+        /// Through this second `followed` changes nothing.
+        settled_until: u64 = 0,
+    };
 
     /// A did:plc, which is every DID but a handful.
     const Key = [32]u8;
@@ -100,8 +142,99 @@ const Seen = struct {
         return if (did.len == @sizeOf(Key)) did[0..@sizeOf(Key)].* else null;
     }
 
+    fn get(self: *const Seen, did: []const u8) ?Entry {
+        return self.entries.get(key(did) orelse return null);
+    }
+
     fn clear(self: *Seen) void {
-        self.quiet_until.clearRetainingCapacity();
+        self.entries.clearRetainingCapacity();
+    }
+};
+
+/// The latest identity lease of each actor that has one unanswered, by ticket.
+///
+/// Two lookups of one actor overlap when a signal arrives during the first,
+/// and the first may finish last with an older document. The queue entry
+/// cannot tell: it is gone once the second has settled it, its generation
+/// starts over with the next entry, and the times of two observations can be
+/// equal. So a lease replaces the ticket of the one before it, and only the
+/// answer that carries the actor's ticket is taken. An actor that stops being
+/// live loses its ticket with its queue entry: what it is asked for when it
+/// returns is a new question. In memory only: no lookup
+/// outlives the process, and one that outlives a reopened store is dropped and
+/// leased again when its lease lapses.
+const Tickets = struct {
+    latest: std.StringHashMapUnmanaged(u64) = .empty,
+
+    /// Shared by every store of the process, so one reopened under running
+    /// lookups never issues a ticket they hold.
+    var issued: std.atomic.Value(u64) = .init(0);
+
+    fn issue(self: *Tickets, gpa: std.mem.Allocator, did: []const u8) !u64 {
+        const slot = try self.latest.getOrPut(gpa, did);
+        if (!slot.found_existing) slot.key_ptr.* = gpa.dupe(u8, did) catch |err| {
+            self.latest.removeByPtr(slot.key_ptr);
+            return err;
+        };
+        slot.value_ptr.* = issued.fetchAdd(1, .monotonic) + 1;
+        return slot.value_ptr.*;
+    }
+
+    fn holds(self: *const Tickets, did: []const u8, ticket: u64) bool {
+        return self.latest.get(did) == ticket;
+    }
+
+    fn retire(self: *Tickets, gpa: std.mem.Allocator, did: []const u8, ticket: u64) void {
+        if (self.holds(did, ticket)) self.drop(gpa, did);
+    }
+
+    fn drop(self: *Tickets, gpa: std.mem.Allocator, did: []const u8) void {
+        if (self.latest.fetchRemove(did)) |removed| gpa.free(removed.key);
+    }
+
+    fn deinit(self: *Tickets, gpa: std.mem.Allocator) void {
+        var it = self.latest.keyIterator();
+        while (it.next()) |key| gpa.free(key.*);
+        self.latest.deinit(gpa);
+    }
+};
+
+/// The PLC operation each recently resolved actor's stored identity was read
+/// from, by CID.
+///
+/// The relay and the PLC export report the same operation, and the first
+/// report's lookup reads the document the second would ask for. The directory
+/// names the operation a document was made by, so whether it is the same one
+/// is settled by name. That no older document replaces it afterwards is for
+/// `Tickets` to see to. `identityComplete` is the only place an entry
+/// is made, and `save` removes it when what was read is replaced. Dropped
+/// when a batch aborts and when the map is full, and empty after an open: a
+/// missing entry costs one lookup.
+const Sources = struct {
+    entries: std.AutoHashMapUnmanaged(Seen.Key, Cid) = .empty,
+
+    /// A CIDv1 of a SHA-256 in base32, the only form the directory uses.
+    const Cid = [59]u8;
+
+    fn is(self: *const Sources, did: []const u8, operation: []const u8) bool {
+        if (operation.len == 0) return false;
+        const held = self.entries.get(Seen.key(did) orelse return false) orelse return false;
+        return std.mem.eql(u8, &held, operation);
+    }
+
+    fn set(self: *Sources, gpa: std.mem.Allocator, limit: usize, did: []const u8, operation: []const u8) void {
+        if (limit == 0 or operation.len != @sizeOf(Cid)) return;
+        const key = Seen.key(did) orelse return;
+        if (self.entries.count() >= limit and !self.entries.contains(key)) self.clear();
+        self.entries.put(gpa, key, operation[0..@sizeOf(Cid)].*) catch self.clear();
+    }
+
+    fn forget(self: *Sources, did: []const u8) void {
+        if (Seen.key(did)) |key| _ = self.entries.remove(key);
+    }
+
+    fn clear(self: *Sources) void {
+        self.entries.clearRetainingCapacity();
     }
 };
 
@@ -111,8 +244,11 @@ pub const Store = struct {
     options: Options,
     maintainer: maintain.Maintainer,
     domains: moderation.Domains = .empty,
-    floors: Floors = .initFill(0),
+    floors: Floors = range_starts,
+    refresh_flow: RefreshFlow = .{},
     seen: Seen = .{},
+    tickets: Tickets = .{},
+    sources: Sources = .{},
     next_change: u64 = 1,
     broken: bool = false,
     batch_open: bool = false,
@@ -149,7 +285,9 @@ pub const Store = struct {
         if (self.batch_open) self.batch.release();
         self.maintainer.deinit();
         self.clearDomains();
-        self.seen.quiet_until.deinit(self.gpa);
+        self.seen.entries.deinit(self.gpa);
+        self.tickets.deinit(self.gpa);
+        self.sources.entries.deinit(self.gpa);
         self.handle.close();
         self.gpa.destroy(self);
     }
@@ -181,7 +319,7 @@ pub const Store = struct {
     pub fn begin(self: *Store, now: u64) Error!*Batch {
         if (self.broken) return error.StoreBroken;
         if (self.batch_open) return error.BatchOpen;
-        self.batch = .{ .store = self, .now = now, .arena = .init(self.gpa), .scratch = .init(self.gpa), .floors = self.floors };
+        self.batch = .{ .store = self, .now = now, .arena = .init(self.gpa), .scratch = .init(self.gpa), .floors = self.floors, .refresh_flow = self.refresh_flow };
         self.batch_open = true;
         return &self.batch;
     }
@@ -316,6 +454,19 @@ pub const Store = struct {
         return keys.timedBound(buf, range.prefix(), self.floors.get(range));
     }
 
+    /// When the oldest entry still due can have been asked for, as of the
+    /// last commit: how far behind each part of the refresh queue is. Null
+    /// when nothing is due at `now`, and after an open until the first lease
+    /// finds where the part begins.
+    pub fn refreshDueSince(self: *const Store, now: u64) RefreshBehind {
+        const front = self.floors.get(.refresh_front);
+        const line = self.floors.get(.refresh);
+        return .{
+            .front = if (front == 0 or front >= refresh_line) null else front + refresh_head_start,
+            .line = if (line == refresh_line or line > now) null else line,
+        };
+    }
+
     /// Identity queue entries due by `until`, oldest first, at most `limit`,
     /// read from the range's floor as of the last commit.
     pub fn identityDue(self: *Store, arena: std.mem.Allocator, until: u64, limit: usize) ![]const read.Timed {
@@ -338,8 +489,8 @@ pub const Store = struct {
         return read.walk(self.db(), arena, after_did, limit);
     }
 
-    pub fn byHandle(self: *Store, arena: std.mem.Allocator, handle: []const u8) ![]const []const u8 {
-        return read.byHandle(self.db(), arena, handle);
+    pub fn byHandle(self: *Store, arena: std.mem.Allocator, handle: []const u8, limit: usize) ![]const []const u8 {
+        return read.byHandle(self.db(), arena, handle, limit);
     }
 
     pub fn timed(self: *Store, arena: std.mem.Allocator, prefix: keys.Prefix, after: ?read.Timed, until: u64, limit: usize) ![]const read.Timed {
@@ -396,13 +547,16 @@ pub const Batch = struct {
     changed_set: std.StringHashMapUnmanaged(void) = .empty,
     jobs: std.ArrayList(change.Job) = .empty,
     refresh_jobs: std.ArrayList(change.RefreshJob) = .empty,
-    walk_tally: change.WalkTally = .initFill(.{}),
+    /// Leases this batch answers. Their tickets are retired when it commits,
+    /// so after an abort the same answers can be given again.
+    answered: std.ArrayList(struct { did: []const u8, ticket: u64 }) = .empty,
     domains_dirty: bool = false,
     encoded: std.ArrayList(u8) = .empty,
     /// The store's floors as this batch leaves them. They replace the
     /// store's when the batch commits and are dropped when it aborts, so a
     /// floor never rests on a scan of changes that did not land.
     floors: Floors,
+    refresh_flow: RefreshFlow,
 
     fn release(self: *Batch) void {
         self.arena.deinit();
@@ -421,6 +575,7 @@ pub const Batch = struct {
             store.broken = true;
         };
         store.seen.clear();
+        store.sources.clear();
         self.release();
     }
 
@@ -432,11 +587,6 @@ pub const Batch = struct {
     /// Refreshes leased by this batch, valid until it ends.
     pub fn refreshLeased(self: *const Batch) []const change.RefreshJob {
         return self.refresh_jobs.items;
-    }
-
-    /// What this batch's walk steps did, summed by pool.
-    pub fn walked(self: *const Batch, pool: change.WalkPool) change.Walked {
-        return self.walk_tally.get(pool);
     }
 
     /// Mark, in this batch's commit, that `domain`'s block changed and the
@@ -514,6 +664,8 @@ pub const Batch = struct {
         }
         store.next_change = next;
         store.floors = self.floors;
+        store.refresh_flow = self.refresh_flow;
+        for (self.answered.items) |one| store.tickets.retire(store.gpa, one.did, one.ticket);
         self.release();
     }
 
@@ -541,6 +693,7 @@ pub const Batch = struct {
         self.encoded = .empty;
         return switch (one) {
             .observe => |c| self.observe(c),
+            .followed => |did| self.followed(did),
             .profile => |c| self.profile(c),
             .identity_resolved => |c| self.identityResolved(c),
             .gone => |c| self.gone(c),
@@ -559,7 +712,6 @@ pub const Batch = struct {
             .refresh_complete => |c| self.refreshComplete(c),
             .refresh_lease => |c| self.refreshLease(c),
             .refresh_retry => |c| self.refreshRetry(c),
-            .refresh_walk => |c| self.refreshWalk(c),
             .hidden_refreshed => |did| self.hiddenRefreshed(did),
             .quality_set => |c| self.qualitySet(c),
             .tombstones_pruned => |c| self.tombstonesPruned(c),
@@ -622,11 +774,16 @@ pub const Batch = struct {
         for (derived) |prefix| {
             const was = try derivedKey(&old_buf, prefix, did, old);
             const is = try derivedKey(&new_buf, prefix, did, new);
+            if (was == null and is == null) continue;
             if (was != null and is != null and std.mem.eql(u8, was.?, is.?)) continue;
             if (was) |key| try engine_db.del(key);
             if (is) |key| try engine_db.put(key, "");
+            if (prefix == .refresh) {
+                self.refresh_flow.entered += @intFromBool(was == null);
+                self.refresh_flow.left += @intFromBool(is == null);
+            }
             if (is != null) switch (prefix) {
-                .refresh => self.lower(.refresh, new.refresh_due),
+                .refresh => self.lower(if (new.refresh_due < refresh_line) .refresh_front else .refresh, new.refresh_due),
                 .tombstone => self.lower(.tombstone, new.deleted_at),
                 else => {},
             };
@@ -648,29 +805,42 @@ pub const Batch = struct {
         }
         if (content_changed) try self.markChanged(did);
         self.remember(did, new);
+        if (!new.live()) self.store.tickets.drop(self.store.gpa, did);
+        const same_identity = if (old) |o| new.live() and new.identity_resolved_at == o.identity_resolved_at and std.mem.eql(u8, new.handle, o.handle) and std.mem.eql(u8, new.pds, o.pds) else false;
+        if (!same_identity) self.store.sources.forget(did);
         return .{ .applied = true, .changed = @intFromBool(content_changed), .created = old == null };
     }
 
     /// Bring `Seen` in line with the record `save` just left for `did`.
     fn remember(self: *Batch, did: []const u8, actor: Actor) void {
-        const store = self.store;
-        const key = Seen.key(did) orelse return;
-        const map = &store.seen.quiet_until;
+        const seen = &self.store.seen;
+        if (!actor.live()) {
+            if (Seen.key(did)) |key| _ = seen.entries.remove(key);
+            return;
+        }
         const timeless = for (actor.labels) |one| {
             if (one.expires.len > 0) break false;
         } else true;
-        if (store.options.seen_limit == 0 or !actor.live() or !timeless) {
-            _ = map.remove(key);
-            return;
-        }
-        if (map.count() >= store.options.seen_limit and !map.contains(key)) store.seen.clear();
-        map.put(store.gpa, key, actor.last_activity_at + change.activity_interval) catch store.seen.clear();
+        const settled = settledUntil(actor);
+        self.note(did, .{
+            .quiet_until = if (timeless) @min(actor.last_activity_at + change.activity_interval, settled) else 0,
+            .settled_until = settled,
+        });
+    }
+
+    fn note(self: *Batch, did: []const u8, entry: Seen.Entry) void {
+        const store = self.store;
+        const key = Seen.key(did) orelse return;
+        const limit = store.options.seen_limit;
+        if (limit == 0) return;
+        if (store.seen.entries.count() >= limit and !store.seen.entries.contains(key)) store.seen.clear();
+        store.seen.entries.put(store.gpa, key, entry) catch store.seen.clear();
     }
 
     /// Whether `Seen` knows a sighting of `did` now would write nothing.
     fn quiet(self: *Batch, did: []const u8) bool {
-        const until = self.store.seen.quiet_until.get(Seen.key(did) orelse return false) orelse return false;
-        return self.now <= until;
+        const entry = self.store.seen.get(did) orelse return false;
+        return self.now <= entry.quiet_until;
     }
 
     fn queueState(self: *Batch, did: []const u8, actor: Actor) !?record.QueueState {
@@ -682,9 +852,48 @@ pub const Batch = struct {
         if (actor.last_activity_at + change.activity_interval < self.now) actor.last_activity_at = self.now;
     }
 
-    fn requestRefresh(self: *Batch, actor: *Actor) void {
+    /// Whether no fetch has settled for `actor` within its interval.
+    fn stale(self: *const Batch, actor: Actor) bool {
+        return actor.profile_checked_at +| refreshInterval(actor) < self.now;
+    }
+
+    /// Whether Bluesky last answered that nobody follows `actor`.
+    fn uncounted(actor: Actor) bool {
+        return actor.profile_source == .bsky and actor.followers_count == 0;
+    }
+
+    fn refreshInterval(actor: Actor) u64 {
+        return if (uncounted(actor)) change.uncounted_interval else change.refresh_interval;
+    }
+
+    /// Queue `actor` for a profile fetch. One with no score goes to the
+    /// front, unless a fetch in the last `refresh_interval` already found it
+    /// has none: until it has one, no search ranks it. So does one that was
+    /// just followed and is stored without followers, since that is now known
+    /// to be wrong, and the fetch that corrects it ends this.
+    fn requestRefresh(self: *Batch, actor: *Actor, was_followed: bool) void {
         if (actor.handle.len == 0) return;
-        actor.refresh_due = if (actor.refresh_due == 0) self.now else @min(actor.refresh_due, self.now);
+        const unscored = actor.quality_score == 0 and actor.profile_checked_at +| change.refresh_interval < self.now;
+        const ahead = unscored or (was_followed and uncounted(actor.*) and self.stale(actor.*));
+        const due = if (ahead) @max(1, self.now -| refresh_head_start) else self.now;
+        actor.refresh_due = if (actor.refresh_due == 0) due else @min(actor.refresh_due, due);
+    }
+
+    /// The last second for which `stirred` would leave `actor` as it is.
+    fn settledUntil(actor: Actor) u64 {
+        const never = std.math.maxInt(u64);
+        if (actor.handle.len == 0) return never;
+        if (actor.refresh_due == 0) return actor.profile_checked_at +| refreshInterval(actor);
+        if (actor.refresh_due < refresh_line) return never;
+        if (actor.quality_score != 0 and !uncounted(actor)) return never;
+        // in the line, and due to move to the front
+        return @max(actor.profile_checked_at +| refreshInterval(actor), actor.refresh_due - 1);
+    }
+
+    /// The account did something or was followed. Ask for its profile when the stored one is
+    /// stale, and leave an entry a fetch holds, or is to retry, alone.
+    fn stirred(self: *Batch, actor: *Actor, was_followed: bool) void {
+        if (self.stale(actor.*) and actor.refresh_due <= self.now) self.requestRefresh(actor, was_followed);
     }
 
     fn discovered(self: *Batch, enqueue: bool, actor: *Actor) ?record.QueueState {
@@ -703,8 +912,21 @@ pub const Batch = struct {
         var new = old orelse try self.fresh(c.did);
         if (!new.live()) return .{};
         self.stampActivity(&new);
+        self.stirred(&new, false);
         const queue = if (old == null) self.discovered(c.enqueue_identity, &new) else null;
         return self.save(c.did, old, new, queue);
+    }
+
+    fn followed(self: *Batch, did: []const u8) !Outcome {
+        const held = self.store.seen.get(did);
+        if (held) |entry| if (self.now <= entry.settled_until) return .{};
+        const old = try self.load(did) orelse return .{};
+        if (!old.live()) return .{};
+        var new = old;
+        self.stirred(&new, true);
+        if (new.refresh_due != old.refresh_due) return self.save(did, old, new, null);
+        self.note(did, .{ .quiet_until = if (held) |entry| entry.quiet_until else 0, .settled_until = settledUntil(old) });
+        return .{};
     }
 
     fn profile(self: *Batch, c: change.Profile) !Outcome {
@@ -719,17 +941,21 @@ pub const Batch = struct {
         new.description = c.description orelse new.description;
         new.banner = c.banner orelse new.banner;
         self.stampActivity(&new);
-        self.requestRefresh(&new);
+        self.requestRefresh(&new, false);
         const queue = if (old == null) self.discovered(c.enqueue_identity, &new) else null;
         return self.save(c.did, old, new, queue);
     }
 
+    /// Take in what a resolution found. It asks for the profile only when the
+    /// handle changed or no fetch has settled yet: most resolutions confirm
+    /// what is stored, and a DID document says nothing of a profile.
     fn resolve(self: *Batch, actor: *Actor, observed_at: u64, handle: []const u8, pds: []const u8) bool {
         if (actor.identity_resolved_at > observed_at) return false;
+        const renamed = handle.len > 0 and !std.mem.eql(u8, handle, actor.handle);
         actor.handle = keep(actor.handle, handle);
         actor.pds = keep(actor.pds, pds);
         actor.identity_resolved_at = observed_at;
-        self.requestRefresh(actor);
+        if (renamed or (actor.profile_checked_at == 0 and actor.refresh_due == 0)) self.requestRefresh(actor, false);
         return true;
     }
 
@@ -758,7 +984,7 @@ pub const Batch = struct {
         if (old != null and new.live()) return .{};
         new.status = .live;
         self.stampActivity(&new);
-        self.requestRefresh(&new);
+        self.requestRefresh(&new, false);
         return self.save(did, old, new, null);
     }
 
@@ -953,6 +1179,7 @@ pub const Batch = struct {
         if (old != null and c.reason == .discovered) return .{};
         var new = old orelse try self.fresh(c.did);
         if (!new.live()) return .{};
+        if (new.identity_due == 0 and self.store.sources.is(c.did, c.operation)) return .{};
         var state: record.QueueState = .{ .reason = c.reason, .enqueued_at = self.now };
         if (try self.queueState(c.did, new)) |queued| {
             state = queued;
@@ -976,12 +1203,16 @@ pub const Batch = struct {
             var new = old;
             new.identity_due = self.now + c.lease_seconds;
             _ = try self.save(entry.did, old, new, state);
-            try self.jobs.append(self.arena.allocator(), .{ .did = entry.did, .generation = state.generation, .attempts = state.attempts, .reason = state.reason });
+            try self.jobs.append(self.arena.allocator(), .{ .did = entry.did, .generation = state.generation, .attempts = state.attempts, .reason = state.reason, .ticket = try self.store.tickets.issue(self.store.gpa, entry.did) });
         }
         return .{ .applied = due.len > 0 };
     }
 
     fn identityComplete(self: *Batch, c: change.IdentityResult) !Outcome {
+        if (c.ticket) |ticket| {
+            if (!self.store.tickets.holds(c.did, ticket)) return .{};
+            try self.answered.append(self.arena.allocator(), .{ .did = try self.arena.allocator().dupe(u8, c.did), .ticket = ticket });
+        }
         const old = try self.load(c.did) orelse return .{};
         if (!old.live()) return .{};
         var new = old;
@@ -1007,6 +1238,7 @@ pub const Batch = struct {
         }
         var outcome = try self.save(c.did, old, new, if (current and new.identity_due != 0) state else null);
         outcome.applied = applied or current;
+        if (applied) self.store.sources.set(self.store.gpa, self.store.options.sources_limit, c.did, c.operation);
         return outcome;
     }
 
@@ -1033,7 +1265,9 @@ pub const Batch = struct {
 
     fn refreshLease(self: *Batch, c: change.RefreshLease) !Outcome {
         const a = self.arena.allocator();
-        const due = try self.oldest(a, .refresh, self.now, c.limit);
+        const front = try self.oldest(a, .refresh_front, refresh_line - 1, c.limit);
+        const line = try self.oldest(a, .refresh, self.now, c.limit - front.len);
+        const due = try std.mem.concat(a, read.Timed, &.{ front, line });
         for (due) |entry| {
             _ = self.scratch.reset(.retain_capacity);
             self.encoded = .empty;
@@ -1059,73 +1293,6 @@ pub const Batch = struct {
         var new = old;
         new.refresh_due = c.due;
         return self.save(c.did, old, new, null);
-    }
-
-    fn refreshWalk(self: *Batch, c: change.RefreshWalk) !Outcome {
-        const engine_db = self.store.db();
-        const a = self.arena.allocator();
-        var buf: keys.Buf = undefined;
-        var state = try read.walkState(engine_db, a, c.pool.cursor());
-        const prefix: keys.Prefix = switch (c.pool) {
-            .quality => .quality,
-            .rest => .actor,
-        };
-        const bounds = prefix.bounds();
-        if (c.restart > state.restarted) {
-            const reached: []const u8 = if (state.position.len > 0) state.position else if (state.passes > 0) try a.dupe(u8, &bounds[1]) else "";
-            if (std.mem.order(u8, reached, state.catch_up) == .gt) state.catch_up = reached;
-            state.restarted = c.restart;
-            state.position = "";
-        }
-        if (state.position.len == 0) state.started_at = self.now;
-        var start: std.ArrayList(u8) = .empty;
-        try start.appendSlice(a, if (state.position.len == 0) &bounds[0] else state.position);
-        if (state.position.len != 0) try start.append(a, 0);
-        var found: Keys = .{ .arena = a };
-        _ = try scan.all(a, engine_db, start.items, &bounds[1], .{ .limit = c.scan }, &found);
-
-        var examined: usize = 0;
-        var queued: usize = 0;
-        var skipped: usize = 0;
-        for (found.keys.items) |key| {
-            if (queued == c.limit) break;
-            examined += 1;
-            state.position = key;
-            if (state.catch_up.len > 0 and std.mem.order(u8, key, state.catch_up) == .gt) state.catch_up = "";
-            const did = switch (c.pool) {
-                .quality => (try keys.parseQuality(key)).did,
-                .rest => try keys.parseActor(key),
-            };
-            _ = self.scratch.reset(.retain_capacity);
-            self.encoded = .empty;
-            const old = try self.load(did) orelse return error.InconsistentStore;
-            if (!old.live() or old.handle.len == 0 or old.refresh_due != 0) continue;
-            if (c.pool == .rest and old.ranked()) continue;
-            if (state.catch_up.len > 0 and !old.holdsProfile()) {
-                skipped += 1;
-                continue;
-            }
-            var new = old;
-            new.refresh_due = self.now;
-            _ = try self.save(did, old, new, null);
-            queued += 1;
-        }
-        const tally = self.walk_tally.getPtr(c.pool);
-        tally.examined += examined;
-        tally.queued += queued;
-        tally.skipped += skipped;
-        if (examined == found.keys.items.len and found.keys.items.len < c.scan) {
-            state.passes += 1;
-            state.last_pass_seconds = self.now - state.started_at;
-            state.position = "";
-            state.catch_up = "";
-            tally.wrapped += 1;
-        }
-        _ = self.scratch.reset(.retain_capacity);
-        var value: std.ArrayList(u8) = .empty;
-        try state.encode(self.tmp(), &value);
-        try engine_db.put(keys.cursor(&buf, c.pool.cursor()), value.items);
-        return .{ .applied = queued > 0 };
     }
 
     fn qualitySet(self: *Batch, c: change.QualitySet) !Outcome {

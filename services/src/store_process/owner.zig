@@ -30,10 +30,12 @@
 //! - Readers on other threads (the HTTP surface, the index bridge) take
 //!   `store_lock` through `acquire`. The owner holds that lock for a whole
 //!   commit and for each housekeeping step, so a reader sees whole commits
-//!   only and waits at most one commit or one bounded step.
+//!   only. The lock is not fair, so before each turn the owner gives
+//!   waiting readers a few milliseconds to take it (`yieldToReaders`).
 //! - A commit that fails leaves the store handle unusable. The owner closes
 //!   and reopens it and applies the same submissions again, which is safe
-//!   because every change is idempotent to replay; after
+//!   because every change is idempotent to replay (an identity answer is
+//!   dropped, and its work leased again when the lease lapses); after
 //!   `max_consecutive_failures` it gives up through `on_fatal`.
 //!
 //! Lock order: `store_lock` before `queue_lock`; the other locks are leaves.
@@ -54,6 +56,10 @@ const scan = store_mod.scan;
 
 const log = std.log.scoped(.store_owner);
 const progress = std.log.scoped(log_route.flush_scope);
+
+/// How many milliseconds one turn waits for readers at most, so a steady
+/// stream of them cannot stop the owner.
+const max_yields = 5;
 
 pub const Clock = struct {
     context: ?*anyopaque = null,
@@ -210,8 +216,6 @@ pub const Submission = struct {
     jobs: []const change.Job = &.{},
     /// Refreshes a `refresh_lease` change in this submission leased.
     refresh_jobs: []const change.RefreshJob = &.{},
-    /// What this submission's `refresh_walk` changes did.
-    walked: change.WalkTally = .initFill(.{}),
     summary: Summary = .{},
     waited: bool = false,
     failed: bool = false,
@@ -284,7 +288,7 @@ pub const Consumer = struct {
 /// Refreshed by the owner, so reading it never waits on the store.
 pub const Health = struct {
     /// 0 until the first refresh. Queue and filesystem totals remain unknown;
-    /// health reads cursors, walk positions and maintained storage metadata.
+    /// health reads cursors and maintained storage metadata.
     taken_at: u64 = 0,
     cursors: store_mod.read.Cursors = .{},
     plc_cursor: [change.max_cursor_bytes]u8 = undefined,
@@ -294,7 +298,9 @@ pub const Health = struct {
     refresh_pending: ?u64 = null,
     /// Refresh entries due now; the rest of `refresh_pending` is leased.
     refresh_due: ?u64 = null,
-    walks: std.EnumArray(change.WalkPool, Walk) = .initFill(.{}),
+    /// `Store.refreshDueSince` and `Store.refresh_flow`.
+    refresh_due_since: store_mod.RefreshBehind = .{},
+    refresh_flow: store_mod.RefreshFlow = .{},
     /// A rescore pass is under way; `cursors.score_version` is the version
     /// every stored score follows.
     rescore_running: bool = false,
@@ -311,26 +317,6 @@ pub const Health = struct {
     }
 };
 
-/// Where a refresh walk stands, without the allocation its key needs.
-pub const Walk = struct {
-    started_at: u64 = 0,
-    passes: u64 = 0,
-    last_pass_seconds: u64 = 0,
-    /// The score the quality walk has reached; 0 at the top of a pass.
-    score: f32 = 0,
-    /// The restart stamp last acted on, and whether the walk is still short
-    /// of where that restart found it.
-    restarted: u64 = 0,
-    catching_up: bool = false,
-    did: [max_walk_did]u8 = undefined,
-    did_len: usize = 0,
-
-    pub fn position(self: *const Walk) []const u8 {
-        return self.did[0..self.did_len];
-    }
-};
-
-const max_walk_did = 96;
 const max_consumers = 8;
 const max_consumer_name = 32;
 
@@ -356,6 +342,8 @@ pub const Owner = struct {
     store_lock: Io.Mutex = .init,
     store: *Store,
     opened: bool = true,
+    /// Readers in `acquire` without the lock yet.
+    readers_waiting: std.atomic.Value(u32) = .init(0),
 
     queue_lock: Io.Mutex = .init,
     queue_changed: Io.Condition = .init,
@@ -491,9 +479,11 @@ pub const Owner = struct {
     // -- readers --
 
     /// The store, for reading only, until `release`. Blocks the owner, so
-    /// read and let go.
+    /// read and let go. `error.StoreBroken` while the store is reopened.
     pub fn acquire(self: *Owner) !*Store {
+        _ = self.readers_waiting.fetchAdd(1, .monotonic);
         self.store_lock.lockUncancelable(self.io);
+        _ = self.readers_waiting.fetchSub(1, .monotonic);
         if (!self.opened) {
             self.store_lock.unlock(self.io);
             return error.StoreBroken;
@@ -560,6 +550,16 @@ pub const Owner = struct {
         return self.stopped;
     }
 
+    /// Called without `store_lock`, before the owner takes it. The lock is
+    /// not fair, and an owner with work queued wants it back at once, so a
+    /// reader woken by the last unlock would lose it turn after turn.
+    fn yieldToReaders(self: *Owner) void {
+        for (0..max_yields) |_| {
+            if (self.readers_waiting.load(.monotonic) == 0) return;
+            self.io.sleep(.fromMilliseconds(1), .awake) catch return;
+        }
+    }
+
     /// One turn: commit what is queued, unless the store is stalled, then
     /// housekeeping. Returns how many submissions were committed.
     pub fn turn(self: *Owner, wait_ms: u64) usize {
@@ -568,6 +568,7 @@ pub const Owner = struct {
             _ = self.counters.stall_turns.fetchAdd(1, .monotonic);
         } else self.take(wait_ms);
 
+        self.yieldToReaders();
         self.store_lock.lockUncancelable(self.io);
         defer self.store_lock.unlock(self.io);
         const taken = self.group.items.len;
@@ -665,8 +666,6 @@ pub const Owner = struct {
             submission.refresh_jobs = &.{};
             const jobs_before = batch.leased().len;
             const refresh_before = batch.refreshLeased().len;
-            var walked_before: change.WalkTally = undefined;
-            for (std.enums.values(change.WalkPool)) |pool| walked_before.set(pool, batch.walked(pool));
             for (submission.changes) |one| {
                 const was_live = switch (one) {
                     .gone => |c| if (store.actor(self.scratch.allocator(), c.did) catch null) |actor| actor.live() else false,
@@ -717,7 +716,6 @@ pub const Owner = struct {
                 }
                 submission.refresh_jobs = jobs;
             }
-            for (std.enums.values(change.WalkPool)) |pool| submission.walked.set(pool, batch.walked(pool).since(walked_before.get(pool)));
             total.applied += submission.summary.applied;
             total.changed += submission.summary.changed;
             total.created += submission.summary.created;
@@ -826,9 +824,18 @@ pub const Owner = struct {
             self.store.close();
             self.opened = false;
         }
-        self.store = try Store.open(self.gpa, self.io, self.root, self.path, self.options.store);
+        self.store = try self.openUnlocked();
         self.opened = true;
         try self.resumeSweeps();
+    }
+
+    /// Opening reads every table's metadata, so the lock is let go for it:
+    /// readers find `opened` false and are refused instead of held.
+    fn openUnlocked(self: *Owner) !*Store {
+        self.store_lock.unlock(self.io);
+        defer self.store_lock.lockUncancelable(self.io);
+        self.yieldToReaders();
+        return Store.open(self.gpa, self.io, self.root, self.path, self.options.store);
     }
 
     fn failQueued(self: *Owner) void {
@@ -1107,7 +1114,7 @@ pub const Owner = struct {
     }
 
     /// What the snapshot takes from point reads and the engine's own
-    /// counters: cursors, walks, table statistics.
+    /// counters: cursors, table statistics.
     fn readState(self: *Owner, fresh: *Health) !void {
         _ = self.scratch.reset(.retain_capacity);
         fresh.cursors = try self.store.cursors(self.scratch.allocator());
@@ -1120,35 +1127,14 @@ pub const Owner = struct {
         fresh.rescore_running = self.rescore == .running;
         fresh.dormant = self.dormant;
         fresh.reverify = self.reverify;
-        for (std.enums.values(change.WalkPool)) |pool| {
-            const state = try store_mod.read.walkState(self.store.db(), self.scratch.allocator(), pool.cursor());
-            var walk: Walk = .{
-                .started_at = state.started_at,
-                .passes = state.passes,
-                .last_pass_seconds = state.last_pass_seconds,
-                .restarted = state.restarted,
-                .catching_up = state.catch_up.len > 0,
-            };
-            if (state.position.len > 0) {
-                const did = switch (pool) {
-                    .quality => blk: {
-                        const parsed = try keys.parseQuality(state.position);
-                        walk.score = parsed.score;
-                        break :blk parsed.did;
-                    },
-                    .rest => try keys.parseActor(state.position),
-                };
-                walk.did_len = @min(did.len, max_walk_did);
-                @memcpy(walk.did[0..walk.did_len], did[0..walk.did_len]);
-            }
-            fresh.walks.set(pool, walk);
-        }
         fresh.maintenance = self.store.stats();
     }
 
     fn refreshHealth(self: *Owner, at: u64) !void {
         var fresh: Health = .{ .taken_at = at };
         try self.readState(&fresh);
+        fresh.refresh_due_since = self.store.refreshDueSince(at);
+        fresh.refresh_flow = self.store.refresh_flow;
 
         self.health_lock.lockUncancelable(self.io);
         defer self.health_lock.unlock(self.io);

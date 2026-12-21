@@ -1137,7 +1137,7 @@ test "/health reports the loop, and says so when it was asked for and cannot run
 
     var signals: intake_mod.Signals = .{};
     var ignored: std.atomic.Value(u64) = .init(0);
-    var context: http.Context = .{ .owner = rig.f.owner, .reader = null, .intake = &signals, .labels_ignored = &ignored, .read_secret = null, .control = &rig.loop };
+    var context: http.Context = .{ .owner = rig.f.owner, .intake = &signals, .labels_ignored = &ignored, .read_secret = null, .control = &rig.loop };
     const arena = rig.f.arena.allocator();
     const Body = struct { control: ?http.ControlBody = null };
     const on = (try std.json.parseFromSliceLeaky(Body, arena, (try http.respond(&context, arena, .GET, "/health", null)).body, .{ .ignore_unknown_fields = true })).control.?;

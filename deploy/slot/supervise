@@ -60,6 +60,7 @@ merge=()
 [[ -n ${INDEX_MERGE_DELETE_RATIO:-} ]] && merge+=(--merge-delete-ratio "$INDEX_MERGE_DELETE_RATIO")
 [[ -n ${INDEX_MERGE_MAX_DOCS:-} ]] && merge+=(--merge-max-docs "$INDEX_MERGE_MAX_DOCS")
 [[ -n ${INDEX_MERGE_NICE:-} ]] && merge+=(--merge-nice "$INDEX_MERGE_NICE")
+[[ -n ${INDEX_MERGE_WRITE_MB_S:-} ]] && merge+=(--merge-write-mb-s "$INDEX_MERGE_WRITE_MB_S")
 [[ -n ${INDEX_WARM_SEGMENT_FILES:-} ]] && merge+=(--warm-segment-files "$INDEX_WARM_SEGMENT_FILES")
 
 # The image holds the store binary twice: built for any x86-64, and built
@@ -86,11 +87,52 @@ if [[ -x $app/typeahead-store.aes ]]; then
   fi
 fi
 
+# A memory limit of its own for each process, in the v1 memory hierarchy
+# that Fly mounts: past it the kernel reclaims the process's page cache and
+# then kills it, and the loop below starts it again. A store that grows can
+# then never take the memory the index answers searches with, which is how
+# slot A went down on Dec 14. STORE_MEMORY_MAX_MB and INDEX_MEMORY_MAX_MB set
+# the limits; unset, or without the hierarchy, a process runs unlimited.
+memory_root=${SLOT_CGROUP_MEMORY:-/sys/fs/cgroup/memory}
+declare -A memory_max=([store]=${STORE_MEMORY_MAX_MB:-} [index]=${INDEX_MEMORY_MAX_MB:-})
+declare -A memory_dir=()
+for name in store index; do
+  limit=${memory_max[$name]}
+  [[ -n $limit ]] || continue
+  if [[ ! $limit =~ ^[1-9][0-9]*$ ]]; then
+    say "${name^^}_MEMORY_MAX_MB must be a whole number of MB, not '$limit'"
+    exit 1
+  fi
+  dir=$memory_root/slot.$name
+  if [[ -f $memory_root/cgroup.procs ]] && { [[ -d $dir ]] || mkdir "$dir"; } 2>/dev/null &&
+    echo $((limit * 1024 * 1024)) 2>/dev/null >"$dir/memory.limit_in_bytes"; then
+    # memsw counts swap as well; it may not go under the memory limit, so it
+    # is written after it, and a kernel without swap accounting has no file
+    echo $((limit * 1024 * 1024)) 2>/dev/null >"$dir/memory.memsw.limit_in_bytes"
+    memory_dir[$name]=$dir
+    say "$name memory limit: $limit MB"
+  else
+    say "$name memory limit: none, no v1 memory hierarchy at $memory_root to set $limit MB in"
+  fi
+done
+
+# Run by a process as it starts, before its exec, so that every thread it
+# makes is in the cgroup from the first.
+enter_memory_limit() {
+  [[ -n ${memory_dir[$1]:-} ]] || return 0
+  echo "$BASHPID" >"${memory_dir[$1]}/cgroup.procs"
+}
+
 run_store() {
+  enter_memory_limit store
   exec nice -n "$store_nice" env MODE=store STORE_DIR="$data/store" PORT="$store_port" "$store_bin"
 }
 
+# glibc's arena cap for the index alone, in place of the four the index sets
+# itself; the store sets its own malloc options (services/src/memory.zig).
 run_index() {
+  enter_memory_limit index
+  [[ -n ${INDEX_MALLOC_ARENA_MAX:-} ]] && export MALLOC_ARENA_MAX=$INDEX_MALLOC_ARENA_MAX
   exec "$app/typeahead-tantivy" serve \
     --data "$data/tantivy" \
     --listen 0.0.0.0:8080 \

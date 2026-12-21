@@ -195,14 +195,6 @@ pub fn check(gpa: std.mem.Allocator, db: *engine.Db, model: *const Model) !Summa
     try ensure(std.meta.eql(cursors.control_requests, model.control_requests), "control request sequence is {?d}, model {?d}", .{ cursors.control_requests, model.control_requests });
     try ensure((cursors.plc == null) == (model.plc == null) and (cursors.plc == null or std.mem.eql(u8, cursors.plc.?, model.plc.?)), "plc cursor is {?s}, model {?s}", .{ cursors.plc, model.plc });
 
-    for (std.enums.values(change.WalkPool)) |pool| {
-        const walk = try read.walkState(db, arena, pool.cursor());
-        const expected = model.walks.get(pool);
-        try ensure(walk.passes == expected.passes and walk.started_at == expected.started_at and walk.last_pass_seconds == expected.last_pass_seconds and
-            std.mem.eql(u8, walk.position, expected.position) and walk.restarted == expected.restarted and
-            std.mem.eql(u8, walk.catch_up, expected.catch_up), "the {t} walk stands at pass {d}, model {d}", .{ pool, walk.passes, expected.passes });
-    }
-
     const counts = try read.counts(gpa, db, .{ .page = 311 });
     var total: u64 = 0;
     for (keys.prefixes) |prefix| total += counts.get(prefix);
@@ -261,11 +253,11 @@ pub fn checkReads(gpa: std.mem.Allocator, handle: anytype, model: *const Model, 
         std.mem.sort([]const u8, expected.items, {}, didBefore);
         const asked = try arena.dupe(u8, holder.handle);
         for (asked) |*c| c.* = if (random.boolean()) std.ascii.toUpper(c.*) else std.ascii.toLower(c.*);
-        const got = try handle.byHandle(arena, asked);
+        const got = try handle.byHandle(arena, asked, std.math.maxInt(usize));
         try ensure(got.len == expected.items.len, "handle {s} resolves to {d} DIDs, model {d}", .{ asked, got.len, expected.items.len });
         for (got, expected.items) |a, b| try ensure(std.mem.eql(u8, a, b), "handle {s} resolves to {s}, model {s}", .{ asked, a, b });
     }
-    try ensure((try handle.byHandle(arena, "nobody.has.this.handle")).len == 0, "an unknown handle resolved", .{});
+    try ensure((try handle.byHandle(arena, "nobody.has.this.handle", 1)).len == 0, "an unknown handle resolved", .{});
 
     var ranked: std.ArrayList(Ranked) = .empty;
     for (dids, model.actors.values()) |did, actor| if (actor.ranked()) try ranked.append(arena, .{ .score = actor.quality_score, .did = did });

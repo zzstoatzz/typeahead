@@ -13,12 +13,17 @@ parts; read it first.
 | route record | R2 | `control/search-routing.json` in the `typeahead-index` bucket |
 | control database | D1 | `typeahead-control` |
 | statistics | D1 and KV | `typeahead-stats`, and the `stats_data` and `request_data` keys |
-| two slots | Fly, `ewr` | `typeahead-slot-a` and `typeahead-slot-b` |
+| two slots | Fly, A in `iad` and B in `ewr` | `typeahead-slot-a` and `typeahead-slot-b` |
 
 Each slot is one machine with four shared CPUs, 2 GB of memory and a 40 GB
 volume at `/data`. One slot serves and the other stands by; the route record
 says which. Nothing fails over by itself: every route change is a person
 running a command.
+
+Fly is [closing `ewr`](https://fly.io/changelog/2027-region-consolidation/) and
+moves what runs there to `iad` from 2027-02-01. It already refuses new volumes
+in `ewr`, so slot B's machine and volume cannot be replaced there: rebuild it
+in `iad`, beside the old one, and destroy the old one last.
 
 ## Look first
 
@@ -319,6 +324,18 @@ require a clean one: no failures, and percentiles like the serving slot's.
 just bench-search --url https://<app>.fly.dev
 ```
 
+To compare two images on one slot, replay the same queries before and after
+the deploy. `replay.py` sends them at a fixed rate, refuses the serving slot,
+and reports the engine's own time beside the time seen from the caller, so a
+slow network does not read as a slow slot. Run it once and discard it before
+each measured run: the first pass after an idle period is slower.
+
+```sh
+./scripts/replay.py run --url https://<standby app>.fly.dev --rates 5 20 40 --out before.json
+./scripts/replay.py run --url https://<standby app>.fly.dev --rates 5 20 40 --out after.json
+./scripts/replay.py compare before.json after.json
+```
+
 The supervisor inside a slot restarts either process by itself and leaves the
 other running. The machine does not restart when a process exits.
 
@@ -365,20 +382,35 @@ volume id until they expire.
 
 ```sh
 fly volumes snapshots list <volume id>
-fly volumes create slot_data --snapshot-id <snapshot id> -s 40 -r ewr -a <app>
+fly volumes create slot_data --snapshot-id <snapshot id> -s 40 -r iad -a <app>
 ```
 
-Then destroy the slot's machine and [deploy](#upgrade-the-slots) to that app,
-which creates a machine on the new volume. A volume restored from the other
-slot's snapshot carries that slot's index cursor; `INDEX_ADOPT_CURSOR=1` in
-`fly.toml` makes the bridge take the index over with one full resync round: 44 and 55
-minutes on a machine resized to `performance-4x` with 8 GB for the round
+A slot whose machine still runs keeps it until the new one is fit. Save the
+old machine's config, change `mounts[0].volume`, the image, the guest and any
+environment that differs, and create the new machine from it:
+
+```sh
+fly machine status <old machine> -a <app> --display-config
+fly machine create <image> --machine-config <file> -r iad -a <app>
+fly machine start <new machine> -a <app>
+```
+
+Destroy the old machine once the new one has caught up, and only then
+[deploy](#upgrade-the-slots) to the app: a deploy updates every machine the
+app has. Until then the app's origin can answer from either machine, so ask the
+new one over `fly ssh console --machine <new machine>`. If the old machine is
+already gone, a deploy creates one on an unattached volume.
+
+A volume restored from the other slot's snapshot carries that slot's index
+cursor; `INDEX_ADOPT_CURSOR=1` in `fly.toml` makes the bridge take the index
+over with one full resync round: 44 to 62 minutes on a machine resized to `performance-4x` with 8 GB for the round
 (`fly machine update <machine> --vm-size performance-4x --vm-memory 8192`, and
 back to `shared-cpu-4x` with 2048 after). The store resumes from the cursors
 in the snapshot, so a snapshot older than the relay keeps events for leaves a
-gap that the PLC directory and the scheduled refresh close over time; prefer
-the newest snapshot. Wait for `standby` to report the slot fit and for a
-clean latency round before flipping to it.
+gap. The PLC directory closes it for handles. A profile change lost in it stays
+lost until the account does something once its profile is 30 days old, so prefer
+the newest snapshot. Wait for `standby` to report the slot fit and for a clean
+latency round before flipping to it.
 
 ## Moderation
 
@@ -711,7 +743,7 @@ Each posts once when it starts matching and once when it stops.
 | --- | --- | --- |
 | store slot heartbeat missing or relay stalled (one per slot) | no `store.heartbeat` from that slot for 15 minutes, or its newest relay event is over 15 minutes old | read `fly logs` and the store's `/health`; if the slot is serving and does not recover, [fail over](#fail-over) |
 | index behind its store for 15 min (one per slot) | every heartbeat in 15 minutes reported `bridge_lag` over 100 changes: the engine is not taking the store's changes. Expected on a standby during a resync or a bulk removal | check the slot's memory and `fly logs`; if it is serving, [fail over](#fail-over) |
-| slot low on memory (one per slot) | every heartbeat in 30 minutes reported `mem_available_kb` under 400,000, against 1.1 to 1.2 GB on a healthy slot. `mem_available_kb` is the machine's `MemAvailable`: store, engine and page cache | find the process holding it; if the slot is serving, flip to a fit standby before restarting it |
+| slot low on memory (one per slot) | every heartbeat in 30 minutes reported `mem_available_kb` under 400,000, against 1.1 to 1.2 GB on a healthy slot. `mem_available_kb` is the machine's `MemAvailable`: store, engine and page cache | find the process holding it: `rss_anon_kb` in the heartbeat for the store, `memory` in `/index/status` for the engine; if the slot is serving, flip to a fit standby before restarting it |
 | search unavailable | 10 or more sampled `search.unavailable` spans in 30 minutes: the serving slot is failing and searches answer 503. `typeahead.search_failure` names the engine's error | read `/health/freshness`; [fail over](#fail-over) if the standby is fit |
 | cold search slow | the median sampled `search.transport.headers` is over 180 ms across 4 hours, against 90 to 120 ms normally. Checked hourly; it is the early warning, not the outage | check memory and engine uptime on the serving slot; flip to a fit standby if it is faster |
 | telemetry volume exceeds 50,000 records in 15 minutes | something is logging in a loop | find the source and stop it |
@@ -725,6 +757,32 @@ The store process sends one `store.heartbeat` span a minute. Its attributes
 include `control_age_seconds`, the time since the slot last reached the
 Worker for policy. Above 300, a policy change made now is not in force on that
 slot; search is unaffected.
+
+The same span says what the store process holds in memory, for telling a leak
+from memory that was freed and kept:
+
+| attribute | holds |
+| --- | --- |
+| `rss_anon_kb` | resident memory no file backs; `rss_kb` also counts mapped files |
+| `heap_requested_bytes` | allocated and not freed, as asked for |
+| `malloc_in_use_bytes`, `malloc_free_bytes`, `malloc_mapped_bytes` | what glibc's malloc holds in use, freed and kept in its arenas, and mapped for single large allocations |
+| `memtable_bytes`, `unflushed_segments` | writes not yet in a table |
+| `resident_metadata_bytes`, `bridge_metadata_bytes` | the table metadata each of the two store handles keeps: the writer and the index bridge |
+
+If `heap_requested_bytes` climbs with `rss_anon_kb`, something holds the
+memory. If it stays level, compare `rss_anon_kb` with `malloc_in_use_bytes`:
+the rest is freed memory malloc has not handed back, thread stacks and what is
+mapped outside malloc, such as telemetry's pages. The store caps malloc at
+four arenas, maps any allocation of 128 KiB or more by itself
+(`services/src/memory.zig`), and once a minute asks malloc to hand back the
+free pages in its arenas, which took `malloc_trim_us` the last time.
+`malloc_free_bytes` still counts the pages handed back.
+
+The engine prints a `memory` line to `fly logs` once a minute and repeats the
+last one as `memory` in `/index/status`. `malloc_in_use_bytes` climbing is
+memory the engine holds. `malloc_free_bytes` is memory it freed and malloc
+kept, in `malloc_free_chunks` pieces. `sample_us` is what the count cost, which
+grows with the number of pieces; malloc's locks are held for part of it.
 
 ## When search is down
 
@@ -744,29 +802,6 @@ bunx cf workers secrets delete EMERGENCY_PROXY_BSKY --worker typeahead
 ```
 
 Restore search first, with a [failover](#fail-over), and diagnose afterwards.
-
-## Refresh every account again
-
-The two profile walks resume where they stopped, so a change to what a refresh
-writes reaches an account only when its walk comes round to it. To start both
-walks again from the top, deploy with a new restart stamp, standby first, as
-in [upgrade the slots](#upgrade-the-slots):
-
-```sh
-fly deploy . --config deploy/slot/fly.toml -a <standby app> -e ENRICH_WALK_RESTART=$(date +%s)
-```
-
-Use the same stamp on the other slot. A walk acts on a stamp once, the first
-time it sees one greater than the last, so a later deploy without it, or a
-restart, does not repeat the pass. Each slot's store keeps its own walks.
-
-Until a walk is back where the restart found it, it passes over accounts that
-hold no display name, description, avatar or banner: it refreshed those in the
-pass the restart cut short, and a refresh has nothing of their profile to
-clear. The request rate stays as it is; the walk only spends it on the
-accounts that need it. In `/health` on port 8082, each walk under
-`enrichment` reports `restarted`, `catching_up` while it is short of that
-point, and `skipped`, the accounts passed over since the process started.
 
 ## Remove accounts that never did anything
 
@@ -849,13 +884,15 @@ under `store` and `queues` are refreshed once a minute.
 | block | holds |
 | --- | --- |
 | `store` | maintained table bytes and storage metadata; last commit |
-| `queues` | in-memory writes waiting; identity/refresh/tombstone totals unavailable |
+| `memory` | what the process holds now, under the names the heartbeat uses |
+| `queues` | in-memory writes waiting; the profile refresh queue's oldest due time, for accounts with no score, which go first (`refresh_unscored_since`), and for the rest (`refresh_due_since`), and how many accounts entered and left it since the store opened; identity/refresh/tombstone totals unavailable |
 | `enrichment` | the profile refresh loop: pacing, completed, retried, not found, rate-limited, and any pause in force |
 | `control` | the policy revision held, when the Worker last confirmed it, the last index request taken, failures by kind, and `age_seconds` |
 | `corpus` | retired; counts come from committed index metadata at `/corpus` |
 
-During startup `/store/*` answers 503 until its read handle opens. Unknown
-health totals stay absent; they do not become zero or trigger a scan.
+`/store/*` reads through the writer's handle, between commits, and answers 503
+only while that handle is being reopened. `/store/handle` answers the first 100
+holders of a handle and sets `truncated` when there are more. Unknown health totals stay absent; they do not become zero or trigger a scan.
 
 A `control` block whose `state` is `misconfigured` means the slot has no
 usable `SLOT_CONTROL_SECRET`. The slot serves with the policy it has.

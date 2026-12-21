@@ -134,14 +134,24 @@ pub fn getMemAvailableKB() u64 {
     defer f.close(io);
     var buf: [512]u8 = undefined;
     const n = f.readStreaming(io, &.{&buf}) catch return 0;
-    return parseMemAvailableKB(buf[0..n]) orelse 0;
+    return parseKB(buf[0..n], "MemAvailable:") orelse 0;
 }
 
-fn parseMemAvailableKB(meminfo: []const u8) ?u64 {
-    var lines = std.mem.splitScalar(u8, meminfo, '\n');
+/// This process's resident memory that no file backs, or 0 where it cannot
+/// be read (not Linux). The store's mapped files count in `getRssKB` only.
+pub fn getRssAnonKB() u64 {
+    const f = std.Io.Dir.openFileAbsolute(io, "/proc/self/status", .{}) catch return 0;
+    defer f.close(io);
+    var buf: [4096]u8 = undefined;
+    const n = f.readStreaming(io, &.{&buf}) catch return 0;
+    return parseKB(buf[0..n], "RssAnon:") orelse 0;
+}
+
+fn parseKB(text: []const u8, name: []const u8) ?u64 {
+    var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
-        const rest = std.mem.cutPrefix(u8, line, "MemAvailable:") orelse continue;
-        var fields = std.mem.tokenizeScalar(u8, rest, ' ');
+        const rest = std.mem.cutPrefix(u8, line, name) orelse continue;
+        var fields = std.mem.tokenizeAny(u8, rest, " \t");
         return std.fmt.parseInt(u64, fields.next() orelse return null, 10) catch null;
     }
     return null;
@@ -158,18 +168,20 @@ test {
     _ = @import("label_tail.zig");
     _ = @import("log_route.zig");
     _ = @import("fatal.zig");
+    _ = @import("memory.zig");
 }
 
-test "parseMemAvailableKB reads the MemAvailable line" {
+test "parseKB reads the named line" {
     const meminfo =
         \\MemTotal:        2014208 kB
         \\MemFree:           61508 kB
         \\MemAvailable:    1148096 kB
         \\Buffers:            9120 kB
     ;
-    try testing.expectEqual(@as(?u64, 1148096), parseMemAvailableKB(meminfo));
-    try testing.expectEqual(@as(?u64, null), parseMemAvailableKB("MemTotal: 2014208 kB\n"));
-    try testing.expectEqual(@as(?u64, null), parseMemAvailableKB("MemAvailable:\n"));
+    try testing.expectEqual(@as(?u64, 1148096), parseKB(meminfo, "MemAvailable:"));
+    try testing.expectEqual(@as(?u64, null), parseKB("MemTotal: 2014208 kB\n", "MemAvailable:"));
+    try testing.expectEqual(@as(?u64, null), parseKB("MemAvailable:\n", "MemAvailable:"));
+    try testing.expectEqual(@as(?u64, 171004), parseKB("VmRSS:\t  180332 kB\nRssAnon:\t  171004 kB\nRssFile:\t    9328 kB\n", "RssAnon:"));
 }
 
 test "wantedCollection: allowlist survives the loss of jetstream's server-side filter" {
