@@ -426,15 +426,15 @@ new one over `fly ssh console --machine <new machine>`. If the old machine is
 already gone, a deploy creates one on an unattached volume.
 
 A volume restored from the other slot's snapshot carries that slot's index
-cursor; `INDEX_ADOPT_CURSOR=1` in `fly.toml` makes the bridge take the index
-over with one full resync round: 44 to 62 minutes on a machine resized to `performance-4x` with 8 GB for the round
-(`fly machine update <machine> --vm-size performance-4x --vm-memory 8192`, and
-back to `shared-cpu-4x` with 2048 after). The store resumes from the cursors
-in the snapshot, so a snapshot older than the relay keeps events for leaves a
-gap. The PLC directory closes it for handles. A profile change lost in it stays
-lost until the account does something once its profile is 30 days old, so prefer
-the newest snapshot. Wait for `standby` to report the slot fit and for a clean
-latency round before flipping to it.
+cursor. `INDEX_SOURCE_ID` in `fly.toml` gives both slots one name for it, so the
+store goes on from the cursor as after a restart; the new machine's environment
+must have it. Under another name `INDEX_ADOPT_CURSOR=1` makes the store take the
+index over with one full resync round, hours on shared CPUs. The store resumes
+from the cursors in the snapshot, so a snapshot older than the relay keeps
+events for leaves a gap. The PLC directory closes it for handles. A profile
+change lost in it stays lost until the account does something once its profile
+is 30 days old, so prefer the newest snapshot. Wait for `standby` to report the
+slot fit and for a clean latency round before flipping to it.
 
 ## Moderation
 
