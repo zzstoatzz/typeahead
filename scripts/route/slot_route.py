@@ -42,6 +42,7 @@ import http.client
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -85,13 +86,18 @@ VERIFY_SECONDS = 60
 
 
 class Refused(Exception):
-    def __init__(self, reasons):
+    def __init__(self, reasons, written=False):
+        self.written = written
         self.reasons = [reasons] if isinstance(reasons, str) else list(reasons)
         super().__init__('; '.join(self.reasons))
 
 
 class Conflict(Exception):
     """A conditional write lost: the object changed, or already exists."""
+
+
+class Unanswered(Exception):
+    """R2 gave no usable answer. A write may have landed all the same."""
 
 
 def canonical(value):
@@ -516,24 +522,26 @@ class R2:
         )
 
     def get(self, key):
-        from botocore.exceptions import ClientError
+        from botocore.exceptions import BotoCoreError, ClientError
 
         try:
             result = self.client.get_object(Bucket=self.bucket, Key=key)
+            try:
+                raw = result['Body'].read(MAX_BODY + 1)
+            finally:
+                result['Body'].close()
         except ClientError as error:
             if error.response['Error']['Code'] in ('NoSuchKey', '404'):
                 return None
-            raise
-        try:
-            raw = result['Body'].read(MAX_BODY + 1)
-        finally:
-            result['Body'].close()
+            raise Unanswered(str(error)) from error
+        except BotoCoreError as error:
+            raise Unanswered(str(error)) from error
         if len(raw) > MAX_BODY:
             raise ValueError(f'{key} exceeds {MAX_BODY} bytes')
         return raw, result['ETag']
 
     def put(self, key, body, *, if_match=None, if_none_match=False):
-        from botocore.exceptions import ClientError
+        from botocore.exceptions import BotoCoreError, ClientError
 
         condition = {'IfNoneMatch': '*'} if if_none_match else {'IfMatch': if_match}
         try:
@@ -541,7 +549,9 @@ class R2:
         except ClientError as error:
             if error.response['Error']['Code'] in ('PreconditionFailed', '412'):
                 raise Conflict(key) from None
-            raise
+            raise Unanswered(str(error)) from error
+        except BotoCoreError as error:
+            raise Unanswered(str(error)) from error
         return result['ETag']
 
 
@@ -575,26 +585,54 @@ def routed(target, get=http_get):
     return 'yes' if followed else 'pending'
 
 
-def switch(store, etag, before, after, *, get=http_get, sleep=time.sleep, clock=time.monotonic):
-    """Write `after` over `before`, then put `before` back if the transport does not follow."""
+def put_record(store, record, etag):
+    """Write the routing record over the one `etag` names.
+
+    boto3 sends a write again when its answer is lost, and the second finds the
+    first already there and conflicts. The record itself says which it was.
+    """
+    body = encode_record(record)
     try:
-        written = store.put(ROUTE_KEY, encode_record(after), if_match=etag)
+        return store.put(ROUTE_KEY, body, if_match=etag)
+    except (Conflict, Unanswered):
+        found = store.get(ROUTE_KEY)
+        if found is not None and found[0] == body:
+            return found[1]
+        raise
+
+
+def restore(store, before, written):
+    try:
+        put_record(store, before, written)
+    except Conflict:
+        raise Refused('the transport did not follow the new record, and the record changed again before it could be restored', written=None) from None
+    except Unanswered as error:
+        raise Refused(f'the new record was not confirmed, and R2 did not confirm restoring the prior one ({error}): see {TRANSPORT}/route for the slot that serves', written=None) from error
+
+
+def switch(store, etag, before, after, *, get=http_get, sleep=time.sleep, clock=time.monotonic):
+    """Write `after` over `before`, then put `before` back unless the transport is seen to follow."""
+    try:
+        written = put_record(store, after, etag)
     except Conflict:
         raise Refused('the routing record changed while this was being decided; nothing was written') from None
-    deadline = clock() + VERIFY_SECONDS
-    while (verdict := routed(after['current'], get)) != 'yes':
-        if verdict == 'rejected' or clock() >= deadline:
-            try:
-                store.put(ROUTE_KEY, encode_record(before), if_match=written)
-            except Conflict:
-                raise Refused('the transport did not follow the new record, and the record changed again before it could be restored') from None
-            raise Refused(
-                'the transport cannot use the new record (is the deployed transport older than the store origin?); the prior record was restored'
-                if verdict == 'rejected'
-                else 'the transport did not follow the new record; the prior record was restored'
-            )
-        sleep(1)
-    return written
+    except Unanswered as error:
+        raise Refused(f'R2 did not confirm the write ({error}): see {TRANSPORT}/route for the slot that serves', written=None) from error
+    try:
+        deadline = clock() + VERIFY_SECONDS
+        while (verdict := routed(after['current'], get)) == 'pending' and clock() < deadline:
+            sleep(1)
+    except BaseException as error:
+        restore(store, before, written)
+        raise Refused(f'stopped by {type(error).__name__} before the transport was seen to follow; the prior record was restored') from error
+    if verdict == 'yes':
+        return written
+    restore(store, before, written)
+    raise Refused(
+        'the transport cannot use the new record (is the deployed transport older than the store origin?); the prior record was restored'
+        if verdict == 'rejected'
+        else 'the transport did not follow the new record; the prior record was restored'
+    )
 
 
 def cutover(store, candidate_origin, binary_sha256, *, write, serving_unhealthy=False, rules_sha256=None, actor_count=None, plan_version=None, now=None, get=http_get, **timing):
@@ -739,7 +777,10 @@ def main(argv=None, get=http_get, now=None):
         else:
             report = rollback(R2(os.environ), write=args.write)
     except Refused as refusal:
-        print(json.dumps({'operation': args.command, 'written': False, 'refused': refusal.reasons}, indent=2))
+        print(json.dumps({'operation': args.command, 'written': refusal.written, 'refused': refusal.reasons}, indent=2))
+        return 1
+    except Unanswered as error:
+        print(json.dumps({'operation': args.command, 'written': False, 'refused': [f'R2 did not answer: {error}']}, indent=2))
         return 1
     for warning in report.get('warnings', []):
         print('WARNING: ' + warning, file=sys.stderr)
@@ -748,4 +789,5 @@ def main(argv=None, get=http_get, now=None):
 
 
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     sys.exit(main())

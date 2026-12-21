@@ -8,7 +8,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -102,6 +102,7 @@ class Bucket:
         if record is not None:
             self.objects[route.ROUTE_KEY] = route.encode_record(record)
         self.before_route_put = None
+        self.after_route_put = None
 
     @staticmethod
     def etag(body):
@@ -123,6 +124,9 @@ class Bucket:
             raise route.Conflict(key)
         self.objects[key] = body
         self.writes.append(key)
+        if key == route.ROUTE_KEY and self.after_route_put is not None:
+            hook, self.after_route_put = self.after_route_put, None
+            hook()
         return self.etag(body)
 
     def record(self):
@@ -372,6 +376,56 @@ class Cutover(unittest.TestCase):
             route.cutover(world.bucket, SLOT_A, BINARY, write=True, now=NOW, **timing)
         self.assertIn('prior record was restored', str(caught.exception))
         self.assertEqual(world.bucket.record(), before)
+
+    def test_a_write_that_landed_without_an_answer_counts(self):
+        for lost in (route.Conflict('sent twice'), route.Unanswered('connection closed')):
+            with self.subTest(lost=lost):
+                world = World()
+                world.bucket.after_route_put = Mock(side_effect=lost)
+                self.assertTrue(world.cutover()['written'])
+                self.assertEqual(world.bucket.record()['current']['origin'], SLOT_A)
+
+    def test_a_restore_that_landed_without_an_answer_counts(self):
+        world = World()
+        before = world.bucket.record()
+        world.transport_stuck_on = SERVING
+
+        def lose_the_next_answer():
+            world.bucket.after_route_put = Mock(side_effect=route.Conflict('sent twice'))
+
+        world.bucket.after_route_put = lose_the_next_answer
+        with self.assertRaises(route.Refused) as caught:
+            world.cutover()
+        self.assertIn('prior record was restored', str(caught.exception))
+        self.assertIs(caught.exception.written, False)
+        self.assertEqual(world.bucket.record(), before)
+
+    def test_a_restore_r2_does_not_answer_says_the_new_record_may_serve(self):
+        world = World()
+        world.transport_stuck_on = SERVING
+
+        def go_away():
+            world.bucket.before_route_put = Mock(side_effect=route.Unanswered('no route to host'))
+
+        world.bucket.after_route_put = go_away
+        with self.assertRaises(route.Refused) as caught:
+            world.cutover()
+        self.assertIn('did not confirm restoring', str(caught.exception))
+        self.assertIsNone(caught.exception.written)
+        self.assertEqual(world.bucket.record()['current']['origin'], SLOT_A)
+
+    def test_an_interrupted_check_gets_the_prior_record_back(self):
+        for stop in (KeyboardInterrupt(), SystemExit(143)):
+            with self.subTest(stop=stop):
+                world = World()
+                before = world.bucket.record()
+                world.transport_stuck_on = SERVING
+                timing = world.timing()
+                timing['sleep'] = Mock(side_effect=stop)
+                with self.assertRaises(route.Refused) as caught:
+                    route.cutover(world.bucket, SLOT_A, BINARY, write=True, now=NOW, **timing)
+                self.assertIn(type(stop).__name__, str(caught.exception))
+                self.assertEqual(world.bucket.record(), before)
 
     def test_a_transport_deployed_before_the_store_origin_gets_the_prior_record_back_at_once(self):
         world = World()
