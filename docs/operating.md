@@ -79,8 +79,8 @@ run different commits it deploys the one the serving slot runs, even when main
 has moved on; once they match, the tip of main. It refuses the serving slot,
 and it refuses to guess when the serving slot reports no commit or one that is
 not on main. `--override-commit <commit of main>` deploys another and prints
-what it overrode; `--plan` prints the choice and stops. A flip refuses a slot whose image has no commit, or one
-that is not on main. A failover does not ask.
+what it overrode; `--plan` prints the choice and stops. A flip refuses a slot
+whose image has no commit, or one that is not on main. A failover does not ask.
 
 1. Find the standby.
 
@@ -112,8 +112,17 @@ that is not on main. A failover does not ask.
 5. Run a [latency round](#restarts-and-warm-up) against the standby's own
    origin and wait for a clean one. Fit is not fast.
 6. [Flip the route](#flip-the-route) to it.
-7. Deploy the same commit to the other slot and wait for `standby` to report it
-   fit, with `"same_commit": true`. (`same_binary` compares the search engine
+7. The same day, bring the other slot, now the standby, to the same commit.
+
+   ```sh
+   just deploy-slot <other app>
+   ./scripts/route/slot_route.py standby
+   ```
+
+   The release is not finished until `standby` prints `"same_commit": true` and
+   `"fit": true`. Until then a failover or a rollback goes back to the old code.
+   If the new slot has to be given up, flip back and bring the standby to the
+   serving slot's commit the same way. (`same_binary` compares the search engine
    alone, so it says nothing about the store.)
 
 An image that changes `src/moderation.ts` reports a new moderation rules hash.
