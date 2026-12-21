@@ -769,6 +769,10 @@ include `control_age_seconds`, the time since the slot last reached the
 Worker for policy. Above 300, a policy change made now is not in force on that
 slot; search is unaffected.
 
+Its `service_version` is the slot's image. `just deploy-slot` labels an image
+with its commit (`registry.fly.io/<app>:<commit>`), so the span says which
+commit each slot runs; an image deployed another way is `deployment-…`.
+
 The same span says what the store process holds in memory, for telling a leak
 from memory that was freed and kept:
 

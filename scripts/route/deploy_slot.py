@@ -8,7 +8,8 @@ has moved since. Once they match, it takes the tip of main. Anything else needs
 
 The image is built from a temporary worktree of that commit, so the checkout
 this runs in needs neither to be clean nor to be on it. The commit is recorded
-in the image, where `/index/status` reports it.
+in the image, where `/index/status` reports it, and is the image's label, which
+every `store.heartbeat` names in `service_version`.
 """
 import argparse
 import subprocess
@@ -64,7 +65,7 @@ def deploy(app, commit, arguments, run=subprocess.run):
         git('worktree', 'add', '--detach', tree, commit)
         try:
             run(['fly', 'deploy', tree, '--config', tree + '/deploy/slot/fly.toml', '-a', app,
-                 '--build-arg', 'COMMIT=' + commit, *arguments], check=True)
+                 '--build-arg', 'COMMIT=' + commit, '--image-label', commit, *arguments], check=True)
         finally:
             git('worktree', 'remove', '--force', tree)
 

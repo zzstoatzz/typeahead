@@ -66,6 +66,7 @@ class Deploy(unittest.TestCase):
         args, built = seen[0]
         self.assertEqual(built, head)
         self.assertEqual(args[args.index('--build-arg') + 1], 'COMMIT=' + head)
+        self.assertEqual(args[args.index('--image-label') + 1], head)
         self.assertEqual(args[-2:], ['-e', 'A=1'])
         self.assertEqual(deploy_slot.git('worktree', 'list'), before)
 
