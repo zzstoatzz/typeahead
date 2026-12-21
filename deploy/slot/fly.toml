@@ -1,5 +1,5 @@
-# The slot image. Both slots deploy from this file; pass the app with -a.
-# Deploy from the repository root: fly deploy . --config deploy/slot/fly.toml
+# The slot image. Both slots deploy from this file, with
+# `just deploy-slot <standby app>`: docs/operating.md#upgrade-the-slots.
 
 app = 'typeahead-slot-a'
 primary_region = 'iad'

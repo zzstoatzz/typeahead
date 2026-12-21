@@ -869,7 +869,8 @@ fly ssh console -a <standby app> -C "curl -s localhost:8082/health"
 `dormant` in `/health` reports `state` (`off`, `running`, `done`),
 `examined`, `matched` and `removed`. A counting sweep removes nothing. If
 `matched` is what you expect, deploy again with `-e DORMANT_SWEEP_APPLY=1`
-added. A removing sweep waits whenever the index bridge is 200,000 changes
+added. If the first deploy put the standby ahead of the serving slot, name the
+commit it runs with `--override-commit`, here and to turn the sweep off. A removing sweep waits whenever the index bridge is 200,000 changes
 behind, so it runs at the speed the index takes the removals. When it reports
 `done` and the index has caught up, check the standby as in
 [upgrade the slots](#upgrade-the-slots) and flip. The swept slot holds far
@@ -904,7 +905,7 @@ fly ssh console -a <standby app> -C "curl -s localhost:8082/health"
 
 `reverify` in `/health` reports `state`, `examined`, `matched`, `no_profile`
 and `queued`. If `matched` is what you expect, deploy again with
-`-e REVERIFY_SWEEP_APPLY=1`, wait for the identity queue to drain, then check
+`-e REVERIFY_SWEEP_APPLY=1` (and `--override-commit`, as above), wait for the identity queue to drain, then check
 the standby and flip as for the dormant sweep. Like that sweep it keeps no
 position, and a deploy without the variables turns it off.
 

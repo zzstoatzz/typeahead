@@ -2,6 +2,7 @@ import contextlib
 import http.client
 import io
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -59,6 +60,18 @@ class Choice(unittest.TestCase):
         self.refused('is serving', OLD, OLD, origin=SLOT_A, override=TIP)
 
 
+class Descends(unittest.TestCase):
+    def test_only_the_later_commit_descends(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(deploy_slot, 'REPOSITORY', temp):
+            deploy_slot.git('init', '--quiet')
+            tree = deploy_slot.git('write-tree')
+            who = ('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit-tree', tree, '-m', 'x')
+            first = deploy_slot.git(*who)
+            second = deploy_slot.git(*who, '-p', first)
+            self.assertTrue(deploy_slot.descends(second, first))
+            self.assertFalse(deploy_slot.descends(first, second))
+
+
 class Deploy(unittest.TestCase):
     def setUp(self):
         self.head = deploy_slot.git('rev-parse', 'HEAD')
@@ -82,7 +95,7 @@ class Deploy(unittest.TestCase):
         self.assertEqual(build[build.index('--image-label') + 1], self.head)
         self.assertNotIn('--build-only', release)
         self.assertEqual(release[release.index('--image') + 1], 'registry.fly.io/typeahead-slot-b:' + self.head)
-        self.assertEqual(release[-2:], ['--env', 'A=1'])
+        self.assertEqual(release[-4:], ['--env', 'INDEX_SOURCE_ID=typeahead-slot-a-store', '--env', 'A=1'])
         for args in (build, release):
             self.assertEqual(args[args.index('-a') + 1], 'typeahead-slot-b')
             self.assertEqual(args[args.index('--config') + 1], args[2] + '/deploy/slot/fly.toml')

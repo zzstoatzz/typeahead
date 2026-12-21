@@ -4,8 +4,8 @@
 The slots must end up on one commit. While they run different ones, the only
 commit the standby may take is the one the serving slot runs, however far main
 has moved since. Once they match, it takes the tip of main. A standby already
-ahead of the serving slot is waiting for a flip and takes nothing. Anything else needs
-`--override-commit`, which prints what it overrode.
+ahead of the serving slot is waiting for a flip and takes nothing. Anything
+else needs `--override-commit`, which prints what it overrode.
 
 The image is built from a temporary worktree of that commit, so the checkout
 this runs in needs neither to be clean nor to be on it. The commit is recorded
@@ -18,11 +18,17 @@ import signal
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 import slot_route as route
 
 REPOSITORY = Path(__file__).resolve().parents[2]
+
+
+def source_id():
+    """The name both indexes' cursors carry. A commit from before fly.toml had it would resend slot B every document."""
+    return tomllib.loads((REPOSITORY / 'deploy/slot/fly.toml').read_text())['env']['INDEX_SOURCE_ID']
 
 
 def git(*args):
@@ -77,7 +83,7 @@ def deploy(app, commit, env=(), *, run=subprocess.run, get=route.http_get):
             run([*fly, '--build-only', '--push', '--build-arg', 'COMMIT=' + commit, '--image-label', commit], check=True)
             if route.serving_route(get)['origin'] == f'https://{app}.fly.dev':
                 raise route.Refused(f'{app} took the route while the image was building; nothing was deployed')
-            run([*fly, '--image', f'registry.fly.io/{app}:{commit}', *(word for pair in env for word in ('--env', pair))], check=True)
+            run([*fly, '--image', f'registry.fly.io/{app}:{commit}', *(word for pair in ('INDEX_SOURCE_ID=' + source_id(), *env) for word in ('--env', pair))], check=True)
         finally:
             git('worktree', 'remove', '--force', tree)
 
