@@ -90,11 +90,11 @@ just deploy-worker            # public Worker, then smoke
 just deploy-search-transport  # transport, then smoke
 just deploy-image-renderer    # renderer, then image smoke
 just deploy-eval-collector    # eval collector
-fly deploy . --config deploy/slot/fly.toml -a <standby app>
+just deploy-slot <standby app>
 ```
 
-The recipes refuse anything but a clean checkout of `origin/main`. Deploys
-are run by hand; CI builds and tests only. [Release](operating.md#release)
+The recipes refuse anything but a clean checkout of `origin/main`. A push to
+main that touches the Workers releases them from CI; slots are deployed by hand. [Release](operating.md#release)
 says what a release tag means. A slot image
 goes to the standby first and reaches the serving slot only after a flip:
 [operating](operating.md#upgrade-the-slots) has the steps.

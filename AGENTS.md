@@ -180,7 +180,7 @@ regression is pinned). Extend it, don't prune it.
 - `just deploy-image-renderer` deploys the private PNG renderer, then validates
   fresh public images. Keep `workers-og` and its Wasm imports exclusive to that
   Worker. Deploy the renderer before introducing its public service binding.
-- A slot image is deployed with `fly deploy . --config deploy/slot/fly.toml -a <standby app>`,
+- A slot image is deployed with `just deploy-slot <standby app>`,
   standby first, then a route flip, then the other slot:
   [operating](docs/operating.md#upgrade-the-slots).
 - Releases run in tangled CI. A push to `main` that touches the Workers runs

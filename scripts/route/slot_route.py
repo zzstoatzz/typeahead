@@ -22,7 +22,8 @@ rollback undoes the cutover before.
     slot_route.py standby  [--binary-sha256 HEX]              reads only public endpoints
 
 `standby` says whether the store slot that is not serving could take the route
-now, and exits 1 when it could not.
+now, and exits 1 when it could not. `same_binary` is false while the two slots
+run different engines, which is the middle of an upgrade and never its end.
 
 The slot that would take the route is always named: there is no default origin.
 
@@ -38,11 +39,13 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 ROUTE_KEY = 'control/search-routing.json'
 ADMISSION_PREFIX = 'control/store-slot-admissions/'
@@ -52,6 +55,7 @@ STORE_POLICY = 'store-change-log-v1'
 STORE_ORIGINS = ('https://typeahead-slot-a.fly.dev', 'https://typeahead-slot-b.fly.dev')
 BUILD = re.compile(r'b[0-9]{10}-[A-Za-z0-9_-]+')
 DIGEST = re.compile(r'[a-f0-9]{64}')
+COMMIT = re.compile(r'[a-f0-9]{40}')
 STRATEGIES = ('per-segment', 'global-merge')
 TARGET_FIELDS = ('engine', 'origin', 'build_id', 'format', 'admission_sha256', 'binary_sha256', 'retrieval_strategy')
 IDENTITY_HEADERS = {
@@ -203,6 +207,16 @@ def is_count(value):
     return type(value) is int and value >= 0
 
 
+def commit_on_main(commit):
+    """Whether `commit` is on origin/main, fetched now."""
+    repository = Path(__file__).resolve().parents[2]
+    git = ['git', '-C', str(repository)]
+    fetched = subprocess.run([*git, 'fetch', '--quiet', 'origin', 'main'], capture_output=True, text=True)
+    if fetched.returncode != 0:
+        raise Refused(f'could not fetch origin/main to check the image commit: {fetched.stderr.strip()}')
+    return subprocess.run([*git, 'merge-base', '--is-ancestor', commit, 'FETCH_HEAD'], capture_output=True).returncode == 0
+
+
 def admit(candidate_origin, candidate, serving_target, serving, binary_sha256, now, serving_unhealthy=False, rules_sha256=None, actor_count=None, plan_version=None):
     """Decide whether a store-fed slot may take the route from `serving_target`.
 
@@ -226,6 +240,10 @@ def admit(candidate_origin, candidate, serving_target, serving, binary_sha256, n
     `actor_count` is for a slot whose accounts were removed or added on
     purpose: the candidate must hold that many within the tolerance, and is
     not required to match the serving slot's count.
+
+    The candidate's image must have been built from a commit on main, so that
+    a flip never puts a side branch in front of users. A failover skips this:
+    any fit slot is better than a serving slot that is down.
     """
     reasons = []
     if candidate_origin not in STORE_ORIGINS:
@@ -264,6 +282,13 @@ def admit(candidate_origin, candidate, serving_target, serving, binary_sha256, n
         'retrieval_strategy': serving_target['retrieval_strategy'],
     }
     reasons += identity_reasons('candidate', candidate, identity)
+
+    commit = ours.get('commit')
+    if not serving_unhealthy:
+        if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
+            reasons.append('candidate does not report the commit its image was built from; deploy it with `just deploy-slot`')
+        elif not commit_on_main(commit):
+            reasons.append(f'candidate runs an image of {commit}, which is not on main; merge it first')
 
     if candidate['ready']['body'].get('ready') is not True:
         reasons.append('candidate /ready is not true')
@@ -395,6 +420,8 @@ def admit(candidate_origin, candidate, serving_target, serving, binary_sha256, n
         'serving_healthy': not serving_reasons,
         'serving_unhealthy_reasons': serving_reasons,
         'compared_with_serving': compared,
+        'commit': commit,
+        'commit_required_on_main': not serving_unhealthy,
         'machine_id': candidate['status']['headers'].get('x-typeahead-machine-id'),
     }
     return identity, gates
@@ -593,7 +620,7 @@ def standby(binary_sha256=None, *, rules_sha256=None, actor_count=None, plan_ver
     serving_target = serving_route(get)
     serving = observe(serving_target['origin'], get)
     serving_reasons = serving_slot_reasons(serving, serving_target)
-    slots = []
+    slots, binaries = [], []
     for origin in STORE_ORIGINS:
         if origin == serving_target['origin']:
             continue
@@ -602,13 +629,14 @@ def standby(binary_sha256=None, *, rules_sha256=None, actor_count=None, plan_ver
             expected, source = serving_target['binary_sha256'], 'serving route'
         try:
             observed = observe(origin, get)
+            binaries.append(observed['status']['body'].get('binary_sha256'))
             identity, gates = admit(origin, observed, serving_target, serving, expected, int(time.time()) if now is None else now, bool(serving_reasons), rules_sha256, actor_count, plan_version)
             slots.append({'origin': origin, 'fit': True, 'cutover_needs_serving_slot_unhealthy': bool(serving_reasons),
                           'binary_sha256_expected_from': source, 'target': identity, 'gates': gates})
         except Refused as refusal:
             slots.append({'origin': origin, 'fit': False, 'refused': refusal.reasons})
     return {
-        'operation': 'standby', 'written': False, 'fit': any(slot['fit'] for slot in slots), 'serving': serving_target,
+        'operation': 'standby', 'written': False, 'same_binary': all(binary == serving_target['binary_sha256'] for binary in binaries), 'fit': any(slot['fit'] for slot in slots), 'serving': serving_target,
         'serving_healthy': not serving_reasons, 'serving_unhealthy_reasons': serving_reasons, 'standby': slots,
     }
 

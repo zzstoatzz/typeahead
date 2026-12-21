@@ -69,8 +69,14 @@ curl -sS -D - -o /dev/null "https://typeahead.waow.tech/xrpc/tech.waow.typeahead
 
 ## Upgrade the slots
 
-Both slots run one image. To change it: deploy to the standby, check it, flip
-the route, then deploy to the slot that was serving.
+Both slots run one image, built from a commit on main. To change it: push main,
+deploy to the standby, check it, flip the route, then deploy the same commit to
+the slot that was serving. The upgrade is not done until `standby` prints
+`"same_binary": true`.
+
+`just deploy-slot` deploys only a clean checkout of origin/main and records the
+commit in the image. A flip refuses a slot whose image has no commit, or one
+that is not on main. A failover does not ask.
 
 1. Find the standby.
 
@@ -81,7 +87,7 @@ the route, then deploy to the slot that was serving.
 2. Deploy to it, from the repository root.
 
    ```sh
-   fly deploy . --config deploy/slot/fly.toml -a <standby app>
+   just deploy-slot <standby app>
    ```
 
    The deploy restarts the machine. See [restarts](#restarts-and-warm-up).
@@ -102,8 +108,8 @@ the route, then deploy to the slot that was serving.
 5. Run a [latency round](#restarts-and-warm-up) against the standby's own
    origin and wait for a clean one. Fit is not fast.
 6. [Flip the route](#flip-the-route) to it.
-7. Deploy the same image to the other slot and wait for `standby` to report it
-   fit.
+7. Deploy the same commit to the other slot and wait for `standby` to report it
+   fit, with `"same_binary": true`.
 
 An image that changes `src/moderation.ts` reports a new moderation rules hash.
 On its first start the index process reads every document once to count label
@@ -822,7 +828,7 @@ by the rewrite; they return the same way.
 Run it on the standby, counting first:
 
 ```sh
-fly deploy . --config deploy/slot/fly.toml -a <standby app> -e DORMANT_SWEEP_FROM=1795975200 -e DORMANT_SWEEP_TO=1796332800
+just deploy-slot <standby app> -e DORMANT_SWEEP_FROM=1795975200 -e DORMANT_SWEEP_TO=1796332800
 fly logs -a <standby app> --no-tail | grep 'dormant sweep'
 fly ssh console -a <standby app> -C "curl -s localhost:8082/health"
 ```
@@ -859,7 +865,7 @@ identity entries are due, so the resolver sets its pace.
 Run it on the standby, counting first:
 
 ```sh
-fly deploy . --config deploy/slot/fly.toml -a <standby app> -e REVERIFY_SWEEP_BEFORE=<time>
+just deploy-slot <standby app> -e REVERIFY_SWEEP_BEFORE=<time>
 fly ssh console -a <standby app> -C "curl -s localhost:8082/health"
 ```
 

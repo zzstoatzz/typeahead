@@ -17,6 +17,8 @@ SLOT_B = 'https://typeahead-slot-b.fly.dev'
 DESTROYED = 'https://typeahead-tantivy-a.fly.dev'
 BINARY = '4' * 64
 RULES = '3' * 64
+COMMIT = 'c' * 40
+route.commit_on_main = lambda commit: commit == COMMIT
 POLICY = '1' * 64
 
 
@@ -35,7 +37,7 @@ PREVIOUS = target(SLOT_A, 'b1794333857-cp-bootstrap', BINARY, admission='a' * 64
 def status(build_id, binary, cursor, **changed):
     value = {
         'engine': 'tantivy', 'build_id': build_id, 'format': route.FORMAT, 'binary_sha256': binary,
-        'statistics_version': 1,
+        'statistics_version': 1, 'commit': COMMIT,
         'retrieval_strategy': 'global-merge', 'ready': True, 'full_source': True, 'import_complete': True,
         'expiry_coverage_ready': True, 'normalize_version': 'v2-cjk-bigram', 'plan_version': 'complete-prefix-groups-v1',
         'pds_scope_version': 1, 'pds_scope_policy': 'all-recorded-canonical-hosts',
@@ -182,6 +184,26 @@ class Admission(unittest.TestCase):
         self.assertEqual((gates['sync_lag_s'], gates['policy_age_s'], gates['reconciliation_age_s'], gates['reconciliation_duration_s']), (20, 28, 27000, 6700))
         self.assertEqual(gates['source_policy'], 'store-change-log-v1')
         self.assertIs(gates['policy_compared_with_serving'], True)
+
+    def test_an_image_that_was_not_built_from_main_is_refused(self):
+        self.refused('does not report the commit', candidate=Slot(store_status(commit=None)))
+        self.refused('does not report the commit', candidate=Slot(store_status(commit='main')))
+        self.refused('not on main', candidate=Slot(store_status(commit='d' * 40)))
+        self.assertEqual(self.admit()[1]['commit'], COMMIT)
+
+    def test_a_failover_takes_an_image_that_was_not_built_from_main(self):
+        world = World()
+        world.slots[SLOT_A] = Slot(store_status(commit=None))
+        world.slots[SLOT_B].down = True
+        report = route.check(SLOT_A, BINARY, serving_unhealthy=True, now=NOW, get=world.get)
+        self.assertIsNone(report['gates']['commit'])
+        self.assertIs(report['gates']['commit_required_on_main'], False)
+
+    def test_standby_says_whether_both_slots_run_one_binary(self):
+        world = World()
+        self.assertIs(route.standby(now=NOW, get=world.get)['same_binary'], True)
+        world.slots[SLOT_A] = Slot(store_status(binary_sha256='5' * 64))
+        self.assertIs(route.standby(now=NOW, get=world.get)['same_binary'], False)
 
     def test_a_round_older_than_a_day_still_counts_for_a_change_log(self):
         cursor = store_status()['source_cursor']

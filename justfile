@@ -214,6 +214,13 @@ deploy-eval-collector: published lint typecheck
 deploy-worker-only: published control-ready lint typecheck
     just cf-deploy public
 
+# The image records HEAD, which a route flip requires to be on main. Extra
+# arguments go to `fly deploy`. It restarts that slot's machine.
+[doc('one slot, from a clean checkout of origin/main: just deploy-slot typeahead-slot-b')]
+[group('deploy')]
+deploy-slot app *ARGS: published
+    fly deploy . --config deploy/slot/fly.toml -a {{app}} --build-arg COMMIT="$(git rev-parse HEAD)" {{ARGS}}
+
 # fresh public images through the renderer
 [group('production')]
 smoke-images url=WORKER_URL:
