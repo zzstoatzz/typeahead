@@ -407,6 +407,36 @@ fn independent_segment_oracle_and_ranked_hydration_work() {
 }
 
 #[test]
+fn rewritten_accounts_leave_nothing_to_read_at_the_front_of_a_list() {
+    let (_directory, mut engine, mut rows) = fixture(8);
+    engine.retrieval = RetrievalStrategy::GlobalMerge;
+    let mut best = (0..rows.len()).collect::<Vec<_>>();
+    best.sort_by(|a, b| rows[*b].quality_score.total_cmp(&rows[*a].quality_score));
+    let before = engine.search("needle", 5, None, None, false, None).unwrap();
+    // every account in the better half is written again, now below the others
+    let rewritten = best
+        .into_iter()
+        .take(rows.len() / 2)
+        .map(|n| {
+            rows[n].quality_score = -1000.0 - n as f32;
+            rows[n].clone()
+        })
+        .collect::<Vec<_>>();
+    apply(&engine, rewritten, None);
+    let after = engine.search("needle", 5, None, None, false, None).unwrap();
+    assert_eq!(
+        after.actors.iter().map(|a| a.did.clone()).collect::<Vec<_>>(),
+        expected(&rows, "needle", 5, None, None, false, 0.0)
+    );
+    assert!(
+        after.rank_head_reads <= before.rank_head_reads + 8,
+        "{} ranks read, {} before the rewrite",
+        after.rank_head_reads,
+        before.rank_head_reads
+    );
+}
+
+#[test]
 fn global_merge_captured_generation_survives_concurrent_commits() {
     let (_directory, mut engine, _rows) = fixture(8);
     engine.retrieval = RetrievalStrategy::GlobalMerge;

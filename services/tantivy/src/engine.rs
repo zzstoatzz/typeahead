@@ -1128,7 +1128,7 @@ impl Engine {
                         }
                         RetrievalStrategy::GlobalMerge => {
                             let mut merge =
-                                rank_merge::RankMerge::new(&generation.searcher, &generation.ranks, weight.as_ref())?;
+                                rank_merge::RankMerge::new(&generation.searcher, &generation.ranks, weight.as_ref(), deadline)?;
                             scorers_opened += generation.searcher.segment_readers().len();
                             let mut accepted = 0;
                             let mut ahead = std::collections::VecDeque::new();
@@ -1146,11 +1146,7 @@ impl Engine {
                                         let wanted = ahead
                                             .iter()
                                             .map(|(_, address): &(String, DocAddress)| *address)
-                                            .filter(|address| {
-                                                !generation.searcher.segment_readers()[address.segment_ord as usize]
-                                                    .is_deleted(address.doc_id)
-                                                    && !prefetched.borrow().contains_key(address)
-                                            })
+                                            .filter(|address| !prefetched.borrow().contains_key(address))
                                             .collect::<Vec<_>>();
                                         let start = Instant::now();
                                         let read = self.hydrate_many(&generation.searcher, &wanted, deadline)?;
@@ -1163,10 +1159,7 @@ impl Engine {
                                 };
                                 budget.visit()?;
                                 segments_visited.insert(address.segment_ord as usize);
-                                if !generation.searcher.segment_readers()[address.segment_ord as usize]
-                                    .is_deleted(address.doc_id)
-                                    && consider(key, address)?
-                                {
+                                if consider(key, address)? {
                                     accepted += 1;
                                 }
                             }

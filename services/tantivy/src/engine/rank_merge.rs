@@ -1,7 +1,7 @@
 use crate::{Error, Result};
-use std::{cmp::Reverse, collections::BinaryHeap};
+use std::{cmp::Reverse, collections::BinaryHeap, time::Instant};
 use tantivy::{
-    DocAddress, Searcher, TERMINATED,
+    DocAddress, Searcher, SegmentReader, TERMINATED,
     columnar::StrColumn,
     query::{Scorer, Weight},
 };
@@ -16,8 +16,14 @@ pub(super) fn rank_key(rank: &StrColumn, doc: u32) -> Result<String> {
     Ok(value)
 }
 
+/// Deleted documents passed between two looks at the clock.
+const DEADLINE_STRIDE: usize = 1024;
+
+/// The live matches of every segment, best rank first.
 pub(super) struct RankMerge<'a> {
+    segments: &'a [SegmentReader],
     ranks: &'a [Option<StrColumn>],
+    deadline: Option<Instant>,
     streams: Vec<Box<dyn Scorer>>,
     heads: BinaryHeap<Reverse<(String, usize, u32)>>,
     advance: Option<usize>,
@@ -25,43 +31,55 @@ pub(super) struct RankMerge<'a> {
 }
 impl<'a> RankMerge<'a> {
     /// `ranks` holds each segment's rank column in `segment_readers()` order.
-    pub fn new(searcher: &Searcher, ranks: &'a [Option<StrColumn>], weight: &dyn Weight) -> Result<Self> {
+    pub fn new(
+        searcher: &'a Searcher,
+        ranks: &'a [Option<StrColumn>],
+        weight: &dyn Weight,
+        deadline: Option<Instant>,
+    ) -> Result<Self> {
         let mut merge = Self {
+            segments: searcher.segment_readers(),
             ranks,
+            deadline,
             streams: Vec::new(),
             heads: BinaryHeap::new(),
             advance: None,
             head_reads: 0,
         };
-        for (ordinal, segment) in searcher.segment_readers().iter().enumerate() {
-            if ranks[ordinal].is_none() {
-                return Err(Error::Storage("rank column missing".into()));
-            }
-            let scorer = weight.scorer(segment, 1.0)?;
-            if scorer.doc() != TERMINATED {
-                merge.heads.push(Reverse((
-                    rank_key(ranks[ordinal].as_ref().unwrap(), scorer.doc())?,
-                    ordinal,
-                    scorer.doc(),
-                )));
-                merge.head_reads += 1;
-            }
-            merge.streams.push(scorer);
+        for (ordinal, segment) in merge.segments.iter().enumerate() {
+            merge.streams.push(weight.scorer(segment, 1.0)?);
+            merge.push_head(ordinal)?;
         }
         Ok(merge)
     }
+    /// Offer the stream's next live document. A deleted one is passed over
+    /// before its rank is read: that read is a dictionary lookup, and a pass
+    /// that rewrites the best-ranked accounts leaves their old documents
+    /// together at the front of every list they match.
+    fn push_head(&mut self, ordinal: usize) -> Result<()> {
+        let rank = self.ranks[ordinal]
+            .as_ref()
+            .ok_or_else(|| Error::Storage("rank column missing".into()))?;
+        let scorer = &mut self.streams[ordinal];
+        let mut passed = 0;
+        while scorer.doc() != TERMINATED && self.segments[ordinal].is_deleted(scorer.doc()) {
+            scorer.advance();
+            passed += 1;
+            if passed % DEADLINE_STRIDE == 0 && self.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(Error::Deadline);
+            }
+        }
+        if scorer.doc() != TERMINATED {
+            self.heads
+                .push(Reverse((rank_key(rank, scorer.doc())?, ordinal, scorer.doc())));
+            self.head_reads += 1;
+        }
+        Ok(())
+    }
     pub fn next(&mut self) -> Result<Option<(String, DocAddress)>> {
         if let Some(ordinal) = self.advance.take() {
-            let scorer = &mut self.streams[ordinal];
-            scorer.advance();
-            if scorer.doc() != TERMINATED {
-                self.heads.push(Reverse((
-                    rank_key(self.ranks[ordinal].as_ref().unwrap(), scorer.doc())?,
-                    ordinal,
-                    scorer.doc(),
-                )));
-                self.head_reads += 1;
-            }
+            self.streams[ordinal].advance();
+            self.push_head(ordinal)?;
         }
         let Some(Reverse((key, ordinal, doc))) = self.heads.pop() else {
             return Ok(None);
