@@ -169,8 +169,8 @@ regression is pinned). Extend it, don't prune it.
 - `just release` compares each Worker's `cf` Build Output with the last release tag and
   deploys the changed artifacts through the recipes below. It tags the commit
   `YYYY.MMDD.HHMMSS` (UTC) with all four digests and pushes the tag after the gates pass.
-  A Worker release never deploys a slot. Every deploy recipe requires a clean checkout
-  of `origin/main`.
+  A Worker release never deploys a slot. Every Worker deploy recipe requires a clean
+  checkout of `origin/main`.
   [Release](docs/operating.md#release) has the details.
 - `just deploy-worker` — `control-ready` (the control database has its schema), lint and type-check, then
   `cf deploy` **then** the smoke suite. A deploy that breaks shape, ranking, or the admin API fails loudly

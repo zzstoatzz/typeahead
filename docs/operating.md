@@ -76,9 +76,9 @@ the slot that was serving. The upgrade is not done until `standby` prints
 
 `just deploy-slot` picks the commit and records it in the image. While the slots
 run different commits it deploys the one the serving slot runs, even when main
-has moved on; once they match, the tip of main. It refuses the serving slot,
-and it refuses to guess when the serving slot reports no commit or one that is
-not on main. `--override-commit <commit of main>` deploys another and prints
+has moved on; once they match, the tip of main. It refuses the serving slot, a
+standby that is already ahead and waiting for its flip, and a serving slot that
+reports no commit or one that is not on main. `--override-commit <commit of main>` deploys another and prints
 what it overrode; `--plan` prints the choice and stops. A flip refuses a slot
 whose image has no commit, or one that is not on main. A failover does not ask.
 
@@ -122,7 +122,9 @@ whose image has no commit, or one that is not on main. A failover does not ask.
    The release is not finished until `standby` prints `"same_commit": true` and
    `"fit": true`. Until then a failover or a rollback goes back to the old code.
    If the new slot has to be given up, flip back and bring the standby to the
-   serving slot's commit the same way. (`same_binary` compares the search engine
+   serving slot's commit with `--override-commit`. The images of December 2026
+   and before report no commit and cannot be matched: give one of those slots a
+   newer commit of main instead. (`same_binary` compares the search engine
    alone, so it says nothing about the store.)
 
 An image that changes `src/moderation.ts` reports a new moderation rules hash.
@@ -586,7 +588,7 @@ just deploy-image-renderer    # renderer, then the image smoke suite
 just deploy-eval-collector    # eval collector; it has no HTTP surface to smoke
 ```
 
-Every deploy recipe runs `just published` first, which refuses anything but a
+Every Worker deploy recipe runs `just published` first, which refuses anything but a
 clean checkout of `origin/main`, then lints and type-checks. Each labels the
 Worker Version with the commit it was built from. Inspect it with
 `bunx cf workers versions list --worker <worker-name>`.

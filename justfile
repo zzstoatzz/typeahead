@@ -215,8 +215,8 @@ deploy-worker-only: published control-ready lint typecheck
     just cf-deploy public
 
 # The slots must end up on one commit: while they differ, the standby takes the
-# one the serving slot runs, and once they match, the tip of main. Extra
-# arguments go to `fly deploy`. It restarts that slot's machine.
+# one the serving slot runs, and once they match, the tip of main. It restarts
+# that slot's machine.
 [doc('the standby, from the commit of main it should run: just deploy-slot typeahead-slot-b')]
 [group('deploy')]
 deploy-slot app *ARGS:
