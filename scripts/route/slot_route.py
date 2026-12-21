@@ -565,7 +565,7 @@ def routed(target, get=http_get):
         if status != 200 or json.loads(raw) != target:
             return 'pending'
         status, headers, _ = get(TRANSPORT + '/search?q=zzstoatzz.io&limit=1')
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return 'pending'
     followed = (
         status == 200

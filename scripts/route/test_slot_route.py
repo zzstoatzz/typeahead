@@ -357,6 +357,22 @@ class Cutover(unittest.TestCase):
         self.assertEqual(world.bucket.record(), before)
         self.assertGreaterEqual(world.clock, route.VERIFY_SECONDS)
 
+    def test_a_transport_that_breaks_off_its_replies_gets_the_prior_record_back(self):
+        world = World()
+        before = world.bucket.record()
+        timing = world.timing()
+
+        def get(url):
+            if url.startswith(route.TRANSPORT + '/') and world.bucket.record() != before:
+                raise http.client.IncompleteRead(b'{')
+            return world.get(url)
+
+        timing['get'] = get
+        with self.assertRaises(route.Refused) as caught:
+            route.cutover(world.bucket, SLOT_A, BINARY, write=True, now=NOW, **timing)
+        self.assertIn('prior record was restored', str(caught.exception))
+        self.assertEqual(world.bucket.record(), before)
+
     def test_a_transport_deployed_before_the_store_origin_gets_the_prior_record_back_at_once(self):
         world = World()
         before = world.bucket.record()
