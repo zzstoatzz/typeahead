@@ -252,7 +252,10 @@ With `--write` the tool stores the admission at
 `control/store-slot-admissions/<sha256>.json`, writes the record only if it
 has not changed since it was read, then asks the transport until it names the
 new slot and a search acknowledges it. If the transport has not followed
-within 60 s the tool puts the old record back and exits 1.
+within 60 s, or the tool is interrupted, it puts the old record back and
+exits 1. A refusal with `written` null means R2 did not say whether the last
+write landed: `curl` the transport's `/route` for the slot that serves before
+doing anything else.
 
 The transport re-reads the record within a second. The public Worker caches
 each answer for 60 seconds, so a query asked in the last minute keeps its old

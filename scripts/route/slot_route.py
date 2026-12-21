@@ -45,6 +45,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -83,6 +84,7 @@ RELAY_CLOCK_SKEW_S = 60
 ACTOR_TOLERANCE_PERCENT = 2
 MAX_BODY = 4 * 1024 * 1024
 VERIFY_SECONDS = 60
+WRITE_TRIES = 3
 
 
 class Refused(Exception):
@@ -508,24 +510,31 @@ def encode_record(record):
 class R2:
     def __init__(self, environ):
         import boto3
+        from botocore.config import Config
 
         missing = [name for name in ('INDEX_R2_ENDPOINT', 'INDEX_R2_BUCKET', 'INDEX_R2_ACCESS_KEY_ID', 'INDEX_R2_SECRET_ACCESS_KEY') if not environ.get(name)]
         if missing:
             raise Refused(f"unset: {', '.join(missing)}")
         self.bucket = environ['INDEX_R2_BUCKET']
-        self.client = boto3.client(
-            's3',
-            endpoint_url=environ['INDEX_R2_ENDPOINT'],
-            region_name='auto',
-            aws_access_key_id=environ['INDEX_R2_ACCESS_KEY_ID'],
-            aws_secret_access_key=environ['INDEX_R2_SECRET_ACCESS_KEY'],
+        # boto3 sends a write again when its answer is lost, and reports the
+        # second one's conflict with the first; `put_record` does its own.
+        self.reads, self.writes = (
+            boto3.client(
+                's3',
+                endpoint_url=environ['INDEX_R2_ENDPOINT'],
+                region_name='auto',
+                aws_access_key_id=environ['INDEX_R2_ACCESS_KEY_ID'],
+                aws_secret_access_key=environ['INDEX_R2_SECRET_ACCESS_KEY'],
+                config=Config(connect_timeout=5, read_timeout=10, retries={'total_max_attempts': attempts}),
+            )
+            for attempts in (3, 1)
         )
 
     def get(self, key):
         from botocore.exceptions import BotoCoreError, ClientError
 
         try:
-            result = self.client.get_object(Bucket=self.bucket, Key=key)
+            result = self.reads.get_object(Bucket=self.bucket, Key=key)
             try:
                 raw = result['Body'].read(MAX_BODY + 1)
             finally:
@@ -545,10 +554,12 @@ class R2:
 
         condition = {'IfNoneMatch': '*'} if if_none_match else {'IfMatch': if_match}
         try:
-            result = self.client.put_object(Bucket=self.bucket, Key=key, Body=body, ContentType='application/json', **condition)
+            result = self.writes.put_object(Bucket=self.bucket, Key=key, Body=body, ContentType='application/json', **condition)
         except ClientError as error:
             if error.response['Error']['Code'] in ('PreconditionFailed', '412'):
                 raise Conflict(key) from None
+            if 400 <= error.response['ResponseMetadata']['HTTPStatusCode'] < 500:
+                raise Refused(f'R2 refused the write: {error}') from error
             raise Unanswered(str(error)) from error
         except BotoCoreError as error:
             raise Unanswered(str(error)) from error
@@ -588,37 +599,73 @@ def routed(target, get=http_get):
 def put_record(store, record, etag):
     """Write the routing record over the one `etag` names.
 
-    boto3 sends a write again when its answer is lost, and the second finds the
-    first already there and conflicts. The record itself says which it was.
+    A write without an answer may have landed, which the record itself shows,
+    so it is read back before the write is tried again. A conflict on the first
+    try is another writer's record, even one with the same bytes.
     """
-    body = encode_record(record)
-    try:
-        return store.put(ROUTE_KEY, body, if_match=etag)
-    except (Conflict, Unanswered):
+    body, unanswered = encode_record(record), None
+    for left in reversed(range(WRITE_TRIES)):
+        try:
+            return store.put(ROUTE_KEY, body, if_match=etag)
+        except Unanswered as error:
+            unanswered = error
+        except Conflict:
+            if unanswered is None:
+                raise
         found = store.get(ROUTE_KEY)
         if found is not None and found[0] == body:
             return found[1]
-        raise
+        if found is None or found[1] != etag or not left:
+            raise unanswered
+
+
+class Held:
+    """Keeps Ctrl-C and SIGTERM waiting while a write is in flight, so that
+    none is left behind without the tool knowing whether it landed."""
+
+    def __init__(self):
+        self.stop = None
+
+    def __enter__(self):
+        self.handlers = {}
+        if threading.current_thread() is threading.main_thread():
+            for number in (signal.SIGINT, signal.SIGTERM):
+                self.handlers[number] = signal.signal(number, self.note)
+        return self
+
+    def __exit__(self, *_):
+        for number, handler in self.handlers.items():
+            signal.signal(number, handler)
+
+    def note(self, number, _):
+        self.stop = KeyboardInterrupt() if number == signal.SIGINT else SystemExit(128 + number)
+
+    def act(self):
+        if self.stop is not None:
+            raise self.stop
 
 
 def restore(store, before, written):
     try:
-        put_record(store, before, written)
+        with Held():
+            put_record(store, before, written)
     except Conflict:
-        raise Refused('the transport did not follow the new record, and the record changed again before it could be restored', written=None) from None
-    except Unanswered as error:
+        raise Refused(f'the record changed again before the prior one could be restored: see {TRANSPORT}/route for the slot that serves', written=None) from None
+    except (Unanswered, Refused) as error:
         raise Refused(f'the new record was not confirmed, and R2 did not confirm restoring the prior one ({error}): see {TRANSPORT}/route for the slot that serves', written=None) from error
 
 
 def switch(store, etag, before, after, *, get=http_get, sleep=time.sleep, clock=time.monotonic):
     """Write `after` over `before`, then put `before` back unless the transport is seen to follow."""
     try:
-        written = put_record(store, after, etag)
+        with Held() as held:
+            written = put_record(store, after, etag)
     except Conflict:
         raise Refused('the routing record changed while this was being decided; nothing was written') from None
     except Unanswered as error:
         raise Refused(f'R2 did not confirm the write ({error}): see {TRANSPORT}/route for the slot that serves', written=None) from error
     try:
+        held.act()
         deadline = clock() + VERIFY_SECONDS
         while (verdict := routed(after['current'], get)) == 'pending' and clock() < deadline:
             sleep(1)
@@ -780,7 +827,7 @@ def main(argv=None, get=http_get, now=None):
         print(json.dumps({'operation': args.command, 'written': refusal.written, 'refused': refusal.reasons}, indent=2))
         return 1
     except Unanswered as error:
-        print(json.dumps({'operation': args.command, 'written': False, 'refused': [f'R2 did not answer: {error}']}, indent=2))
+        print(json.dumps({'operation': args.command, 'written': False, 'refused': [f'R2 could not be read or did not answer: {error}']}, indent=2))
         return 1
     for warning in report.get('warnings', []):
         print('WARNING: ' + warning, file=sys.stderr)

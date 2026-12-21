@@ -4,6 +4,8 @@ import hashlib
 import http.client
 import io
 import json
+import os
+import signal
 import subprocess
 import sys
 import unittest
@@ -129,8 +131,79 @@ class Bucket:
             hook()
         return self.etag(body)
 
+    def unreachable(self):
+        def fail():
+            self.before_route_put = fail
+            raise route.Unanswered('no route to host')
+        self.before_route_put = fail
+
     def record(self):
         return json.loads(self.objects[route.ROUTE_KEY])
+
+
+class BotoCoreError(Exception):
+    pass
+
+
+class ClientError(Exception):
+    def __init__(self, code, status):
+        super().__init__(code)
+        self.response = {'Error': {'Code': code}, 'ResponseMetadata': {'HTTPStatusCode': status}}
+
+
+class R2Errors(unittest.TestCase):
+    def r2(self, error):
+        clients = []
+
+        def client(_, **options):
+            clients.append(Mock(options=options, **{'get_object.side_effect': error, 'put_object.side_effect': error}))
+            return clients[-1]
+
+        modules = {
+            'boto3': Mock(client=client),
+            'botocore': Mock(),
+            'botocore.config': Mock(Config=lambda **options: options),
+            'botocore.exceptions': Mock(BotoCoreError=BotoCoreError, ClientError=ClientError),
+        }
+        mocked = patch.dict(sys.modules, modules)
+        mocked.start()
+        self.addCleanup(mocked.stop)
+        environ = dict.fromkeys(('INDEX_R2_ENDPOINT', 'INDEX_R2_BUCKET', 'INDEX_R2_ACCESS_KEY_ID', 'INDEX_R2_SECRET_ACCESS_KEY'), 'x')
+        return route.R2(environ)
+
+    def test_a_write_is_sent_once(self):
+        r2 = self.r2(None)
+        self.assertEqual(r2.writes.options['config']['retries'], {'total_max_attempts': 1})
+
+    def test_each_failed_write_says_what_is_known(self):
+        for error, raised in (
+            (ClientError('PreconditionFailed', 412), route.Conflict),
+            (ClientError('AccessDenied', 403), route.Refused),
+            (ClientError('InternalError', 500), route.Unanswered),
+            (BotoCoreError('connection closed'), route.Unanswered),
+        ):
+            with self.subTest(error=error), self.assertRaises(raised):
+                self.r2(error).put('k', b'v', if_match='e')
+
+    def test_a_failed_read_is_not_a_missing_object(self):
+        self.assertIsNone(self.r2(ClientError('NoSuchKey', 404)).get('k'))
+        for error in (ClientError('AccessDenied', 403), BotoCoreError('connection closed')):
+            with self.subTest(error=error), self.assertRaises(route.Unanswered):
+                self.r2(error).get('k')
+
+
+class Reports(unittest.TestCase):
+    def rollback(self, error):
+        out = io.StringIO()
+        with patch.object(route, 'R2'), patch.object(route, 'rollback', side_effect=error), contextlib.redirect_stdout(out):
+            status = route.main(['rollback', '--write'])
+        self.assertEqual(status, 1)
+        return json.loads(out.getvalue())
+
+    def test_the_report_says_whether_anything_was_written(self):
+        self.assertIs(self.rollback(route.Refused('no'))['written'], False)
+        self.assertIsNone(self.rollback(route.Refused('unknown', written=None))['written'])
+        self.assertIs(self.rollback(route.Unanswered('no route to host'))['written'], False)
 
 
 class World:
@@ -378,12 +451,80 @@ class Cutover(unittest.TestCase):
         self.assertEqual(world.bucket.record(), before)
 
     def test_a_write_that_landed_without_an_answer_counts(self):
-        for lost in (route.Conflict('sent twice'), route.Unanswered('connection closed')):
-            with self.subTest(lost=lost):
+        world = World()
+        world.bucket.after_route_put = Mock(side_effect=route.Unanswered('connection closed'))
+        report = world.cutover()
+        self.assertTrue(report['written'])
+        self.assertEqual(report['etag'], world.bucket.get(route.ROUTE_KEY)[1])
+        self.assertEqual(world.bucket.record()['current']['origin'], SLOT_A)
+
+    def test_a_write_that_did_not_land_is_tried_again(self):
+        world = World()
+        world.bucket.before_route_put = Mock(side_effect=route.Unanswered('connection refused'))
+        self.assertTrue(world.cutover()['written'])
+        self.assertEqual(world.bucket.record()['current']['origin'], SLOT_A)
+
+    def test_a_write_r2_never_answers_is_not_called_unwritten(self):
+        world = World()
+        before = world.bucket.record()
+        world.bucket.unreachable()
+        with self.assertRaises(route.Refused) as caught:
+            world.cutover()
+        self.assertIsNone(caught.exception.written)
+        self.assertEqual(world.bucket.record(), before)
+
+    def test_another_writers_identical_record_is_not_taken_for_ours(self):
+        world = World()
+        record, etag = route.read_record(world.bucket)
+        after = {**record, 'current': record['previous'] or record['current'], 'previous': None}
+        world.bucket.objects[route.ROUTE_KEY] = route.encode_record(after)
+        with self.assertRaises(route.Refused) as caught:
+            route.switch(world.bucket, etag, record, after, **world.timing())
+        self.assertIn('nothing was written', str(caught.exception))
+        self.assertIs(caught.exception.written, False)
+        self.assertEqual(world.bucket.record(), after)
+
+    def test_a_signal_during_the_write_gets_the_prior_record_back(self):
+        for number, name in ((signal.SIGINT, 'KeyboardInterrupt'), (signal.SIGTERM, 'SystemExit')):
+            with self.subTest(name):
                 world = World()
-                world.bucket.after_route_put = Mock(side_effect=lost)
-                self.assertTrue(world.cutover()['written'])
-                self.assertEqual(world.bucket.record()['current']['origin'], SLOT_A)
+                before = world.bucket.record()
+                handlers = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+                world.bucket.after_route_put = lambda: os.kill(os.getpid(), number)
+                with self.assertRaises(route.Refused) as caught:
+                    world.cutover()
+                self.assertIn(name, str(caught.exception))
+                self.assertEqual(world.bucket.record(), before)
+                self.assertEqual((signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)), handlers)
+
+    def test_a_second_signal_does_not_stop_the_restore(self):
+        world = World()
+        before = world.bucket.record()
+        world.transport_stuck_on = SERVING
+
+        def interrupt_the_restore():
+            world.bucket.before_route_put = lambda: os.kill(os.getpid(), signal.SIGINT)
+
+        world.bucket.after_route_put = interrupt_the_restore
+        with self.assertRaises(route.Refused) as caught:
+            world.cutover()
+        self.assertIn('prior record was restored', str(caught.exception))
+        self.assertEqual(world.bucket.record(), before)
+
+    def test_a_restore_over_another_writers_record_leaves_it(self):
+        world = World()
+        world.transport_stuck_on = SERVING
+        other = b'{"another":"writer"}'
+
+        def write_first():
+            world.bucket.before_route_put = lambda: world.bucket.objects.__setitem__(route.ROUTE_KEY, other)
+
+        world.bucket.after_route_put = write_first
+        with self.assertRaises(route.Refused) as caught:
+            world.cutover()
+        self.assertIn('changed again', str(caught.exception))
+        self.assertIsNone(caught.exception.written)
+        self.assertEqual(world.bucket.objects[route.ROUTE_KEY], other)
 
     def test_a_restore_that_landed_without_an_answer_counts(self):
         world = World()
@@ -391,7 +532,7 @@ class Cutover(unittest.TestCase):
         world.transport_stuck_on = SERVING
 
         def lose_the_next_answer():
-            world.bucket.after_route_put = Mock(side_effect=route.Conflict('sent twice'))
+            world.bucket.after_route_put = Mock(side_effect=route.Unanswered('connection closed'))
 
         world.bucket.after_route_put = lose_the_next_answer
         with self.assertRaises(route.Refused) as caught:
@@ -404,10 +545,7 @@ class Cutover(unittest.TestCase):
         world = World()
         world.transport_stuck_on = SERVING
 
-        def go_away():
-            world.bucket.before_route_put = Mock(side_effect=route.Unanswered('no route to host'))
-
-        world.bucket.after_route_put = go_away
+        world.bucket.after_route_put = world.bucket.unreachable
         with self.assertRaises(route.Refused) as caught:
             world.cutover()
         self.assertIn('did not confirm restoring', str(caught.exception))
