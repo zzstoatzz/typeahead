@@ -3,6 +3,7 @@ import { Miniflare } from "miniflare";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import { z } from "zod";
@@ -59,7 +60,7 @@ test("workerd search forwards acknowledged scopes, separates edge cache and answ
     expect(refusals().slice(0, 3).map(refusal => [refusal.error, refusal.scoped, refusal.tries.length])).toEqual(Array(3).fill(["PdsScopeNotAcknowledged", true, 1]));
     expect(recorded("SearchBudgetExceeded").attempts).toBe(3);
     for (const tried of recorded("SearchBudgetExceeded").tries) expect(tried).toMatchObject({ status: 503, error: "SearchBudgetExceeded", fly_request_id: expect.stringMatching(/^FLY\d+-ewr$/) });
-    expect(recorded("SearchTimeout").tries).toMatchObject([{ status: null, error: "SearchTimeout", fly_request_id: null }]);
+    expect(recorded("SearchTimeout").tries).toMatchObject(Array(2).fill({ status: null, error: "SearchTimeout", fly_request_id: null }));
     expect(recorded("SearchTimeout").tries[0].ms).toBeGreaterThan(2900);
     expect(recorded("InvalidBackendResponse").tries).toMatchObject([{ status: 200, error: null }]);
     // the queries are in none of them
@@ -114,4 +115,52 @@ test("workerd search forwards acknowledged scopes, separates edge cache and answ
     expect((await db.prepare("SELECT sum(total_ms) AS ms FROM metrics").first<{ ms: number }>())!.ms).toBeGreaterThan(2500);
     expect(totals.attributed).toBe(totals.searches);
   } finally { await mf.dispose(); await rm(directory, { recursive: true, force: true }); }
+}, 30000);
+
+test("a stalled connection is left for another one inside the budget", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "typeahead-search-stall-"));
+  const entry = join(directory, "worker.ts");
+  const owner = new URL("./search.ts", import.meta.url).pathname;
+  await writeFile(entry, `import {handleSearch} from ${JSON.stringify(owner)}; export default {fetch(r,env,ctx){return handleSearch(r,env,ctx)}}`);
+  const built = await Bun.build({ entrypoints: [entry], target: "browser" });
+  if (!built.success) throw new Error(built.logs.join("\n"));
+  const asks: { q: string | null; port: number | undefined; closed: boolean }[] = [];
+  let stalled: number | undefined;
+  const backend = createServer((request, response) => {
+    const q = new URL(request.url ?? "/", "http://backend.test").searchParams.get("q");
+    const ask = { q, port: request.socket.remotePort, closed: false };
+    asks.push(ask);
+    response.on("close", () => { ask.closed = !response.writableEnded; });
+    if (q === "stall") stalled ??= ask.port;
+    if (ask.port === stalled) return;
+    setTimeout(() => {
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify({ actors: [{ did: "did:plc:fixture", handle: "fixture.test" }] }));
+    }, q === "slow" ? 1700 : 0);
+  });
+  await new Promise<void>(resolve => backend.listen(0, "127.0.0.1", resolve));
+  const address = z.object({ port: z.number() }).parse(backend.address());
+  const mf = new Miniflare({ modules: true, script: await built.outputs[0].text(), compatibilityDate: "2026-10-29", d1Databases: ["STATS_DB"], bindings: { SEARCH_BACKEND_URL: `http://127.0.0.1:${address.port}`, STATS_WINDOW_MS: "0" } });
+  try {
+    const request = async (q: string) => {
+      const started = Date.now();
+      const response = await mf.dispatchFetch(`https://public.test/xrpc/tech.waow.typeahead.searchActors?q=${q}`);
+      await response.text();
+      return { status: response.status, ms: Date.now() - started, asks: asks.filter(ask => ask.q === q) };
+    };
+    const warm = await request("warm");
+    expect(warm).toMatchObject({ status: 200, asks: [{ q: "warm" }] });
+    const stall = await request("stall");
+    expect(stall.status).toBe(200);
+    expect(stall.ms).toBeLessThan(2500);
+    expect(stall.asks.map(ask => ask.port === stalled)).toEqual([true, false]);
+    // the first ask went out on the connection kept open from the search before
+    expect(stalled).toBe(warm.asks[0].port);
+    for (let attempt = 0; attempt < 50 && !stall.asks[0].closed; attempt++) await Bun.sleep(20);
+    expect(stall.asks[0].closed).toBe(true);
+    const slow = await request("slow");
+    expect(slow.status).toBe(200);
+    expect(slow.ms).toBeLessThan(2400);
+    expect(slow.asks).toHaveLength(2);
+  } finally { await mf.dispose(); backend.closeAllConnections(); backend.close(); await rm(directory, { recursive: true, force: true }); }
 }, 30000);

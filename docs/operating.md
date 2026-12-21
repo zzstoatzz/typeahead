@@ -842,8 +842,10 @@ index no longer drops them.
 
 ## When search is down
 
-When the serving slot fails, times out or answers badly, the Worker retries it
-up to three times within a 3 second budget, then answers 503
+When the serving slot fails or answers badly, the Worker asks it up to three
+times within a 3 second budget. A first ask with no answer after 1,350 ms is
+left running beside a second one, on another connection, and the first answer
+is used. If none comes the Worker answers 503
 `SearchUnavailable` with the engine's error as `cause` (`PdsScopeUnavailable`
 for searches with a `pds` filter). Those answers are not cached. Search never
 asks Bluesky by itself: each `search.unavailable` span is an outage to fix.
