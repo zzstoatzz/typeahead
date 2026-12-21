@@ -472,6 +472,24 @@ def plan_rollback(record, admission, prior_slot):
     return prior
 
 
+def rollback_warnings(prior_slot):
+    """What an operator should know about the image a rollback returns to. None of it stops one."""
+    warnings = []
+    commit = image_commit(prior_slot)
+    if commit is None:
+        warnings.append('the slot does not report the commit its image was built from, so it may not be on main')
+    else:
+        try:
+            if not commit_on_main(commit):
+                warnings.append(f'the slot runs {commit}, which is not on main')
+        except Refused as refusal:
+            warnings.append(f"could not tell whether {commit} is on main: {'; '.join(refusal.reasons)}")
+    # /index/status reports mapped_files since the engine forgets closed files
+    if 'mapped_files' not in prior_slot['status']['body']:
+        warnings.append('the slot runs an engine that leaks about 3.5 KB a commit until its machine is out of memory; upgrade it soon')
+    return warnings
+
+
 def encode_record(record):
     return json.dumps(record, separators=(',', ':')).encode()
 
@@ -602,8 +620,9 @@ def rollback(store, *, write, get=http_get, **timing):
     admission = json.loads(found[0])
     if record.get('previous') is None:
         raise Refused('the routing record has no previous slot to return to')
-    prior = plan_rollback(record, admission, observe(record['previous']['origin'], get))
-    report = {'operation': 'rollback', 'written': False, 'expected_etag': etag, 'route': prior}
+    prior_slot = observe(record['previous']['origin'], get)
+    prior = plan_rollback(record, admission, prior_slot)
+    report = {'operation': 'rollback', 'written': False, 'warnings': rollback_warnings(prior_slot), 'expected_etag': etag, 'route': prior}
     if not write:
         return report
     report['etag'] = switch(store, etag, record, prior, get=get, **timing)
@@ -717,6 +736,8 @@ def main(argv=None, get=http_get, now=None):
     except Refused as refusal:
         print(json.dumps({'operation': args.command, 'written': False, 'refused': refusal.reasons}, indent=2))
         return 1
+    for warning in report.get('warnings', []):
+        print('WARNING: ' + warning, file=sys.stderr)
     print(json.dumps(report, indent=2))
     return 0 if report.get('fit', True) else 1
 

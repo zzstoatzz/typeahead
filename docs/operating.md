@@ -263,7 +263,9 @@ when the last flip was written.
 A rollback restores the whole record the last flip replaced, from that flip's
 stored admission. It checks only that the slot it returns to is ready and
 still has the build and binary the record names. It does not compare the two
-slots, so it works when the serving slot is broken. When there is time, a
+slots, so it works when the serving slot is broken. It warns, and does not
+stop, when that slot's image is not from a commit on main or its engine still
+has the leak that filled the slots in December. When there is time, a
 [flip](#flip-the-route) to the other slot checks everything.
 
 A rollback is refused, with the record unchanged, when `previous` names a slot

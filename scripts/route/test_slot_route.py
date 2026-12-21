@@ -6,6 +6,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -37,7 +38,7 @@ PREVIOUS = target(SLOT_A, 'b1794333857-cp-bootstrap', BINARY, admission='a' * 64
 def status(build_id, binary, cursor, **changed):
     value = {
         'engine': 'tantivy', 'build_id': build_id, 'format': route.FORMAT, 'binary_sha256': binary,
-        'statistics_version': 1, 'commit': COMMIT,
+        'statistics_version': 1, 'commit': COMMIT, 'mapped_files': {'search': 40, 'writer': 0},
         'retrieval_strategy': 'global-merge', 'ready': True, 'full_source': True, 'import_complete': True,
         'expiry_coverage_ready': True, 'normalize_version': 'v2-cjk-bigram', 'plan_version': 'complete-prefix-groups-v1',
         'pds_scope_version': 1, 'pds_scope_policy': 'all-recorded-canonical-hosts',
@@ -384,6 +385,26 @@ class Rollback(unittest.TestCase):
         world = World()
         world.cutover()
         return world
+
+    def test_rollback_warns_about_an_old_image_and_still_goes(self):
+        self.assertEqual(self.routed_world().rollback(write=False)['warnings'], [])
+        old = store_b_status(commit='d' * 40)
+        del old['mapped_files']
+        for body, fragments in ((old, ['not on main', 'leaks']), (store_b_status(commit=None), ['does not report the commit'])):
+            world = self.routed_world()
+            world.slots[SLOT_B] = Slot(body)
+            report = world.rollback()
+            self.assertTrue(report['written'])
+            self.assertEqual(len(report['warnings']), len(fragments))
+            for fragment, warning in zip(fragments, report['warnings']):
+                self.assertIn(fragment, warning)
+
+    def test_rollback_goes_when_main_cannot_be_fetched(self):
+        world = self.routed_world()
+        with patch.object(route, 'commit_on_main', side_effect=route.Refused('no network')):
+            report = world.rollback()
+        self.assertTrue(report['written'])
+        self.assertIn('no network', report['warnings'][0])
 
     def test_rollback_needs_no_healthy_store_slot(self):
         world = self.routed_world()
