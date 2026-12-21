@@ -5,6 +5,7 @@ when:
     paths:
       - "scripts/*.py"
       - "scripts/route/**"
+      - "deploy/slot/fly.toml"
       - ".tangled/workflows/route-tools.yml"
 engine: microvm
 image: nixos

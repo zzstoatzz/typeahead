@@ -4,6 +4,7 @@ import io
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import deploy_slot
@@ -100,6 +101,14 @@ class Deploy(unittest.TestCase):
             self.assertEqual(args[args.index('-a') + 1], 'typeahead-slot-b')
             self.assertEqual(args[args.index('--config') + 1], args[2] + '/deploy/slot/fly.toml')
         self.assertEqual(deploy_slot.git('worktree', 'list'), self.before)
+
+    def test_a_commit_without_the_source_name_is_deployed_with_it(self):
+        def fly(args, check):
+            config = Path(args[args.index('--config') + 1])
+            config.write_text(''.join(line for line in config.read_text().splitlines(True) if 'INDEX_SOURCE_ID' not in line))
+            self.fly(args, check)
+        self.deploy(SLOT_A, fly)
+        self.assertIn('INDEX_SOURCE_ID=typeahead-slot-a-store', self.calls[1][0])
 
     def test_a_slot_that_took_the_route_during_the_build_is_left_alone(self):
         with self.assertRaises(route.Refused):
