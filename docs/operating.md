@@ -656,7 +656,21 @@ Migrations are in `migrations/stats-d1`; apply a new one with
 `bunx cf d1 migrations apply "$STATS_DB_ID" --dir migrations/stats-d1` before deploying
 the Worker that reads it. Worker logs are in Cloudflare's
 Workers Logs for `typeahead`: `worker_request_timing` per request,
-`cron_done` and `cron_step_failed` per cron run.
+`cron_done` and `cron_step_failed` per cron run. Logs keep every request, while
+traces keep one in twenty.
+
+Each search the Worker answers with a 503 logs `search_response_timing` with
+`status` 503: the reason in `error`, the Cloudflare location in `ingress_colo`,
+and in `tries` the time, status, reason and `fly_request_id` of each attempt. An
+attempt without a `status` had no answer. The end of a `fly_request_id` is the
+Fly edge that took it. To list the last hour's:
+
+```sh
+bunx cf o11y telemetry query --query-id tmp --view events --limit 100 \
+  --timeframe-from $(( ($(date +%s) - 3600) * 1000 )) --timeframe-to $(( $(date +%s) * 1000 )) \
+  --parameters-filters '[{"key":"event","operation":"eq","type":"string","value":"search_response_timing"},{"key":"status","operation":"eq","type":"number","value":503}]' \
+  | jq -c '.events.events[].source | {error, ingress_colo, search_ms, tries}'
+```
 
 Every response carries `Server-Timing` with `worker`, and for searches
 `search`, `cache` and `origin`. Compare a client's time after TLS with

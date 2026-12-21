@@ -15,6 +15,9 @@ const MAX_ATTEMPTS = 3;
 const RETRY_PAUSE_MS = 60;
 const RETRY_FLOOR_MS = 400;
 
+type Try = { ms: number; status: number | null; error: string | null; fly_request_id: string | null };
+type BackendRefusal = { outcome?: "backend_error"; backend_status?: number | null; backend_strategy?: string; backend_route_class?: string; cache_ms?: number };
+
 const EngineError = z.object({ error: z.string().regex(/^[A-Za-z][\w .:-]{0,79}$/) });
 
 function engineError(body: string): string {
@@ -92,10 +95,19 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
   const { pds, preference } = scope;
   const scoped = Boolean(pds || preference);
   const unavailable = () => json({ error: "PdsScopeUnavailable", message: "PDS-scoped search is unavailable" }, 503);
-  if (scoped && (env.PDS_SEARCH_DISABLED === "1" || env.EMERGENCY_PROXY_BSKY || !env.SEARCH_BACKEND_URL)) return unavailable();
+  const ingressColo = request.cf?.colo ?? "unknown";
+  const t0 = Date.now();
+  // Every 503 leaves this line: the logs keep all requests, the traces one in twenty.
+  const tries: Try[] = [];
+  const logUnavailable = (error: string, backend: BackendRefusal = {}) =>
+    console.log(JSON.stringify({ event: "search_response_timing", outcome: "refused", status: 503, error, scoped, ingress_colo: ingressColo,
+      search_ms: Date.now() - t0, attempts: tries.length, tries, ...backend }));
+  if (scoped && (env.PDS_SEARCH_DISABLED === "1" || env.EMERGENCY_PROXY_BSKY || !env.SEARCH_BACKEND_URL)) {
+    logUnavailable("PdsScopeDisabled");
+    return unavailable();
+  }
 
   const limit = limitParam;
-  const t0 = Date.now();
   const term = sanitize(q);
   // counted once, however the search is answered
   const counted = (answeredBy: "engine" | "cache") =>
@@ -111,17 +123,19 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
   }
   if (!env.SEARCH_BACKEND_URL) {
     counted("engine");
+    logUnavailable("SearchBackendUnconfigured");
     return json({ error: "SearchUnavailable", message: "Search is unavailable", cause: "SearchBackendUnconfigured" }, 503, { "Cache-Control": "no-store" });
   }
-
-  const ingressColo = request.cf?.colo ?? "unknown";
 
   // cache API — edge cache for hot queries
   // hostname must belong to this zone so the CF zone-purge API can target it
   const host = new URL(request.url).host;
   let cacheGeneration: string;
   try { cacheGeneration = searchCacheGeneration(env.SEARCH_CACHE_GENERATION); }
-  catch { return json({ error: "SearchConfigurationUnavailable" }, 503); }
+  catch {
+    logUnavailable("SearchConfigurationUnavailable");
+    return json({ error: "SearchConfigurationUnavailable" }, 503);
+  }
   const cacheKey = new Request(
     searchCacheUrl(host, term, limit, scope, cacheGeneration),
     request
@@ -140,16 +154,13 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
 
   let backendStrategy: "retained" | "proof" | "unknown" = "unknown";
   let backendRouteClass: "routed" | "direct" | "other" = "other";
-  let attempts = 0;
   const failed = (status: number | null, error: string) => trace(ctx.tracing, "search.unavailable", failure => {
     for (const s of [span, failure]) {
       s?.setAttribute("typeahead.search_failure", error);
       s?.setAttribute("typeahead.backend_status", status ?? 0);
-      s?.setAttribute("typeahead.backend_attempts", attempts);
+      s?.setAttribute("typeahead.backend_attempts", tries.length);
     }
-    console.log(JSON.stringify({ event: "search_response_timing", outcome: "backend_error", status: 503,
-      backend_status: status, error, attempts, backend_strategy: backendStrategy, backend_route_class: backendRouteClass,
-      ingress_colo: ingressColo, search_ms: Date.now() - t0, cache_ms: cacheMs }));
+    logUnavailable(error, { outcome: "backend_error", backend_status: status, backend_strategy: backendStrategy, backend_route_class: backendRouteClass, cache_ms: cacheMs });
     if (scoped) return unavailable();
     return json({ error: "SearchUnavailable", message: "Search is unavailable", cause: error }, 503, { "Cache-Control": "no-store" });
   });
@@ -164,25 +175,32 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
     const deadline = backendStart + SEARCH_BUDGET_MS;
     let backendRes: Response;
     while (true) {
-      attempts++;
+      const tryStart = Date.now();
       let status: number | null = null;
+      let flyRequestId: string | null = null;
       let error: string;
       try {
         const init = { signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())), headers: { "X-Typeahead-Request-Id": requestId } };
         const res = await trace(ctx.tracing, "search.transport.headers", () => env.SEARCH_TRANSPORT
           ? env.SEARCH_TRANSPORT.fetch(backendUrl, init)
           : fetch(backendUrl, init));
-        if (res.ok || res.status === 400) { backendRes = res; break; }
         status = res.status;
+        flyRequestId = res.headers.get("fly-request-id");
+        if (res.ok || res.status === 400) {
+          tries.push({ ms: Date.now() - tryStart, status, error: null, fly_request_id: flyRequestId });
+          backendRes = res;
+          break;
+        }
         error = engineError(await res.text().catch(() => ""));
       } catch (e: unknown) {
         error = e instanceof Error && e.name === "TimeoutError" ? "SearchTimeout" : "SearchBackendUnreachable";
       }
-      const pause = RETRY_PAUSE_MS * attempts * (0.5 + Math.random());
-      if (attempts >= MAX_ATTEMPTS || deadline - Date.now() - pause < RETRY_FLOOR_MS) return failed(status, error);
+      tries.push({ ms: Date.now() - tryStart, status, error, fly_request_id: flyRequestId });
+      const pause = RETRY_PAUSE_MS * tries.length * (0.5 + Math.random());
+      if (tries.length >= MAX_ATTEMPTS || deadline - Date.now() - pause < RETRY_FLOOR_MS) return failed(status, error);
       await new Promise(resolve => setTimeout(resolve, pause));
     }
-    span?.setAttribute("typeahead.backend_attempts", attempts);
+    span?.setAttribute("typeahead.backend_attempts", tries.length);
     backendStrategy = backendRes.headers.get("X-Typeahead-Route-Strategy") === "proof" ? "proof" : "retained";
     if (backendRes.status === 400) {
       await backendRes.body?.cancel().catch(() => {});
@@ -190,6 +208,7 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
     }
     if (scoped && !scopeAcknowledged(scope, backendRes.headers)) {
       await backendRes.body?.cancel().catch(() => {});
+      logUnavailable("PdsScopeNotAcknowledged", { backend_status: backendRes.status });
       return unavailable();
     }
     const headersMs = Date.now() - backendStart;
@@ -216,7 +235,7 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
     const timing = backendRes.headers.get("Server-Timing") ?? "";
     const routeMs = /transport_route;dur=([0-9.]+)/.exec(timing);
     const originMs = /transport_origin_headers;dur=([0-9.]+)/.exec(timing);
-    console.log(JSON.stringify({ event: "search_response_timing", outcome: "ok", status: 200, attempts,
+    console.log(JSON.stringify({ event: "search_response_timing", outcome: "ok", status: 200, attempts: tries.length,
       backend_strategy: backendStrategy, backend_route_class: backendRouteClass, ingress_colo: ingressColo,
       search_ms: elapsedMs, cache_ms: cacheMs, backend_headers_ms: headersMs, backend_ms: backendMs,
       transport_route_ms: routeMs ? Number(routeMs[1]) : null,

@@ -3,7 +3,15 @@ import { Miniflare } from "miniflare";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
+import type { Readable } from "node:stream";
 import { z } from "zod";
+
+const Refusal = z.object({
+  event: z.literal("search_response_timing"), status: z.literal(503), error: z.string(), scoped: z.boolean(),
+  ingress_colo: z.string(), search_ms: z.number(), attempts: z.number(),
+  tries: z.array(z.object({ ms: z.number(), status: z.number().nullable(), error: z.string().nullable(), fly_request_id: z.string().nullable() })),
+}).passthrough();
 
 test("workerd search forwards acknowledged scopes, separates edge cache and answers its own failures", async () => {
   const directory = await mkdtemp(join(tmpdir(), "typeahead-search-contract-"));
@@ -12,9 +20,13 @@ test("workerd search forwards acknowledged scopes, separates edge cache and answ
   await writeFile(entry, `import {handleSearch} from ${JSON.stringify(owner)}; export default {fetch(r,env,ctx){return handleSearch(r,env,ctx)}}`);
   const built = await Bun.build({ entrypoints: [entry], target: "browser" });
   if (!built.success) throw new Error(built.logs.join("\n"));
-  const mf = new Miniflare({ workers: [
+  const lines: string[] = [];
+  const mf = new Miniflare({ handleRuntimeStdio(stdout: Readable, stderr: Readable) {
+    createInterface(stdout).on("line", line => lines.push(line));
+    createInterface(stderr).on("line", line => lines.push(line));
+  }, workers: [
     { name: "public", modules: true, script: await built.outputs[0].text(), compatibilityDate: "2026-10-29", d1Databases: ["STATS_DB"], bindings: { SEARCH_BACKEND_URL: "https://backend.test", STATS_WINDOW_MS: "0" }, serviceBindings: { SEARCH_TRANSPORT: "engine" }, outboundService: "bluesky" },
-    { name: "engine", modules: true, script: `let calls=0,flaky=0;export default {async fetch(r){calls++;const p=new URL(r.url).searchParams;const q=p.get('q');if(q==='slow')await new Promise(resolve=>setTimeout(resolve,10000));if(q==='flaky'&&flaky++===0)return Response.json({error:'down'},{status:503});if(q==='bad')return Response.json({error:'internal details not public'},{status:400});if(q==='leaky')return Response.json({error:'panicked at src/engine.rs:12 /data/secret'},{status:500});if(q==='down')return Response.json({error:'SearchBudgetExceeded'},{status:503});if(q==='empty')return Response.json({actors:[]});if(q==='identity')return Response.json({actors:[{did:'did:plc:invalid',handle:'handle.invalid'},{did:'did:plc:visible',handle:'visible.test'}]});if(q==='broken')return new Response('badjson');if(q==='missing')return Response.json({error:'not-an-actors-envelope'});if(q==='duplicate')return Response.json({actors:[{did:'did:plc:duplicate',handle:'a.test'},{did:'did:plc:duplicate',handle:'b.test'}]});const h=new Headers({'Content-Type':'application/json','Server-Timing':'engine;dur=1.25, transport_total;dur=4, transport_route;dur=2, secret;dur=9'});if(q!=='legacy'){if(p.has('pds'))h.set('X-Typeahead-Pds',p.get('pds'));if(p.has('prefer_pds')){h.set('X-Typeahead-Prefer-Pds',p.get('prefer_pds'));h.set('X-Typeahead-Preference',p.get('preference'));if(p.has('boost')){const b=new DataView(new ArrayBuffer(4));b.setFloat32(0,Number(p.get('boost')));h.set('X-Typeahead-Boost',q==='badack'?'00000000':b.getUint32(0).toString(16).padStart(8,'0'));}}}return new Response(JSON.stringify({actors:[{did:'did:plc:fixture',handle:'fixture.test',displayName:JSON.stringify({q,limit:p.get('limit'),pds:p.get('pds'),preferred:p.get('prefer_pds'),mode:p.get('preference'),boost:p.get('boost'),calls})}]}),{headers:h});}}` },
+    { name: "engine", modules: true, script: `let calls=0,flaky=0;export default {async fetch(r){calls++;const p=new URL(r.url).searchParams;const q=p.get('q');if(q==='slow')await new Promise(resolve=>setTimeout(resolve,10000));if(q==='flaky'&&flaky++===0)return Response.json({error:'down'},{status:503});if(q==='bad')return Response.json({error:'internal details not public'},{status:400});if(q==='leaky')return Response.json({error:'panicked at src/engine.rs:12 /data/secret'},{status:500});if(q==='down')return Response.json({error:'SearchBudgetExceeded'},{status:503,headers:{'fly-request-id':'FLY'+calls+'-ewr'}});if(q==='empty')return Response.json({actors:[]});if(q==='identity')return Response.json({actors:[{did:'did:plc:invalid',handle:'handle.invalid'},{did:'did:plc:visible',handle:'visible.test'}]});if(q==='broken')return new Response('badjson');if(q==='missing')return Response.json({error:'not-an-actors-envelope'});if(q==='duplicate')return Response.json({actors:[{did:'did:plc:duplicate',handle:'a.test'},{did:'did:plc:duplicate',handle:'b.test'}]});const h=new Headers({'Content-Type':'application/json','Server-Timing':'engine;dur=1.25, transport_total;dur=4, transport_route;dur=2, secret;dur=9'});if(q!=='legacy'){if(p.has('pds'))h.set('X-Typeahead-Pds',p.get('pds'));if(p.has('prefer_pds')){h.set('X-Typeahead-Prefer-Pds',p.get('prefer_pds'));h.set('X-Typeahead-Preference',p.get('preference'));if(p.has('boost')){const b=new DataView(new ArrayBuffer(4));b.setFloat32(0,Number(p.get('boost')));h.set('X-Typeahead-Boost',q==='badack'?'00000000':b.getUint32(0).toString(16).padStart(8,'0'));}}}return new Response(JSON.stringify({actors:[{did:'did:plc:fixture',handle:'fixture.test',displayName:JSON.stringify({q,limit:p.get('limit'),pds:p.get('pds'),preferred:p.get('prefer_pds'),mode:p.get('preference'),boost:p.get('boost'),calls})}]}),{headers:h});}}` },
     { name: "bluesky", modules: true, script: `export default {fetch(r){return Response.json({actors:[{did:'did:plc:fallback',handle:'fallback.test'}]});}}` },
   ] });
   try {
@@ -36,6 +48,22 @@ test("workerd search forwards acknowledged scopes, separates edge cache and answ
       expect(response.headers.get("Cache-Control")).toBe("no-store");
       expect(await response.json()).toEqual({ error: "SearchUnavailable", message: "Search is unavailable", cause });
     }
+    const refusals = () => lines.flatMap(line => {
+      try { const parsed = Refusal.safeParse(JSON.parse(line)); return parsed.success ? [parsed.data] : []; }
+      catch { return []; }
+    });
+    const expected = 3 + Object.keys(failures).length;
+    for (let attempt = 0; attempt < 100 && refusals().length < expected; attempt++) await Bun.sleep(20);
+    expect(refusals()).toHaveLength(expected);
+    const recorded = (error: string) => refusals().find(refusal => refusal.error === error)!;
+    expect(refusals().slice(0, 3).map(refusal => [refusal.error, refusal.scoped, refusal.tries.length])).toEqual(Array(3).fill(["PdsScopeNotAcknowledged", true, 1]));
+    expect(recorded("SearchBudgetExceeded").attempts).toBe(3);
+    for (const tried of recorded("SearchBudgetExceeded").tries) expect(tried).toMatchObject({ status: 503, error: "SearchBudgetExceeded", fly_request_id: expect.stringMatching(/^FLY\d+-ewr$/) });
+    expect(recorded("SearchTimeout").tries).toMatchObject([{ status: null, error: "SearchTimeout", fly_request_id: null }]);
+    expect(recorded("SearchTimeout").tries[0].ms).toBeGreaterThan(2900);
+    expect(recorded("InvalidBackendResponse").tries).toMatchObject([{ status: 200, error: null }]);
+    // the queries are in none of them
+    for (const refusal of refusals()) expect(JSON.stringify(refusal)).not.toMatch(/leaky|badack|legacy|acme|panicked/);
     const scopedFailure = await request("q=down&pds=acme.test");
     expect(scopedFailure.status).toBe(503);
     expect(await scopedFailure.json()).toMatchObject({ error: "PdsScopeUnavailable" });
