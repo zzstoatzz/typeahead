@@ -38,6 +38,7 @@ INDEX_R2_ACCESS_KEY_ID and INDEX_R2_SECRET_ACCESS_KEY.
 """
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -59,6 +60,7 @@ BUILD = re.compile(r'b[0-9]{10}-[A-Za-z0-9_-]+')
 DIGEST = re.compile(r'[a-f0-9]{64}')
 COMMIT = re.compile(r'[a-f0-9]{40}')
 STRATEGIES = ('per-segment', 'global-merge')
+FETCH_TIMEOUT_S = 10
 TARGET_FIELDS = ('engine', 'origin', 'build_id', 'format', 'admission_sha256', 'binary_sha256', 'retrieval_strategy')
 IDENTITY_HEADERS = {
     'build_id': 'x-typeahead-build',
@@ -159,7 +161,7 @@ def observe(origin, get=http_get):
             if not isinstance(body, dict):
                 raise ValueError('body is not a JSON object')
             seen[name] = {'http': status, 'headers': headers, 'body': body}
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, http.client.HTTPException) as error:
             seen[name] = {'http': None, 'headers': {}, 'body': {}, 'error': f'{type(error).__name__}: {error}'}
     return seen
 
@@ -219,10 +221,13 @@ def commit_on_main(commit):
     """Whether `commit` is on origin/main, fetched now."""
     repository = Path(__file__).resolve().parents[2]
     git = ['git', '-C', str(repository)]
-    fetched = subprocess.run([*git, 'fetch', '--quiet', 'origin', 'main'], capture_output=True, text=True)
-    if fetched.returncode != 0:
-        raise Refused(f'could not fetch origin/main to check the image commit: {fetched.stderr.strip()}')
-    return subprocess.run([*git, 'merge-base', '--is-ancestor', commit, 'FETCH_HEAD'], capture_output=True).returncode == 0
+    try:
+        fetched = subprocess.run([*git, 'fetch', '--quiet', 'origin', 'main'], capture_output=True, text=True, timeout=FETCH_TIMEOUT_S)
+        if fetched.returncode != 0:
+            raise Refused(f'could not fetch origin/main to check the image commit: {fetched.stderr.strip()}')
+        return subprocess.run([*git, 'merge-base', '--is-ancestor', commit, 'FETCH_HEAD'], capture_output=True).returncode == 0
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Refused(f'could not fetch origin/main to check the image commit: {error}') from error
 
 
 def admit(candidate_origin, candidate, serving_target, serving, binary_sha256, now, serving_unhealthy=False, rules_sha256=None, actor_count=None, plan_version=None):

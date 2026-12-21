@@ -1,8 +1,10 @@
 import contextlib
 import copy
 import hashlib
+import http.client
 import io
 import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -19,6 +21,7 @@ DESTROYED = 'https://typeahead-tantivy-a.fly.dev'
 BINARY = '4' * 64
 RULES = '3' * 64
 COMMIT = 'c' * 40
+real_commit_on_main = route.commit_on_main
 route.commit_on_main = lambda commit: commit == COMMIT
 POLICY = '1' * 64
 
@@ -405,6 +408,21 @@ class Rollback(unittest.TestCase):
             report = world.rollback()
         self.assertTrue(report['written'])
         self.assertIn('no network', report['warnings'][0])
+
+    def test_rollback_goes_when_git_hangs_or_is_missing(self):
+        hangs = subprocess.TimeoutExpired('git', route.FETCH_TIMEOUT_S)
+        for failure in (hangs, FileNotFoundError('git')):
+            world = self.routed_world()
+            with patch.object(route, 'commit_on_main', real_commit_on_main), patch.object(route.subprocess, 'run', side_effect=failure) as run:
+                report = world.rollback()
+            self.assertEqual(run.call_args.kwargs['timeout'], route.FETCH_TIMEOUT_S)
+            self.assertTrue(report['written'])
+            self.assertIn('could not fetch', report['warnings'][0])
+
+    def test_a_garbled_reply_is_recorded_and_not_raised(self):
+        def get(url):
+            raise http.client.BadStatusLine('garbage')
+        self.assertIsNone(route.observe(SLOT_A, get)['status']['http'])
 
     def test_rollback_needs_no_healthy_store_slot(self):
         world = self.routed_world()
