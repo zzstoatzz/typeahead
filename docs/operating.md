@@ -790,6 +790,17 @@ memory the engine holds. `malloc_free_bytes` is memory it freed and malloc
 kept, in `malloc_free_chunks` pieces. `sample_us` is what the count cost, which
 grows with the number of pieces; malloc's locks are held for part of it.
 
+`mapped_files`, on the same line and beside `memory` in `/index/status`, is how
+many index files the engine had open when it last applied a batch, once it had
+dropped its records of closed ones: `search` is up to seven for each segment,
+more while a search still reads replaced segments, and `writer` is what running
+merges read, often 0. A `search` that keeps climbing while `segments` stays
+level means something holds on to replaced segments. Tantivy never drops the
+record of a closed file by itself, about 3.5 KB a commit, so
+`malloc_in_use_bytes` and `malloc_mapped_bytes` climbing for days while
+`mapped_files` stays level means some path that installs a new generation of the
+index no longer drops them.
+
 ## When search is down
 
 When the serving slot fails, times out or answers badly, the Worker retries it

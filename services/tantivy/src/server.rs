@@ -469,6 +469,7 @@ async fn status(State(app): State<App>) -> Response {
         json!(g.metadata.pds_missing_actor_count + g.metadata.pds_invalid_actor_count);
     value["prefix_count"] = Value::Null;
     value["memory"] = json!(crate::memory::latest());
+    value["mapped_files"] = json!(app.engine.mapped_files());
     value["refused"] = refusal_counts(refusals());
     value["expiry_coverage_ready"] = json!(g.metadata.expiry_coverage.as_ref().is_some_and(
         |coverage| coverage.ready(
@@ -738,7 +739,8 @@ pub async fn serve(
         "{}",
         json!({"event":"listening","address":listen,"ready":app.engine.ready()})
     );
-    crate::memory::report();
+    let engine = app.engine.clone();
+    crate::memory::report(move || engine.mapped_files());
     tokio::spawn(log_refusals());
     if let Some(admin) = admin {
         if app.admin_secret.is_some() {

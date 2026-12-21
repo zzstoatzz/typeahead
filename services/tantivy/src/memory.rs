@@ -3,6 +3,7 @@
 //! chunks to answer, so no request ever takes a sample: `latest` is the one
 //! last taken.
 
+use crate::engine::MappedFiles;
 use serde::Serialize;
 use std::{sync::Mutex, thread, time::Duration};
 
@@ -61,12 +62,13 @@ pub fn bound() {
 pub fn bound() {}
 
 /// Samples for as long as the process runs, first handing the free pages of
-/// every arena back to the system. Does nothing off glibc.
-pub fn report() {
+/// every arena back to the system. `mapped_files` is asked for each line.
+/// Does nothing off glibc.
+pub fn report(mapped_files: impl Fn() -> MappedFiles + Send + 'static) {
     if sample().is_none() {
         return;
     }
-    let spawned = thread::Builder::new().name("memory".into()).spawn(|| {
+    let spawned = thread::Builder::new().name("memory".into()).spawn(move || {
         loop {
             #[cfg(all(target_os = "linux", target_env = "gnu"))]
             // SAFETY: malloc_trim takes a plain integer.
@@ -76,6 +78,7 @@ pub fn report() {
             if let Some(taken) = sample() {
                 let mut line = serde_json::to_value(&taken).unwrap_or_default();
                 line["event"] = "memory".into();
+                line["mapped_files"] = serde_json::json!(mapped_files());
                 eprintln!("{line}");
                 *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(taken);
             }

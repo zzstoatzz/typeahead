@@ -140,7 +140,9 @@ Public GET routes:
 - `/ready`: readiness status
 - `/index/status` and `/index-status`: committed generation/source/cursor
   metadata, and `memory`, the last sample of what the process holds (null off
-  Linux with glibc). It is taken once a minute, never by a request
+  Linux with glibc). It is taken once a minute, never by a request. With it,
+  `mapped_files`: the files the `search` and `writer` sides had open when the
+  last batch was applied
 - `/actors?actor=<did or handle>`, the parameter up to 25 times: the stored
   fields of each live document under their stored names, with `hidden` (the
   moderation decision a search would make now) and `hidden_stored`. In the

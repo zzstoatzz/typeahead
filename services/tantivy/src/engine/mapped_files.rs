@@ -6,11 +6,12 @@
 //! about 27 entries behind for good: slot B's engine held over 500 MB of them
 //! after a week. `get_cache_info` is the one public call that drops the entries
 //! nothing has open.
+use serde::Serialize;
 use std::sync::{Mutex, PoisonError};
 use tantivy::directory::MmapDirectory;
 
 /// Files each directory had mapped when the last batch was applied.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct MappedFiles {
     pub writer: usize,
     pub search: usize,
