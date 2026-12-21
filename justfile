@@ -26,7 +26,7 @@ lint:
 [group('check')]
 test-route:
     python3 -W error -m unittest scripts/route/test_slot_route.py
-    PYTHONPATH=scripts/route python3 -W error -m unittest scripts/route/test_initialize_statistics.py scripts/route/test_rekey_index.py
+    PYTHONPATH=scripts/route python3 -W error -m unittest scripts/route/test_initialize_statistics.py scripts/route/test_rekey_index.py scripts/route/test_deploy_slot.py
 
 # Restarts, backoff and the stop, against stand-in processes. Needs bash 5.2
 # or newer (macOS: `brew install bash`) and jq; no network.
@@ -214,12 +214,13 @@ deploy-eval-collector: published lint typecheck
 deploy-worker-only: published control-ready lint typecheck
     just cf-deploy public
 
-# The image records HEAD, which a route flip requires to be on main. Extra
+# The slots must end up on one commit: while they differ, the standby takes the
+# one the serving slot runs, and once they match, the tip of main. Extra
 # arguments go to `fly deploy`. It restarts that slot's machine.
-[doc('one slot, from a clean checkout of origin/main: just deploy-slot typeahead-slot-b')]
+[doc('the standby, from the commit of main it should run: just deploy-slot typeahead-slot-b')]
 [group('deploy')]
-deploy-slot app *ARGS: published
-    fly deploy . --config deploy/slot/fly.toml -a {{app}} --build-arg COMMIT="$(git rev-parse HEAD)" {{ARGS}}
+deploy-slot app *ARGS:
+    ./scripts/route/deploy_slot.py {{app}} {{ARGS}}
 
 # fresh public images through the renderer
 [group('production')]

@@ -74,8 +74,12 @@ deploy to the standby, check it, flip the route, then deploy the same commit to
 the slot that was serving. The upgrade is not done until `standby` prints
 `"same_commit": true`.
 
-`just deploy-slot` deploys only a clean checkout of origin/main and records the
-commit in the image. A flip refuses a slot whose image has no commit, or one
+`just deploy-slot` picks the commit and records it in the image. While the slots
+run different commits it deploys the one the serving slot runs, even when main
+has moved on; once they match, the tip of main. It refuses the serving slot,
+and it refuses to guess when the serving slot reports no commit or one that is
+not on main. `--override-commit <commit of main>` deploys another and prints
+what it overrode; `--plan` prints the choice and stops. A flip refuses a slot whose image has no commit, or one
 that is not on main. A failover does not ask.
 
 1. Find the standby.

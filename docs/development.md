@@ -93,7 +93,8 @@ just deploy-eval-collector    # eval collector
 just deploy-slot <standby app>
 ```
 
-The recipes refuse anything but a clean checkout of `origin/main`. A push to
+The Worker recipes refuse anything but a clean checkout of `origin/main`;
+`deploy-slot` builds from the commit the standby should run. A push to
 main that touches the Workers releases them from CI; slots are deployed by hand. [Release](operating.md#release)
 says what a release tag means. A slot image
 goes to the standby first and reaches the serving slot only after a flip:
