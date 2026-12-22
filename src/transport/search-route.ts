@@ -45,6 +45,13 @@ export function allowedRoute(request: Request) {
     && ["/search", "/health", "/ready", "/index/status", "/debug/search", "/actors", "/corpus", "/route"].includes(path);
 }
 
+/** How long a route may be used to start a fetch early. The fetch's answer is
+ *  only used once the route has been validated within the last second, so an
+ *  old hint can cost a discarded request, never a wrong answer. A location
+ *  asked less than once a minute lost a one-minute hint between searches and
+ *  waited for validation and then the slot, one after the other. */
+export const HINT_LIFETIME_MS = 24 * 60 * 60_000;
+
 let cachedRoute: { route: SearchRoute; expiresAt: number; hintExpiresAt: number } | undefined;
 let sharedHintsEnabled = true;
 
@@ -108,7 +115,7 @@ export async function readRoute(bucket: RouteBucket, cache: boolean, source?: Ro
       selected = await trace(ctx?.tracing, "route.r2.read", () => readBucketRoute(bucket));
     }
     const { route, validatedAt } = selected;
-    cachedRoute = { route, expiresAt: validatedAt + 1000, hintExpiresAt: validatedAt + 60_000 };
+    cachedRoute = { route, expiresAt: validatedAt + 1000, hintExpiresAt: validatedAt + HINT_LIFETIME_MS };
     sharedHintsEnabled = true;
     return route;
   } catch (error) {

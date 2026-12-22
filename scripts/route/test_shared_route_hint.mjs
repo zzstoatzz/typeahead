@@ -21,6 +21,8 @@ const identify = (response, origin) => {
 const base = 'https://typeahead-search-transport.n8-3e9.workers.dev';
 const temporary = mkdtempSync(join(tmpdir(), 'typeahead-shared-hint-'));
 const arrivals = [];
+/** origin → how its slot behaves; a slot not listed is up */
+const slots = new Map();
 let control;
 const server = createServer((request, response) => {
   const url = new URL(request.url, 'http://fixture');
@@ -29,7 +31,12 @@ const server = createServer((request, response) => {
   arrivals.push(origin);
   if (url.searchParams.has('pds')) response.setHeader('X-Typeahead-Pds', url.searchParams.get('pds'));
   response.setHeader('Content-Type', 'application/json');
+  const slot = slots.get(origin);
+  if (slot === 'hung') return;
+  if (slot === 'refusing') { request.socket.destroy(); return; }
+  if (slot === 'starting') { response.statusCode = 503; response.end('{}'); return; }
   identify(response, origin);
+  if (slot === 'redeployed') response.setHeader('X-Typeahead-Build', 'b1793099999-cp-newer');
   response.end(JSON.stringify({ actors: [{ did: origin, handle: 'fixture.test', labels: [] }] }));
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -60,6 +67,7 @@ try {
           }
           return await cache.match(HINT_KEY) ?? new Response('missing', { status: 404 });
         }
+        if (path === '/__fixture/forget') { await cache.delete(HINT_KEY); return new Response('gone'); }
         if (path === '/__fixture/probe') return Response.json({ hint: await readSharedHint(cache) ?? null });
         if (path === '/__fixture/held-control') {
           const current = fetch('http://127.0.0.1:${port}/control').then(async response => parseRoute(await response.json()));
@@ -84,7 +92,7 @@ try {
   const call = path => mf.dispatchFetch(base + path);
   const probe = async () => (await (await call('/__fixture/probe')).json()).hint;
   const seed = record => mf.dispatchFetch(base + '/__fixture/hint', { method: 'POST', body: typeof record === 'string' ? record : JSON.stringify(record) });
-  const record = (route = a, expires_at = Date.now() + 45_000) => ({ route: { version: 1, current: route }, expires_at });
+  const record = (route = a, expires_at = Date.now() + 23 * 3_600_000) => ({ route: { version: 1, current: route }, expires_at });
   await restart();
   let bucket = await mf.getR2Bucket('SEARCH_CONTROL');
   await bucket.put('control/search-routing.json', JSON.stringify({ version: 1, current: a }));
@@ -98,7 +106,7 @@ try {
   response = await call('/search?q=a&pds=selfhosted.social');
   assert.equal((await response.json()).actors[0].did, b.origin, 'a persistent hint cannot authorize the previous backend');
   assert.equal(response.headers.get('X-Typeahead-Pds'), 'selfhosted.social');
-  for (const invalid of [record(a, Date.now() - 1), record(a, Date.now() + 120_000),
+  for (const invalid of [record(a, Date.now() - 1), record(a, Date.now() + 25 * 3_600_000),
     record(a, Date.now() + .5), record({ ...a, origin: 'https://example.invalid' }), 'not json', 'x'.repeat(16385)]) {
     await (await seed(invalid)).body.cancel();
     assert.equal(await probe(), null, 'expired, unbounded, malformed and unmanaged hints must be ignored');
@@ -130,7 +138,44 @@ try {
   response = await call('/search?q=a');
   assert.equal((await response.json()).actors[0].did, b.origin);
   await wait(async () => (await probe())?.origin === b.origin);
-  console.log('PASS: real persistent Cache API across workerd restart; bounded/expired/malformed hints, exact routing validation, PDS acknowledgment, cancellation and R2 failure/recovery');
+  // A flip while a location still guesses the slot that served hours ago. That
+  // slot is redeployed soon after a flip, so it may be up, hung, refusing
+  // connections, starting or on another build. The guess reaches it, validation
+  // names the other slot 60 ms later, and the search must go there at once.
+  // [b, a] is the flip, [a, b] the rollback.
+  const median = values => values.toSorted((x, y) => x - y)[Math.floor(values.length / 2)];
+  const afterValidation = async (serving, guess) => {
+    if (guess) await (await seed(record(guess, Date.now() + 3_600_000))).body.cancel();
+    else await (await call('/__fixture/forget')).body.cancel();
+    const seen = arrivals.length;
+    const answer = call('/__fixture/held-control');
+    await wait(() => control && (!guess || arrivals.length > seen));
+    await new Promise(resolve => setTimeout(resolve, 60));
+    const validated = performance.now();
+    control.end(JSON.stringify({ version: 1, current: serving })); control = undefined;
+    const result = await answer;
+    const body = await result.json();
+    const ms = performance.now() - validated;
+    assert.equal(result.status, 200);
+    assert.equal(body.actors[0].did, serving.origin, 'only the serving slot may answer');
+    assert.deepEqual(arrivals.slice(seen), guess ? [guess.origin, serving.origin] : [serving.origin]);
+    return ms;
+  };
+  const extra = [];
+  for (const [serving, old] of [[b, a], [a, b]]) {
+    const plain = [];
+    for (let i = 0; i < 15; i++) plain.push(await afterValidation(serving));
+    for (const state of ['up', 'hung', 'refusing', 'starting', 'redeployed']) {
+      slots.set(old.origin, state);
+      const took = [];
+      for (let i = 0; i < 15; i++) took.push(await afterValidation(serving, old));
+      extra.push(`${serving === b ? 'flip' : 'rollback'}, old slot ${state}: ${(median(took) - median(plain)).toFixed(1)} ms over no guess`);
+      assert(median(took) - median(plain) < 250, `a ${state} old slot must not hold up the search`);
+    }
+    slots.clear();
+  }
+  console.log(extra.join('\n'));
+  console.log('PASS: real persistent Cache API across workerd restart; bounded/expired/malformed hints, exact routing validation, PDS acknowledgment, cancellation, R2 failure/recovery, and old guesses across a flip and a rollback');
 } finally {
   if (mf) await mf.dispose();
   server.closeAllConnections();
