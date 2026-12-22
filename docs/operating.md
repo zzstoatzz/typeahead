@@ -817,7 +817,7 @@ from memory that was freed and kept:
 | `heap_requested_bytes` | allocated and not freed, as asked for |
 | `malloc_in_use_bytes`, `malloc_free_bytes`, `malloc_mapped_bytes` | what glibc's malloc holds in use, freed and kept in its arenas, and mapped for single large allocations |
 | `memtable_bytes`, `unflushed_segments` | writes not yet in a table |
-| `resident_metadata_bytes`, `bridge_metadata_bytes` | the table metadata each of the two store handles keeps: the writer and the index bridge |
+| `resident_metadata_bytes`, `bridge_metadata_bytes` | the table metadata each of the two store handles uses: the writer and the index bridge. A table both have open is in memory once, so the two do not add up |
 
 If `heap_requested_bytes` climbs with `rss_anon_kb`, something holds the
 memory. If it stays level, compare `rss_anon_kb` with `malloc_in_use_bytes`:

@@ -339,6 +339,9 @@ pub const Owner = struct {
     path: []const u8,
     options: Options,
 
+    /// Shared by the writer and by every reader opened with this owner's
+    /// layout, which close first.
+    tables: store_mod.engine.Tables,
     store_lock: Io.Mutex = .init,
     store: *Store,
     opened: bool = true,
@@ -379,11 +382,14 @@ pub const Owner = struct {
     consumer_count: usize = 0,
 
     pub fn open(gpa: std.mem.Allocator, io: Io, root: Io.Dir, path: []const u8, options: Options) !*Owner {
-        const store = try Store.open(gpa, io, root, path, options.store);
-        errdefer store.close();
         const self = try gpa.create(Owner);
         errdefer gpa.destroy(self);
-        self.* = .{ .gpa = gpa, .io = io, .root = root, .path = path, .options = options, .store = store, .scratch = .init(gpa) };
+        self.* = .{ .gpa = gpa, .io = io, .root = root, .path = path, .options = options, .tables = .init(gpa, io), .store = undefined, .scratch = .init(gpa) };
+        errdefer self.tables.deinit();
+        self.options.store.layout.tables = &self.tables;
+        const store = try Store.open(gpa, io, root, path, self.options.store);
+        errdefer store.close();
+        self.store = store;
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         if ((try store.cursors(arena.allocator())).bridge) |position| self.noteConsumer("bridge", position);
@@ -409,6 +415,7 @@ pub const Owner = struct {
     pub fn close(self: *Owner) void {
         self.failQueued();
         if (self.opened) self.store.close();
+        self.tables.deinit();
         self.dropSweeps();
         self.sweeps.deinit(self.gpa);
         for (self.noted_domains.items) |domain| self.gpa.free(domain);

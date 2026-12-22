@@ -13,8 +13,8 @@ const Io = std.Io;
 pub const Reader = struct {
     gpa: std.mem.Allocator,
     handle: *engine.Handle,
-    /// What this handle's own copy of the tables' metadata holds, as of the
-    /// last `refresh` here. The handle belongs to one thread; this is for
+    /// The metadata of the tables this handle has open, shared or not, as of
+    /// the last `refresh` here. The handle belongs to one thread; this is for
     /// the others.
     metadata_bytes: std.atomic.Value(u64) = .init(0),
     /// The manifest `metadata_bytes` was summed for.

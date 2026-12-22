@@ -4,6 +4,7 @@ const zkv = @import("zkv");
 const Io = std.Io;
 
 pub const Db = zkv.Db(zkv.DirStore);
+pub const Tables = zkv.Tables;
 pub const level_count = @typeInfo(@FieldType(@typeInfo(@FieldType(Db, "version")).pointer.child, "tables")).array.len;
 
 /// Table layout and memory settings, fixed for the life of a handle.
@@ -22,6 +23,9 @@ pub const Layout = struct {
     table_bytes: usize = 8 << 20,
     l0_tables: usize = 4,
     level_bytes: u64 = 64 << 20,
+    /// Handles on one store given the same one hold each table's metadata
+    /// once between them. It outlives them all.
+    tables: ?*zkv.Tables = null,
 
     fn engine(self: Layout) zkv.Options {
         return .{
@@ -31,6 +35,7 @@ pub const Layout = struct {
             .table_bytes = self.table_bytes,
             .l0_tables = self.l0_tables,
             .level_bytes = self.level_bytes,
+            .tables = self.tables,
         };
     }
 };

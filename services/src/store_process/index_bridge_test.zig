@@ -269,6 +269,33 @@ test "the bridge's position reaches the store through the owner's next commit" {
     try testing.expectEqualStrings("bridge", f.owner.consumerList(&buf)[0].name);
 }
 
+test "the writer and the bridge hold each table's metadata once between them, across a reopen" {
+    const f = try Fixture.create(.{ .store = .{ .layout = store_harness.small_layout, .maintenance = store_harness.busy_policy } });
+    defer f.destroy();
+    var source = try index_bridge.StoreSource.open(testing.allocator, f.owner);
+    defer source.close();
+
+    for (0..3) |round| {
+        for (0..200) |i| {
+            const did = try std.fmt.allocPrint(f.arena.allocator(), "did:plc:{d}-{d}", .{ round, i });
+            _ = try f.commit(&.{.{ .profile = .{ .did = did, .handle = "a.test" } }}, null);
+        }
+        if (round == 1) {
+            const intruder = try store_mod.Store.open(testing.allocator, testing.io, f.tmp.dir, "store", .{ .layout = store_harness.small_layout });
+            intruder.close();
+            _ = try f.commit(&.{.{ .profile = .{ .did = "did:plc:after", .handle = "b.test" } }}, null);
+            try testing.expectEqual(@as(u64, 1), f.owner.counters.reopens.load(.monotonic));
+        }
+        try source.reader.refresh();
+        try testing.expect(f.owner.store.stats().tables > 1);
+        for (f.owner.store.db().version.tables, source.reader.db().version.tables) |written, read| {
+            try testing.expectEqual(written.len, read.len);
+            for (written, read) |ours, theirs| try testing.expectEqual(ours.metadata, theirs.metadata);
+        }
+    }
+    try testing.expectEqualStrings("b.test", (try source.interface().actor(f.arena.allocator(), "did:plc:after")).?.handle);
+}
+
 test "a full owner queue does not hold the bridge: its position is noted at once and stored when there is room" {
     const f = try Fixture.create(.{ .max_queued_changes = 2 });
     defer f.destroy();

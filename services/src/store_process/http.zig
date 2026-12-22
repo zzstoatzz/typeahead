@@ -85,8 +85,9 @@ pub const ActorBody = struct {
 pub const ConsumerBody = struct { name: []const u8, position: u64, seen_at: u64 };
 pub const LevelBody = struct { tables: usize, bytes: u64 };
 
-/// What the process holds. `store.resident_metadata_bytes` is the writer's
-/// copy of the table metadata; the bridge's handle keeps one of its own.
+/// What the process holds. `store.resident_metadata_bytes` and
+/// `bridge_metadata_bytes` count the table metadata the writer and the bridge
+/// use; a table both have open is in memory once.
 pub const MemoryBody = struct {
     rss_anon_kb: u64,
     /// The live heap: the bytes asked for (`memory.Heap`).
