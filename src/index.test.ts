@@ -284,9 +284,9 @@ test("without the statistics binding /stats and the statistics cron steps fail, 
   }
   const events = lines.map((line) => JSON.parse(line));
   expect(events.filter((event) => event.event === "cron_step_failed" && /no STATS_DB binding/.test(event.error)).map((event) => event.step))
-    .toEqual(["materializeStats", "recordProfile", "keepFirsts"]);
+    .toEqual(["materializeStats", "recordProfile"]);
   expect(Object.keys(events.find((event) => event.event === "cron_done").phases)).toEqual(
-    ["freshness", "recordSnapshot", "recordExclusions", "materializeStats", "recordProfile", "controlHealth", "keepFirsts", "pruneIndexRequests"]);
+    ["freshness", "recordSnapshot", "recordExclusions", "materializeStats", "recordProfile", "controlHealth", "pruneIndexRequests"]);
   expect(kv.has("stats_data")).toBe(false);
 });
 

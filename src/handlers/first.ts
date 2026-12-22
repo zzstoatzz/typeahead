@@ -12,7 +12,7 @@ export const BROWSER_TTL_S = 60;
 
 /** `/first`, `/first?q=…` and `/first/<query>`: rendered from live searches,
  *  cached at the edge for `PAGE_TTL_S`. A render is also what keeps today's
- *  places for tracked queries, once per day, alongside the hourly cron. */
+ *  places for tracked queries, once per day; a day with no render is not kept. */
 export async function handleFirst(request: Request, env: Env, ctx: ExecutionContext, now = Date.now()): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname === "/first" && url.searchParams.has("q")) {

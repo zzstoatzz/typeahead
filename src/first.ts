@@ -67,7 +67,7 @@ const answerSchema = z.object({
   })),
 });
 
-/** Searches one render or cron run has open at once. A Worker invocation
+/** Searches one render has open at once. A Worker invocation
  *  holds six outbound connections; more queue behind them while their
  *  timeouts run, and a search that times out is answered by the Bluesky
  *  fallback, which is not kept. */
@@ -123,15 +123,6 @@ export async function keep(db: SqlDb, day: number, lives: readonly Live[]): Prom
   if (!rows.length) return 0;
   await db.batch(rows, "write");
   return rows.length;
-}
-
-/** The hourly cron's share: search and keep today's tracked queries that the
- *  page has not kept yet. Usually one read and nothing else. */
-export async function keepToday(env: Env, ctx: ExecutionContext, db: SqlDb, now = Date.now()): Promise<number> {
-  const day = dayOf(now);
-  const queries = await missing(db, day, TRACKED);
-  if (!queries.length) return 0;
-  return keep(db, day, await searchLive(env, ctx, queries, KEPT));
 }
 
 /** First place per day for `queries` over the last `HISTORY_DAYS` before

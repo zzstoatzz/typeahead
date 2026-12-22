@@ -689,11 +689,12 @@ cached at the edge for 10 minutes and in browsers for one; a page is not
 cached when any of its searches failed, and each deploy starts a fresh cache.
 
 Each UTC day the first three places of every letter are kept in the
-`first_daily` table, once: by the first page render of the day, or else by
-the hourly cron's `keepFirsts` step, which is one read when the day is
-already kept. A day answered by the Bluesky fallback is not kept, since it is
-not this service's ranking; the next cron run tries again. Only letters are
-kept, so a visitor's queries cannot grow the table.
+`first_daily` table, once, by the first page render of the day that shows the
+letter. Nothing runs on a schedule: a day nobody visits is not kept, shows as
+a gap in the 30-day strip and ends every streak. An answer from the Bluesky
+fallback is not kept, since it is not this service's ranking; the next render
+tries again. Only letters are kept, so a visitor's queries cannot grow the
+table.
 
 ```sh
 STATS_DB_ID=$(bun -e 'import { STATS_DB_ID } from "./cloudflare.config"; console.log(STATS_DB_ID)')

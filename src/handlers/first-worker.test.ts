@@ -22,10 +22,8 @@ test("/first renders live, keeps today's first places once, and keeps nothing fo
   const directory = await mkdtemp(join(tmpdir(), "typeahead-first-"));
   const entry = join(directory, "worker.ts");
   const handler = new URL("./first.ts", import.meta.url).pathname;
-  const first = new URL("../first.ts", import.meta.url).pathname;
-  const stats = new URL("../stats/stats-store.ts", import.meta.url).pathname;
-  await writeFile(entry, `import {handleFirst} from ${JSON.stringify(handler)}; import {keepToday} from ${JSON.stringify(first)}; import {statsDb} from ${JSON.stringify(stats)};
-    export default {async fetch(r,env,ctx){if(new URL(r.url).pathname==='/cron')return Response.json(await keepToday(env,ctx,statsDb(env)));return handleFirst(r,env,ctx)}}`);
+  await writeFile(entry, `import {handleFirst} from ${JSON.stringify(handler)};
+    export default {fetch:handleFirst}`);
   const built = await Bun.build({ entrypoints: [entry], target: "browser" });
   if (!built.success) throw new Error(built.logs.join("\n"));
   const mf = new Miniflare({ workers: [
@@ -60,13 +58,12 @@ test("/first renders live, keeps today's first places once, and keeps nothing fo
     expect(kept.filter((row) => row.query === "z")).toEqual([]);
     expect(kept.find((row) => row.query === "a" && row.rank === 1)?.did).toBe("did:plc:a1");
 
-    expect(await (await get("/cron")).json()).toBe(0);
-    expect(await rows()).toHaveLength(25 * 3);
-
     const letter = await (await get("/first/A")).text();
     expect(letter).toContain("last 30 days");
     expect(letter.match(/<li><span class="rank">/g)).toHaveLength(3);
     expect(letter.match(/class="unkept"/g)).toHaveLength(29);
+    await settle();
+    expect(await rows()).toEqual(kept);
 
     const name = await (await get("/first/nate")).text();
     expect(name).toContain('<a class="crumb" href="/first">');
