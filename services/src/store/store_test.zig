@@ -1556,3 +1556,30 @@ test "forgetting an actor leaves nothing behind, and its next sighting creates i
     try testing.expect((try f.apply(t0 + 20, .{ .observe = .{ .did = alice } })).created);
     try testing.expectEqualStrings("", (try f.actor(alice)).handle);
 }
+
+test "a store written in either format is read and rewritten in the other" {
+    const seen: change.Change = .{ .enrichment = .{ .did = alice, .source = .bsky, .handle = "alice.test", .display_name = "Alice", .avatar = "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku", .created_at = "2024-11-17T08:15:30.123Z", .followers_count = 212, .quality_score = 5 } };
+    const plain: store_mod.Options = .{ .actor_format = .plain, .layout = .{ .table_encoding = .legacy } };
+    const compact: store_mod.Options = .{ .actor_format = .compact, .layout = .{ .table_encoding = .grouped } };
+    for ([_][2]store_mod.Options{ .{ plain, compact }, .{ compact, plain } }) |pair| {
+        var f: Fixture = try .init(pair[0]);
+        defer f.deinit();
+        _ = try f.apply(t0, .{ .observe = .{ .did = alice } });
+        _ = try f.apply(t0, seen);
+        try f.store.maintainer.settle();
+        const before = try f.actor(alice);
+        f.options = pair[1];
+        try f.reopen();
+        try testing.expectEqualDeep(before, try f.actor(alice));
+
+        var buf: keys.Buf = undefined;
+        const key = try keys.actor(&buf, alice);
+        try testing.expectEqual(@backingInt(pair[0].actor_format), (try f.store.db().get(key)).?[0]);
+        _ = try f.apply(t0 + 1, .{ .quality_set = .{ .did = alice, .quality_score = 6 } });
+        try testing.expectEqual(@backingInt(pair[1].actor_format), (try f.store.db().get(key)).?[0]);
+        try testing.expectEqualStrings(before.avatar, (try f.actor(alice)).avatar);
+        try testing.expectEqualStrings(before.created_at, (try f.actor(alice)).created_at);
+        try f.store.maintainer.settle();
+        try testing.expectEqual(@as(f32, 6), (try f.actor(alice)).quality_score);
+    }
+}

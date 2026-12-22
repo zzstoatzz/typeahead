@@ -30,6 +30,8 @@ pub const format = 1;
 
 pub const Options = struct {
     layout: engine.Layout = .{},
+    /// The format actor records are written in; both are always read.
+    actor_format: record.ActorFormat = .plain,
     maintenance: maintain.Policy = .steady,
     trace: ?maintain.Trace = null,
     /// The labeler whose labels are stored and can hide an actor.
@@ -800,7 +802,7 @@ pub const Batch = struct {
         }
 
         if (old == null or !old.?.eql(new)) {
-            try new.encode(self.tmp(), &self.encoded);
+            try new.encode(self.store.options.actor_format, self.tmp(), &self.encoded);
             try engine_db.put(try keys.actor(&new_buf, did), self.encoded.items);
         }
         if (content_changed) try self.markChanged(did);

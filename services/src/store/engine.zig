@@ -23,6 +23,9 @@ pub const Layout = struct {
     table_bytes: usize = 8 << 20,
     l0_tables: usize = 4,
     level_bytes: u64 = 64 << 20,
+    /// How new tables store their keys; tables of either kind are read.
+    /// `.grouped` leaves out what a key shares with the one before it.
+    table_encoding: @FieldType(zkv.Options, "table_encoding") = .legacy,
     /// Handles on one store given the same one hold each table's metadata
     /// once between them. It outlives them all.
     tables: ?*zkv.Tables = null,
@@ -35,6 +38,7 @@ pub const Layout = struct {
             .table_bytes = self.table_bytes,
             .l0_tables = self.l0_tables,
             .level_bytes = self.level_bytes,
+            .table_encoding = self.table_encoding,
             .tables = self.tables,
         };
     }

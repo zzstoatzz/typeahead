@@ -760,7 +760,7 @@ const Digest = struct {
         inline for (.{ "last_activity_at", "updated_at", "profile_checked_at", "identity_resolved_at", "deleted_at", "identity_due", "refresh_due" }) |name| @field(observable, name) = 0;
         observable.override = .none;
         var encoded: std.ArrayList(u8) = .empty;
-        try observable.encode(a, &encoded);
+        try observable.encode(.plain, a, &encoded);
         feed(&self.content, did);
         feed(&self.content, encoded.items);
 
