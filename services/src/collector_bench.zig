@@ -25,6 +25,12 @@
 //! that and less the owner's turns. `refresh` is the enrichment loop's
 //! queue work (fill, lease, report), which shares the owner's thread and
 //! is reported beside the relay path, not in its total.
+//!
+//! `--bridge 1` follows the change log on a thread and a reader of its own,
+//! as the index bridge does, and prints what the process holds once a
+//! simulated minute after a `memory.trim`, as the role's heartbeat would.
+//! The trimmed log then depends on how far that thread got, so no digest is
+//! printed.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -33,6 +39,9 @@ const store_mod = @import("store/root.zig");
 const owner_mod = @import("store_process/owner.zig");
 const intake_mod = @import("store_process/intake.zig");
 const bridge = @import("bridge/root.zig");
+const index_bridge = @import("store_process/index_bridge.zig");
+const http = @import("store_process/http.zig");
+const memory = @import("memory.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -75,6 +84,8 @@ const Config = struct {
     /// apart, so the queue ranges hold the dead keys of a process that has
     /// been up that long.
     history: u64 = 1000,
+    /// 1 reads the change log beside the owner and reports memory.
+    bridge: u64 = 0,
     dir: []const u8 = ".zig-cache/collector-bench",
 
     fn parse(args: []const []const u8) !Config {
@@ -574,6 +585,68 @@ const Writes = struct {
 
 /// The enrichment loop's side of the store: `Enricher.step` without the
 /// fetch. Every refresh it leases comes back changed.
+const Follower = struct {
+    gpa: Allocator,
+    io: Io,
+    source: index_bridge.StoreSource,
+    stopping: std.atomic.Value(bool) = .init(false),
+    read: u64 = 0,
+    failure: ?anyerror = null,
+
+    const page = 500;
+
+    fn run(self: *Follower) void {
+        self.follow() catch |err| {
+            self.failure = err;
+        };
+    }
+
+    fn follow(self: *Follower) !void {
+        const store = self.source.interface();
+        var at = (try store.cursors()).next_change;
+        while (!self.stopping.load(.acquire)) {
+            var arena: std.heap.ArenaAllocator = .init(self.gpa);
+            defer arena.deinit();
+            const a = arena.allocator();
+            const entries = switch (try store.changes(a, at, page)) {
+                .trimmed => return error.LogTrimmed,
+                .entries => |entries| entries,
+            };
+            for (entries) |entry| std.mem.doNotOptimizeAway(try store.actor(a, entry.did));
+            std.mem.doNotOptimizeAway(try store.policy(a));
+            if (entries.len > 0) {
+                at = entries[entries.len - 1].sequence + 1;
+                try store.setPosition(at);
+                self.read += entries.len;
+            }
+            if (entries.len < page) try self.io.sleep(.fromMilliseconds(20), .awake);
+        }
+    }
+};
+
+/// What the process held at each sample.
+const Held = struct {
+    gpa: Allocator,
+    anon_kb: std.ArrayList(u64) = .empty,
+
+    fn sample(self: *Held, out: *Io.Writer, at: []const u8, owner: *owner_mod.Owner, reader: *store_mod.Reader) !void {
+        _ = memory.trim();
+        const body = http.memoryBody(reader);
+        const stats = owner.store.stats();
+        try self.anon_kb.append(self.gpa, body.rss_anon_kb);
+        try out.print("memory: at={s} rss_anon_kb={d} heap_requested_bytes={d} malloc_free_bytes={d} tables={d} writer_metadata_bytes={d} bridge_metadata_bytes={d}\n", .{
+            at, body.rss_anon_kb, body.heap_requested_bytes, body.malloc_free_bytes, stats.tables, stats.resident_metadata_bytes, body.bridge_metadata_bytes,
+        });
+        try out.flush();
+    }
+
+    fn summary(self: *Held, out: *Io.Writer) !void {
+        std.mem.sort(u64, self.anon_kb.items, {}, std.sort.asc(u64));
+        const all = self.anon_kb.items;
+        try out.print("memory: samples={d} rss_anon_kb_min={d} p50={d} max={d}\n", .{ all.len, all[0], all[all.len / 2], all[all.len - 1] });
+    }
+};
+
 const Refresher = struct {
     gpa: Allocator,
     config: Config,
@@ -741,7 +814,8 @@ const Digest = struct {
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
-    const gpa = std.heap.smp_allocator;
+    memory.configure();
+    const gpa = memory.allocator;
     const config = try Config.parse(try init.minimal.args.toSlice(init.arena.allocator()));
     var out_buf: [4096]u8 = undefined;
     var stdout = Io.File.stdout().writer(io, &out_buf);
@@ -782,6 +856,21 @@ pub fn main(init: std.process.Init) !void {
     try writes.note(owner.store, false);
     writes.memtable_seen = owner.store.db().memtableBytes();
 
+    var held: Held = .{ .gpa = gpa };
+    defer held.anon_kb.deinit(gpa);
+    var follower: Follower = undefined;
+    var following: ?std.Thread = null;
+    if (config.bridge != 0) {
+        follower = .{ .gpa = gpa, .io = io, .source = try .open(gpa, owner) };
+        try held.sample(out, "open", owner, follower.source.reader);
+        following = try std.Thread.spawn(.{}, Follower.run, .{&follower});
+    }
+    defer if (config.bridge != 0) {
+        follower.stopping.store(true, .release);
+        if (following) |thread| thread.join();
+        follower.source.close();
+    };
+
     var intake: intake_mod.Intake = .{ .gpa = gpa, .owner = owner };
     defer intake.deinit();
     intake.resumeFrom(35_000_000_000);
@@ -816,6 +905,7 @@ pub fn main(init: std.process.Init) !void {
     var frame_bytes: u64 = 0;
     var batches_seen: u64 = 0;
     var refreshed_at: u64 = 0;
+    var sampled_at: u64 = 0;
     var done: u64 = 0;
     const wall_started = Io.Clock.awake.now(io);
     while (done < config.events) {
@@ -860,6 +950,13 @@ pub fn main(init: std.process.Init) !void {
         }
         relay_cpu += cpuSeconds() - mark;
         done += count;
+        const minute = clock.micros / 60_000_000;
+        if (config.bridge != 0 and minute > sampled_at) {
+            sampled_at = minute;
+            if (follower.failure) |err| return err;
+            var at: [32]u8 = undefined;
+            try held.sample(out, try std.fmt.bufPrint(&at, "{d}m", .{minute}), owner, follower.source.reader);
+        }
     }
     {
         const mark = cpuSeconds();
@@ -868,6 +965,15 @@ pub fn main(init: std.process.Init) !void {
         while (owner.counters.queued_changes.load(.monotonic) > 0) _ = owner.turn(0);
         owner_cpu += cpuSeconds() - mark;
         relay_cpu += cpuSeconds() - mark;
+    }
+    if (following) |thread| {
+        follower.stopping.store(true, .release);
+        thread.join();
+        following = null;
+        if (follower.failure) |err| return err;
+        try held.sample(out, "end", owner, follower.source.reader);
+        try held.summary(out);
+        try out.print("bridge: changes_read={d}\n", .{follower.read});
     }
     const wall = @as(f64, @floatFromInt(wall_started.durationTo(Io.Clock.awake.now(io)).toNanoseconds())) / 1e9;
 
@@ -898,6 +1004,7 @@ pub fn main(init: std.process.Init) !void {
     try out.print("peak_rss_mb={d} wall_s={d:.1}\n", .{ peakRssBytes() >> 20, wall });
     try out.flush();
 
+    if (config.bridge != 0) return;
     var digest: Digest = .{ .arena = .init(gpa), .since = t0 };
     defer digest.arena.deinit();
     {
