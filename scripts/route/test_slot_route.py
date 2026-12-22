@@ -486,7 +486,7 @@ class Cutover(unittest.TestCase):
         self.assertEqual(world.bucket.record(), after)
 
     def test_a_signal_during_the_write_gets_the_prior_record_back(self):
-        for number, name in ((signal.SIGINT, 'SIGINT'), (signal.SIGTERM, 'SIGTERM')):
+        for number, name in ((signal.SIGINT, 'SIGINT'), (signal.SIGTERM, 'SIGTERM'), (signal.SIGHUP, 'SIGHUP')):
             with self.subTest(name):
                 world = World()
                 before = world.bucket.record()
@@ -538,6 +538,15 @@ class Cutover(unittest.TestCase):
                     route.cutover(world.bucket, SLOT_A, BINARY, write=True, now=NOW, **timing)
                 self.assertIn('prior record was restored', str(caught.exception))
                 self.assertEqual(world.bucket.record(), before)
+
+    def test_a_signal_with_stderr_gone_does_not_stop_the_restore(self):
+        world = World()
+        before = world.bucket.record()
+        world.bucket.after_route_put = lambda: os.kill(os.getpid(), signal.SIGINT)
+        with patch.object(route.os, 'write', side_effect=BrokenPipeError), self.assertRaises(route.Refused) as caught:
+            world.cutover()
+        self.assertIn('prior record was restored', str(caught.exception))
+        self.assertEqual(world.bucket.record(), before)
 
     def test_a_restore_that_r2_rate_limits_is_sent_again_a_second_later(self):
         world = World()

@@ -37,6 +37,7 @@ override for exactly that case; see `admit`.
 INDEX_R2_ACCESS_KEY_ID and INDEX_R2_SECRET_ACCESS_KEY.
 """
 import argparse
+import contextlib
 import hashlib
 import http.client
 import json
@@ -624,7 +625,7 @@ def put_record(store, record, etag, sleep):
 
 
 class Held:
-    """Notes Ctrl-C and SIGTERM instead of acting on them, from before the new
+    """Notes Ctrl-C, SIGTERM and a closed terminal instead of acting on them, from before the new
     record is written until it is confirmed or the prior one is back."""
 
     def __init__(self):
@@ -633,7 +634,7 @@ class Held:
     def __enter__(self):
         self.handlers = {}
         if threading.current_thread() is threading.main_thread():
-            for number in (signal.SIGINT, signal.SIGTERM):
+            for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 self.handlers[number] = signal.signal(number, self.note)
         return self
 
@@ -643,7 +644,8 @@ class Held:
 
     def note(self, number, _):
         self.stop = signal.Signals(number).name
-        os.write(2, b'stopping once the route is settled\n')
+        with contextlib.suppress(OSError):  # the terminal, or a pipe such as `| tee`, may be gone
+            os.write(2, b'stopping once the route is settled\n')
 
 
 def restore(store, before, written, sleep):
