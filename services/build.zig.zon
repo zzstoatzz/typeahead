@@ -13,8 +13,8 @@
             .hash = "logfire_zig-0.4.0-x2yDLrjUAADNUNN3H9j5x3OjGjhji3utK-kVwK2qXd1g",
         },
         .zkv = .{
-            .url = "https://tangled.org/zzstoatzz.io/zkv/archive/v0.1.2.tar.gz",
-            .hash = "zkv-0.1.2-2lSvYIBZBADjWqr81MvZTS3irVj817PexNielqQQ_0Cq",
+            .url = "https://tangled.org/zzstoatzz.io/zkv/archive/v0.1.6.tar.gz",
+            .hash = "zkv-0.1.6-2lSvYJXkBADCirYQ5tILtza5X-rfGMtVN3pRiz2SoIpH",
         },
         .poolio = .{
             .url = "https://tangled.org/zzstoatzz.io/poolio/archive/v0.1.0-alpha.1.tar.gz",
