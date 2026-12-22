@@ -8,11 +8,13 @@ import { trafficDomain } from "../stats/metrics";
 import { recordStats } from "../stats/stats-store";
 import { retainedBackendTiming } from "../server-timing";
 import { trace } from "../worker-tracing";
-import { askTwice, type Answer, type Try } from "./ask-twice";
+import { askTwice, SecondAsks, type Answer, type Try } from "./ask-twice";
 import { z } from "zod";
 
-// 99% of 41,651 fetches on 2026-12-17 to 19 were answered within 1,350 ms, over every location
-const LIMITS = { budgetMs: 3000, secondAskMs: 1350, maxTries: 3, retryPauseMs: 60, retryFloorMs: 400 };
+// In a replay of 14,514 searches of 2026-12-21, when a slot was overloaded, second asks after 1,350 ms
+// without a limit would have added 11% more; after 2,000 ms and with this limit, 2.4 to 3.1%.
+const secondAsks = new SecondAsks(20, 3);
+const LIMITS = { budgetMs: 3000, secondAskMs: 2000, maxTries: 3, retryPauseMs: 60, retryFloorMs: 400 };
 
 type BackendRefusal = { outcome?: "backend_error"; backend_status?: number | null; backend_strategy?: string; backend_route_class?: string; cache_ms?: number };
 
@@ -184,12 +186,13 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
         if (res.ok || res.status === 400) return { response: res };
         tried.error = engineError(await res.text().catch(() => ""));
       } catch (e: unknown) {
-        tried.error = e instanceof Error && e.name === "TimeoutError" ? "SearchTimeout" : "SearchBackendUnreachable";
+        const name = e instanceof Error ? e.name : "";
+        tried.error = name === "TimeoutError" ? "SearchTimeout" : name === "AbortError" ? "AnotherAnswered" : "SearchBackendUnreachable";
       } finally {
         tried.ms = Date.now() - tryStart;
       }
       return { status: tried.status, error: tried.error };
-    }, LIMITS);
+    }, LIMITS, secondAsks);
     if (!("response" in answer)) return failed(answer.status, answer.error);
     const backendRes = answer.response;
     span?.setAttribute("typeahead.backend_attempts", tries.length);

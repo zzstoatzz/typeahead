@@ -3,6 +3,24 @@ export type Failure = { status: number | null; error: string };
 export type Answer = { response: Response } | Failure;
 export type Limits = { budgetMs: number; secondAskMs: number; maxTries: number; retryPauseMs: number; retryFloorMs: number };
 
+/**
+ * Bounds second asks to one in `every` searches, with up to `most` saved up. A
+ * slot short of capacity is slow for everyone, and doubling those searches
+ * would load it further. A refusal says it is short now, so it empties the
+ * savings. Each Worker instance counts its own.
+ */
+export class SecondAsks {
+  private searches: number;
+  constructor(private readonly every: number, private readonly most: number) { this.searches = every * most; }
+  earn() { this.searches = Math.min(this.searches + 1, this.every * this.most); }
+  refused() { this.searches = 0; }
+  take() {
+    if (this.searches < this.every) return false;
+    this.searches -= this.every;
+    return true;
+  }
+}
+
 type Asked = { stop: AbortController; answer: Promise<{ asked: Asked; answer: Answer }> };
 
 function sleep(ms: number) {
@@ -14,12 +32,16 @@ function sleep(ms: number) {
 /**
  * The first usable answer within the budget. An ask that fails is made again.
  * A first ask still unanswered after `secondAskMs` is left running beside a
- * second one, so a slow answer still counts, and the one not used is stopped.
+ * second one if `seconds` allows, so a slow answer still counts, and the one
+ * not used is stopped. When all fail, a refusal says more than a timeout.
  */
-export async function askTwice(ask: (signal: AbortSignal) => Promise<Answer>, limits: Limits): Promise<Answer> {
+export async function askTwice(ask: (signal: AbortSignal) => Promise<Answer>, limits: Limits, seconds: SecondAsks): Promise<Answer> {
+  seconds.earn();
   const deadline = Date.now() + limits.budgetMs;
   const open = new Set<Asked>();
   let tries = 0;
+  let mayDouble = true;
+  let refusal: Failure | undefined;
   const start = () => {
     tries++;
     const stop = new AbortController();
@@ -29,11 +51,12 @@ export async function askTwice(ask: (signal: AbortSignal) => Promise<Answer>, li
   };
   start();
   while (true) {
-    const wait = tries === 1 ? sleep(limits.secondAskMs) : undefined;
+    const wait = mayDouble && tries === 1 ? sleep(limits.secondAskMs) : undefined;
     const first = await Promise.race([...[...open].map(asked => asked.answer), ...(wait ? [wait.done] : [])]);
     wait?.cancel();
     if (first === null) {
-      start();
+      mayDouble = false;
+      if (seconds.take()) start();
       continue;
     }
     open.delete(first.asked);
@@ -44,9 +67,13 @@ export async function askTwice(ask: (signal: AbortSignal) => Promise<Answer>, li
       }
       return first.answer;
     }
+    if (first.answer.status !== null) {
+      refusal = first.answer;
+      seconds.refused();
+    }
     if (open.size) continue;
     const pause = limits.retryPauseMs * tries * (0.5 + Math.random());
-    if (tries >= limits.maxTries || deadline - Date.now() - pause < limits.retryFloorMs) return first.answer;
+    if (tries >= limits.maxTries || deadline - Date.now() - pause < limits.retryFloorMs) return refusal ?? first.answer;
     await sleep(pause).done;
     start();
   }

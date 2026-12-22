@@ -60,7 +60,7 @@ test("workerd search forwards acknowledged scopes, separates edge cache and answ
     expect(refusals().slice(0, 3).map(refusal => [refusal.error, refusal.scoped, refusal.tries.length])).toEqual(Array(3).fill(["PdsScopeNotAcknowledged", true, 1]));
     expect(recorded("SearchBudgetExceeded").attempts).toBe(3);
     for (const tried of recorded("SearchBudgetExceeded").tries) expect(tried).toMatchObject({ status: 503, error: "SearchBudgetExceeded", fly_request_id: expect.stringMatching(/^FLY\d+-ewr$/) });
-    expect(recorded("SearchTimeout").tries).toMatchObject(Array(2).fill({ status: null, error: "SearchTimeout", fly_request_id: null }));
+    expect(recorded("SearchTimeout").tries).toMatchObject([{ status: null, error: "SearchTimeout", fly_request_id: null }]);
     expect(recorded("SearchTimeout").tries[0].ms).toBeGreaterThan(2900);
     expect(recorded("InvalidBackendResponse").tries).toMatchObject([{ status: 200, error: null }]);
     // the queries are in none of them
@@ -136,7 +136,7 @@ test("a stalled connection is left for another one inside the budget", async () 
     setTimeout(() => {
       response.setHeader("Content-Type", "application/json");
       response.end(JSON.stringify({ actors: [{ did: "did:plc:fixture", handle: "fixture.test" }] }));
-    }, q === "slow" ? 1700 : 0);
+    }, q === "slow" ? 2300 : 0);
   });
   await new Promise<void>(resolve => backend.listen(0, "127.0.0.1", resolve));
   const address = z.object({ port: z.number() }).parse(backend.address());
@@ -152,7 +152,7 @@ test("a stalled connection is left for another one inside the budget", async () 
     expect(warm).toMatchObject({ status: 200, asks: [{ q: "warm" }] });
     const stall = await request("stall");
     expect(stall.status).toBe(200);
-    expect(stall.ms).toBeLessThan(2500);
+    expect(stall.ms).toBeLessThan(2900);
     expect(stall.asks.map(ask => ask.port === stalled)).toEqual([true, false]);
     // the first ask went out on the connection kept open from the search before
     expect(stalled).toBe(warm.asks[0].port);
@@ -160,7 +160,7 @@ test("a stalled connection is left for another one inside the budget", async () 
     expect(stall.asks[0].closed).toBe(true);
     const slow = await request("slow");
     expect(slow.status).toBe(200);
-    expect(slow.ms).toBeLessThan(2400);
+    expect(slow.ms).toBeLessThan(2900);
     expect(slow.asks).toHaveLength(2);
   } finally { await mf.dispose(); backend.closeAllConnections(); backend.close(); await rm(directory, { recursive: true, force: true }); }
 }, 30000);
