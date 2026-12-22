@@ -621,6 +621,7 @@ pub const Batch = struct {
                     try engine_db.del(keys.cursor(&buf, .rescore_next));
                 } else try engine_db.put(keys.cursor(&buf, .rescore_next), position.next);
             },
+            .actor_format => |value| try engine_db.put(keys.cursor(&buf, .actor_format), &record.encodeU64(value)),
             .plc => |value| {
                 if (value.len == 0 or value.len > change.max_cursor_bytes) return error.InvalidCursor;
                 const key = keys.cursor(&buf, .plc);
@@ -811,6 +812,48 @@ pub const Batch = struct {
         const same_identity = if (old) |o| new.live() and new.identity_resolved_at == o.identity_resolved_at and std.mem.eql(u8, new.handle, o.handle) and std.mem.eql(u8, new.pds, o.pds) else false;
         if (!same_identity) self.store.sources.forget(did);
         return .{ .applied = true, .changed = @intFromBool(content_changed), .created = old == null };
+    }
+
+    pub const Reencoded = struct { examined: u64 = 0, rewritten: u64 = 0, unreadable: u64 = 0 };
+
+    /// Write the next `limit` actor records from `position` again when they
+    /// are in an older format than the store writes. The actors stay as they
+    /// are, so nothing is logged for the index. A record that does not decode
+    /// is counted and left alone. Call it on a batch that holds no other
+    /// change: it reads what is committed.
+    pub fn reencode(self: *Batch, position: *scan.Position, limit: usize) !Reencoded {
+        const Older = struct {
+            batch: *Batch,
+            target: record.ActorFormat,
+            examined: u64 = 0,
+            unreadable: u64 = 0,
+            keys: std.ArrayList([]const u8) = .empty,
+            values: std.ArrayList([]const u8) = .empty,
+
+            pub fn entry(older: *@This(), key: []const u8, value: []const u8) !void {
+                older.examined += 1;
+                if (value.len > 0 and value[0] >= @backingInt(older.target)) return;
+                const arena = older.batch.tmp();
+                const actor = Actor.decode(arena, value) catch |err| switch (err) {
+                    error.CorruptRecord, error.UnsupportedRecordFormat => {
+                        older.unreadable += 1;
+                        return;
+                    },
+                    else => return err,
+                };
+                var out: std.ArrayList(u8) = .empty;
+                try actor.encode(older.target, arena, &out);
+                try older.keys.append(arena, try arena.dupe(u8, key));
+                try older.values.append(arena, out.items);
+            }
+        };
+        const engine_db = self.store.db();
+        std.debug.assert(engine_db.stagedBytes() == 0);
+        const end = keys.Prefix.actor.bounds()[1];
+        var older: Older = .{ .batch = self, .target = self.store.options.actor_format };
+        _ = try scan.run(self.store.gpa, engine_db, position, &end, .{ .limit = limit }, &older);
+        for (older.keys.items, older.values.items) |key, value| try engine_db.put(key, value);
+        return .{ .examined = older.examined, .rewritten = older.keys.items.len, .unreadable = older.unreadable };
     }
 
     /// Bring `Seen` in line with the record `save` just left for `did`.

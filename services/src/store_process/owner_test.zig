@@ -678,3 +678,56 @@ test "a name sweep step whose commit fails is walked again" {
     try testing.expectEqual(@as(u64, 4), f.owner.counters.names_examined.load(.monotonic));
     for (name_dids[0..2]) |did| try testing.expect((try f.actor(did)).?.refresh_due != 0);
 }
+
+test "the rewrite pass brings every record to the store's format once and tells the index nothing" {
+    const f = try Fixture.create(.{ .reencode = true, .reencode_scan = 2, .store = .{ .actor_format = .plain } });
+    defer f.destroy();
+    try seedOldScores(f);
+    _ = f.owner.turn(0);
+    // a store that writes the first format has nothing to bring forward
+    try testing.expectEqual(@as(?u64, null), (try f.cursors()).actor_format);
+    var before: [rescore_dids.len]store_mod.Actor = undefined;
+    for (rescore_dids, &before) |did, *one| one.* = (try f.actor(did)).?;
+    const logged = (try f.cursors()).next_change;
+
+    f.owner.options.store.actor_format = .compact;
+    try f.restart();
+    _ = f.owner.turn(0);
+    try testing.expectEqual(@as(u64, 2), f.owner.counters.reencode_rewritten.load(.monotonic));
+    try testing.expectEqual(@as(?u64, null), (try f.cursors()).actor_format);
+    // a restart part-way walks again and passes over what is written
+    try f.restart();
+    for (0..5) |_| _ = f.owner.turn(0);
+    try testing.expectEqual(@as(u64, rescore_dids.len), f.owner.counters.reencode_examined.load(.monotonic));
+    try testing.expectEqual(@as(u64, rescore_dids.len - 2), f.owner.counters.reencode_rewritten.load(.monotonic));
+    const done = try f.cursors();
+    try testing.expectEqual(@as(?u64, 2), done.actor_format);
+    try testing.expectEqual(logged, done.next_change);
+    for (rescore_dids, before) |did, one| {
+        var buf: store_mod.keys.Buf = undefined;
+        try testing.expectEqual(@as(u8, 2), (try f.owner.store.db().get(try store_mod.keys.actor(&buf, did))).?[0]);
+        try testing.expectEqualDeep(one, (try f.actor(did)).?);
+    }
+
+    try f.restart();
+    for (0..3) |_| _ = f.owner.turn(0);
+    try testing.expectEqual(@as(u64, 0), f.owner.counters.reencode_examined.load(.monotonic));
+}
+
+test "the rewrite pass counts a record it cannot read and finishes" {
+    const f = try Fixture.create(.{ .reencode = true, .reencode_scan = 2, .store = .{ .actor_format = .plain } });
+    defer f.destroy();
+    try seedOldScores(f);
+    var buf: store_mod.keys.Buf = undefined;
+    const key = try store_mod.keys.actor(&buf, rescore_dids[1]);
+    try f.owner.store.db().put(key, &.{ 1, 3 });
+    try f.owner.store.db().commit();
+
+    f.owner.options.store.actor_format = .compact;
+    try f.restart();
+    for (0..6) |_| _ = f.owner.turn(0);
+    try testing.expectEqual(@as(?u64, 2), (try f.cursors()).actor_format);
+    try testing.expectEqual(@as(u64, 1), f.owner.counters.reencode_unreadable.load(.monotonic));
+    try testing.expectEqual(@as(u64, rescore_dids.len - 1), f.owner.counters.reencode_rewritten.load(.monotonic));
+    try testing.expectEqualSlices(u8, &.{ 1, 3 }, (try f.owner.store.db().get(key)).?);
+}

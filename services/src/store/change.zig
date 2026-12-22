@@ -294,6 +294,9 @@ pub const CursorUpdate = union(enum) {
     /// empty once the pass has finished, and then `version` is recorded as
     /// the score version every stored score now follows.
     rescore: RescorePosition,
+    /// The format the rewrite pass has finished bringing every actor record
+    /// to.
+    actor_format: u64,
 };
 
 pub const RescorePosition = struct {

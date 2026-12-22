@@ -164,6 +164,10 @@ pub const Cursors = struct {
     /// The next actor key the running rescore pass reads; null when no pass
     /// is under way.
     rescore_next: ?[]const u8 = null,
+    /// The format the last finished rewrite pass brought the actor records
+    /// to; null before the first. An image that writes an older format, run
+    /// since, has left older records behind.
+    actor_format: ?u64 = null,
     /// The sequence the next change-log entry will take.
     next_change: u64 = 1,
     /// The lowest position a change-log consumer may still ask for.
@@ -186,6 +190,7 @@ pub fn cursors(db: *Db, arena: std.mem.Allocator) !Cursors {
         .control_policy = try counter(db, .control_policy),
         .control_requests = try counter(db, .control_requests),
         .score_version = try counter(db, .score_version),
+        .actor_format = try counter(db, .actor_format),
         .next_change = try counter(db, .next_change) orelse 1,
         .change_floor = try counter(db, .change_floor) orelse 0,
     };

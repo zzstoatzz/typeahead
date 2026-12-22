@@ -53,6 +53,7 @@ pub const Model = struct {
     control_policy: ?u64 = null,
     control_requests: ?u64 = null,
     score_version: ?u64 = null,
+    actor_format: ?u64 = null,
     rescore_next: ?[]const u8 = null,
     /// Lowercase domains whose sweep is owed.
     owed: std.StringArrayHashMapUnmanaged(void) = .empty,
@@ -606,6 +607,7 @@ pub const Model = struct {
                 if (self.plc) |stored| if (std.mem.order(u8, value, stored) != .gt) return;
                 self.plc = self.own(value);
             },
+            .actor_format => |value| self.actor_format = value,
             .rescore => |position| {
                 if (position.next.len == 0) {
                     self.score_version = position.version;

@@ -194,6 +194,10 @@ pub const HealthBody = struct {
     /// the version every stored score follows (1 before any pass), the one
     /// this build computes, and progress since this process started.
     rescore: struct { score_version: u64, target_version: u64, running: bool, examined: u64, changed: u64 },
+    /// The pass that brings actor records to the format the store writes.
+    /// `format` is what the last finished pass reached; the counts are since
+    /// this process started.
+    reencode: struct { format: u64, target_format: u64, running: bool, examined: u64, rewritten: u64, unreadable: u64 },
     /// The sweep that removes accounts with no sign of activity
     /// (`owner.Dormant`), since this process started. `state` is `off`
     /// when no rule is set.
@@ -550,6 +554,14 @@ pub fn healthBody(ctx: *const Context, arena: Allocator) !HealthBody {
             .running = health.rescore_running,
             .examined = load(&c.rescore_examined),
             .changed = load(&c.rescore_changed),
+        },
+        .reencode = .{
+            .format = health.cursors.actor_format orelse 1,
+            .target_format = @backingInt(ctx.owner.options.store.actor_format),
+            .running = health.reencode_running,
+            .examined = load(&c.reencode_examined),
+            .rewritten = load(&c.reencode_rewritten),
+            .unreadable = load(&c.reencode_unreadable),
         },
         .dormant = .{
             .state = @tagName(health.dormant),

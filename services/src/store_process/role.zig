@@ -387,6 +387,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, listener: *Io.net.Server, confi
         .on_heartbeat = heartbeat,
         .startup_seconds = options.startup_seconds,
         .rescore = true,
+        .reencode = true,
         .dormant = if (config.dormant) |d| .{ .from = d.from, .to = d.to, .apply = d.apply } else null,
         .reverify = if (config.reverify) |r| .{ .before = r.before, .all = r.all, .apply = r.apply } else null,
         .names = if (config.names) |n| .{ .before = n.before, .apply = n.apply } else null,

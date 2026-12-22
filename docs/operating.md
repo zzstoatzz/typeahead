@@ -213,6 +213,21 @@ index takes them: give the standby performance CPUs for it, as for a resync.
 `score_version` equals `target_version`, the bridge's `lag` is near zero and
 a latency round is clean. A restart resumes the pass where it stopped.
 
+An image that writes a newer actor record format rewrites every older record
+once on its first start, in place, while the slot goes on indexing. The
+accounts do not change, so the index gets no work from it. `reencode` in
+`/health` reports `format`, `target_format`, `running`, `examined`,
+`rewritten` and `unreadable`, the records that did not decode and were left
+alone. Flip only once `format` equals `target_format`, `unreadable` is 0 and a
+latency round is clean. The store grows during the pass and shrinks as merges
+reach the old copies, so its size does not say whether the pass is done. A
+restart walks again from the start, past the records already written. A slot can then only go back
+to an image that reads the newer format: name the last such commit with
+`--override-commit`. Format 2 is read from "store: read a smaller actor record,
+and grouped tables" on. A slot that went back writes the older format again,
+and the pass does not repeat when it comes forward: those records are read as
+before and change format when their actors do.
+
 ## Flip the route
 
 A flip is one conditional write to the route record. No Worker is deployed and

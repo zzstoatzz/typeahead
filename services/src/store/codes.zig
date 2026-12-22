@@ -2,7 +2,9 @@
 //!
 //! Stored records hold these positions, so the lists only ever grow at the
 //! end: nothing is reordered, edited or removed. A text that is missing is
-//! stored in full, which costs bytes and nothing else. Taken from 2,788
+//! stored in full, which costs bytes and nothing else. A build refuses a
+//! position past its own list, so adding a text also moves up the oldest
+//! build a slot can go back to. Taken from 2,788
 //! sampled records, 2026-12-22.
 
 const std = @import("std");

@@ -218,6 +218,10 @@ pub const Options = struct {
     /// Run the rescore pass when the stored scores are behind. Off unless
     /// the role turns it on, so a test's seeded scores stay as written.
     rescore: bool = false,
+    /// Run the pass that brings older actor records to the format the store
+    /// writes, `reencode_scan` records a step. Off unless asked for, as above.
+    reencode: bool = false,
+    reencode_scan: usize = 1000,
     trim_seconds: u64 = 60,
     trim_limit: usize = 10_000,
     /// Change-log entries kept when no consumer has reported a position.
@@ -291,6 +295,12 @@ pub const Counters = struct {
     /// Actors the rescore pass examined, and those whose score it changed.
     rescore_examined: std.atomic.Value(u64) = .init(0),
     rescore_changed: std.atomic.Value(u64) = .init(0),
+    /// Actor records the rewrite pass read since this process started, and
+    /// those it wrote again.
+    reencode_examined: std.atomic.Value(u64) = .init(0),
+    reencode_rewritten: std.atomic.Value(u64) = .init(0),
+    /// Those that did not decode, which the pass leaves alone.
+    reencode_unreadable: std.atomic.Value(u64) = .init(0),
     /// Actors the dormant sweep examined, those its rule matched and those
     /// it removed.
     dormant_examined: std.atomic.Value(u64) = .init(0),
@@ -349,6 +359,8 @@ pub const Health = struct {
     /// A rescore pass is under way; `cursors.score_version` is the version
     /// every stored score follows.
     rescore_running: bool = false,
+    /// The same for the rewrite pass and `cursors.actor_format`.
+    reencode_running: bool = false,
     dormant: DormantState = .off,
     reverify: DormantState = .off,
     names: DormantState = .off,
@@ -411,6 +423,10 @@ pub const Owner = struct {
     /// score version, then running until it reaches the end of the actors.
     rescore: enum { unknown, running, done } = .unknown,
     rescore_position: scan.Position = .{},
+    /// The rewrite pass, in the same way.
+    reencode: enum { unknown, running, done } = .unknown,
+    reencode_position: scan.Position = .{},
+    reencode_logged: u64 = 0,
     dormant: DormantState = .off,
     dormant_position: scan.Position = .{},
     dormant_logged: u64 = 0,
@@ -471,6 +487,7 @@ pub const Owner = struct {
         self.noted_domains.deinit(self.gpa);
         self.expiry.deinit(self.gpa);
         self.rescore_position.deinit(self.gpa);
+        self.reencode_position.deinit(self.gpa);
         self.dormant_position.deinit(self.gpa);
         self.reverify_position.deinit(self.gpa);
         self.names_position.deinit(self.gpa);
@@ -677,6 +694,7 @@ pub const Owner = struct {
         const at = self.now();
         if (self.sweeps.items.len > 0) try self.sweepStep(at);
         if (self.options.rescore and self.rescore != .done) try self.rescoreStep(at);
+        if (self.options.reencode and self.reencode != .done) try self.reencodeStep(at);
         if (self.options.dormant) |rule| if (self.dormant != .done) try self.dormantStep(at, rule);
         if (self.options.reverify) |rule| if (self.reverify != .done) try self.reverifyStep(at, rule);
         if (self.options.names) |rule| if (self.names != .done) try self.namesStep(at, rule);
@@ -1015,6 +1033,42 @@ pub const Owner = struct {
         }
     }
 
+    /// One step of the pass that writes every actor record older than the
+    /// store's format again, once. What each account holds stays the same, so
+    /// the index hears nothing. It keeps no position: a restart walks again,
+    /// past the records already written.
+    fn reencodeStep(self: *Owner, at: u64) !void {
+        const bounds = keys.Prefix.actor.bounds();
+        const target: u64 = @backingInt(self.options.store.actor_format);
+        if (self.reencode == .unknown) {
+            _ = self.scratch.reset(.retain_capacity);
+            if (((try self.store.cursors(self.scratch.allocator())).actor_format orelse 1) >= target) {
+                self.reencode = .done;
+                return;
+            }
+            try self.reencode_position.reset(self.gpa, &bounds[0]);
+            self.reencode = .running;
+            log.info("rewrite pass to record format {d} starts", .{target});
+        }
+        // a step that fails is walked again from the start of the range
+        errdefer self.reencode = .unknown;
+        const batch = try self.store.begin(at);
+        errdefer batch.abort();
+        const step = try batch.reencode(&self.reencode_position, self.options.reencode_scan);
+        if (self.reencode_position.done) try batch.setCursor(.{ .actor_format = target });
+        try batch.commit();
+        const examined = self.counters.reencode_examined.fetchAdd(step.examined, .monotonic) + step.examined;
+        const rewritten = self.counters.reencode_rewritten.fetchAdd(step.rewritten, .monotonic) + step.rewritten;
+        const unreadable = self.counters.reencode_unreadable.fetchAdd(step.unreadable, .monotonic) + step.unreadable;
+        if (self.reencode_position.done) {
+            self.reencode = .done;
+            log.info("rewrite pass to record format {d} done: {d} examined, {d} rewritten, {d} unreadable", .{ target, examined, rewritten, unreadable });
+        } else if (examined - self.reencode_logged >= 500_000) {
+            self.reencode_logged = examined;
+            log.info("rewrite pass: {d} examined, {d} rewritten", .{ examined, rewritten });
+        }
+    }
+
     const DormantFound = struct {
         arena: std.mem.Allocator,
         rule: Dormant,
@@ -1241,6 +1295,7 @@ pub const Owner = struct {
         fresh.cursors.plc = null;
         fresh.cursors.rescore_next = null;
         fresh.rescore_running = self.rescore == .running;
+        fresh.reencode_running = self.reencode == .running;
         fresh.dormant = self.dormant;
         fresh.reverify = self.reverify;
         fresh.names = self.names;
