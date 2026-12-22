@@ -211,6 +211,9 @@ regression is pinned). Extend it, don't prune it.
   and index requests, and the `typeahead-stats` D1 database for statistics.
   The `/admin` endpoints that wrote the old actor tables answer 410 from a
   static table in `src/index.ts`; keep their paths and body.
+- our own scripts and one-off checks that search production send `X-Client: typeahead-ops`
+  (`just bench` sends its own label). `smoke-testing` is the public label for other people's
+  tests, so do not use it for ours.
 - traffic stats: `traffic_buckets` counts search cache-misses by app; `request_buckets` counts
   EVERY answer the worker gives (app × endpoint × status, router wrapper in `src/index.ts`) and
   feeds the `source · endpoint · status` views on /stats. `endpointLabel` is a fixed label set —

@@ -650,8 +650,9 @@ because the public docs ask everyone to use it for tests.
   uncounted in `lost`. An isolate evicted before its write, or a write that
   hangs past the 30 seconds a Worker has after its response, loses its counts
   without that line.
-- Traffic sent with `X-Client: smoke-testing` stays in the totals and is left
-  out of the app list.
+- Traffic sent with `X-Client: smoke-testing` or `typeahead-ops` stays in the
+  totals and is left out of the app list. Our own scripts and checks against
+  production send `typeahead-ops`; `smoke-testing` is for everyone else's tests.
 
 ```sh
 STATS_DB_ID=$(bun -e 'import { STATS_DB_ID } from "./cloudflare.config"; console.log(STATS_DB_ID)')

@@ -90,7 +90,7 @@ describe("findUnusual", () => {
   test("never flags our own callers, and keeps them in the hour's total", () => {
     const series: HourlySeries = {
       [FIRST_CLIENT]: hourly((ago) => (ago === 1 ? 400 : 0)),
-      bench: hourly((ago) => (ago === 1 ? 400 : 0)),
+      "typeahead-ops": hourly((ago) => (ago === 1 ? 400 : 0)),
       "bsky.app": hourly(() => 400),
     };
     expect(findUnusual(series, NOW)).toEqual({ flags: [], checked: 1 });

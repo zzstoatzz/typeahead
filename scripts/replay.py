@@ -122,7 +122,7 @@ async def run(args):
 
     url = args.url.rstrip("/")
     limits = httpx.Limits(max_connections=500, max_keepalive_connections=500)
-    headers = {"User-Agent": "typeahead-replay/1.0", "X-Client": "smoke-testing"}
+    headers = {"User-Agent": "typeahead-replay/1.0", "X-Client": "typeahead-ops"}
     async with httpx.AsyncClient(headers=headers, limits=limits, timeout=10) as client:
         async def guard():
             seen = await identity(client, url)

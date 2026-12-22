@@ -48,7 +48,7 @@ test("smoke testing remains recorded but does not count as an app", async () => 
   const { db, dispose } = await statsStores();
   try {
     const tally = new StatsTally();
-    for (const domain of ["smoke-testing", "community-smoke-test", "real-app.example"]) {
+    for (const domain of ["smoke-testing", "community-smoke-test", "typeahead-ops", "real-app.example"]) {
       const request = new Request("https://typeahead.waow.tech/xrpc/tech.waow.typeahead.searchActors?q=nate", { headers: { "X-Client": domain } });
       expect(trafficDomain(request)).toBe(domain);
       tally.search(trafficDomain(request), 1, "engine", Date.now());
@@ -58,9 +58,9 @@ test("smoke testing remains recorded but does not count as an app", async () => 
     await tally.write(db);
     const visible = await db.prepare(`SELECT domain FROM traffic_sources ${TRAFFIC_SOURCE_WHERE}`).all<{ domain: string }>();
     expect(visible.results.map((row) => row.domain)).toEqual(["real-app.example"]);
-    expect(await db.prepare("SELECT sum(hits) AS hits FROM request_buckets").first<{ hits: number }>()).toEqual({ hits: 6 });
+    expect(await db.prepare("SELECT sum(hits) AS hits FROM request_buckets").first<{ hits: number }>()).toEqual({ hits: 8 });
     const errors = await db.prepare("SELECT domain, hits FROM request_buckets WHERE status = 503 ORDER BY domain").all<{ domain: string; hits: number }>();
-    expect(errors.results.map((row) => row.domain)).toEqual(["community-smoke-test", "real-app.example", "smoke-testing"]);
+    expect(errors.results.map((row) => row.domain)).toEqual(["community-smoke-test", "real-app.example", "smoke-testing", "typeahead-ops"]);
     expect(errors.results.every((row) => row.hits === 1)).toBe(true);
   } finally {
     await dispose();

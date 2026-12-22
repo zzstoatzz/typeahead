@@ -63,11 +63,11 @@ export function endpointLabel(pathname: string): string {
 }
 
 /** traffic_sources rows that are apps, not us: excludes internal probes
- *  (bench, cf-migration-*, migration-*), dev tunnels, and rfc1918 / loopback
+ *  (bench, typeahead-ops, cf-migration-*, migration-*), dev tunnels, and rfc1918 / loopback
  *  IPs. Shared by the /stats list and the hourly materialized count so the
  *  page and the link-preview card can never disagree about what an app is. */
 export const TRAFFIC_SOURCE_WHERE = `WHERE domain != 'bench'
-       AND domain NOT IN ('smoke-testing', 'community-smoke-test',
+       AND domain NOT IN ('smoke-testing', 'community-smoke-test', 'typeahead-ops',
                           'cf-migration-verify', 'cf-migration-baseline',
                           'migration-check', 'migration-debug')
        AND domain NOT LIKE '%.trycloudflare.com'
@@ -79,12 +79,13 @@ export const TRAFFIC_SOURCE_WHERE = `WHERE domain != 'bench'
        AND domain NOT LIKE '127.%'`;
 
 /** X-Client names only our own code sends when it calls our own search. The
- *  "unusual" list on /stats never flags them; the page's totals still
- *  count them. "typeahead-first" is FIRST_CLIENT in src/first.ts.
+ *  "unusual" list on /stats never flags them; the page's totals still count
+ *  them. "typeahead-first" is FIRST_CLIENT in src/first.ts; "typeahead-ops" is
+ *  what our own scripts and checks against production send.
  *  "smoke-testing" and its earlier name "community-smoke-test" are not here: the
  *  public docs ask everyone to send it for tests, so a spike under it can be
  *  somebody else's. */
 export const OWN_SOURCES: ReadonlySet<string> = new Set([
   "bench", "cf-migration-verify", "cf-migration-baseline",
-  "migration-check", "migration-debug", "typeahead-first",
+  "migration-check", "migration-debug", "typeahead-first", "typeahead-ops",
 ]);
