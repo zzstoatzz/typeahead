@@ -1464,7 +1464,7 @@ test "maintenance flushes, compacts in steps, collects, and accounts for stalls"
         levels_in_use += @intFromBool(level.tables > 0);
         bytes += level.bytes;
     }
-    try testing.expectEqual(@as(usize, 0), stats.levels[0].tables);
+    try testing.expect(stats.levels[0].tables < options.layout.l0_tables and !maintain.compactionPlanned(store.db()));
     try testing.expectEqual(stats.table_bytes, bytes);
     try testing.expectEqual(@as(u64, 0), stats.unflushed_segments);
     try testing.expect(!stats.compaction_active);

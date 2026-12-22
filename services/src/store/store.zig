@@ -31,7 +31,7 @@ pub const format = 1;
 pub const Options = struct {
     layout: engine.Layout = .{},
     /// The format actor records are written in; both are always read.
-    actor_format: record.ActorFormat = .plain,
+    actor_format: record.ActorFormat = .compact,
     maintenance: maintain.Policy = .steady,
     trace: ?maintain.Trace = null,
     /// The labeler whose labels are stored and can hide an actor.
