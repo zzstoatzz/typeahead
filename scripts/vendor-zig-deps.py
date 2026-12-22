@@ -10,6 +10,9 @@ Walks build.zig.zon hashes transitively, copying each package's hash-named
 tarball (or extracted dir) from the host zig cache (~/.cache/zig/p).
 Run after bumping any dep in services/build.zig.zon, then rebuild.
 Missing hashes are reported; lazy deps never fetched locally are fine to skip.
+
+--check copies nothing and exits 1 when a package services/build.zig.zon pins
+is not vendored. The image builds without a network, so it would fail there.
 """
 
 import os
@@ -40,6 +43,15 @@ def read_zon_from_pkg(h: str) -> str:
                 if m.name.endswith("build.zig.zon") and m.name.count("/") <= 1:
                     return tf.extractfile(m).read().decode()
     return ""
+
+
+def check() -> int:
+    pinned = zon_hashes(open(os.path.join(SERVICES, "build.zig.zon")).read())
+    vendored = {name.removesuffix(".tar.gz") for name in os.listdir(DEST)}
+    absent = [h for h in pinned if h not in vendored]
+    for h in absent:
+        print(f"{h} is not vendored; run scripts/vendor-zig-deps.py", file=sys.stderr)
+    return 1 if absent else 0
 
 
 def main() -> int:
@@ -73,4 +85,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(check() if sys.argv[1:] == ["--check"] else main())
