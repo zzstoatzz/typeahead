@@ -77,3 +77,14 @@ export const TRAFFIC_SOURCE_WHERE = `WHERE domain != 'bench'
        AND domain NOT LIKE '192.168.%'
        AND domain NOT LIKE '10.%.%.%'
        AND domain NOT LIKE '127.%'`;
+
+/** X-Client names only our own code sends when it calls our own search. The
+ *  "unusual" list on /stats never flags them; the page's totals still
+ *  count them. "typeahead-first" is FIRST_CLIENT in src/first.ts.
+ *  "smoke-testing" and its earlier name "community-smoke-test" are not here: the
+ *  public docs ask everyone to send it for tests, so a spike under it can be
+ *  somebody else's. */
+export const OWN_SOURCES: ReadonlySet<string> = new Set([
+  "bench", "cf-migration-verify", "cf-migration-baseline",
+  "migration-check", "migration-debug", "typeahead-first",
+]);

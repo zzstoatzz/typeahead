@@ -1,8 +1,11 @@
 /* Which apps sent far more searches than they usually do in one hour of the
  * last day. Each app is judged against its own last week, not against the
  * whole service, so a small app tripling shows as plainly as a big one would
- * and a big app's ordinary noise does not.
+ * and a big app's ordinary noise does not. Our own callers (OWN_SOURCES) are
+ * never flagged or counted as checked, but stay in the per-hour totals.
  */
+
+import { OWN_SOURCES } from "./metrics";
 
 /** domain -> [[unix hour, hits], ...], the hourly traffic series the page embeds */
 export type HourlySeries = Record<string, [number, number][]>;
@@ -27,7 +30,8 @@ export interface UnusualHour {
 
 export interface UnusualReport {
   flags: UnusualHour[];
-  /** apps that sent anything in the scanned hours or the week before them */
+  /** apps, not counting our own callers, that sent anything in the scanned
+   *  hours or the week before them */
   checked: number;
 }
 
@@ -76,7 +80,7 @@ export function findUnusual(series: HourlySeries, nowSec: number, scanHours = SC
       values[i]! += hits;
       totals[i]! += hits;
     }
-    if (values) perDomain.set(domain, values);
+    if (values && !OWN_SOURCES.has(domain)) perDomain.set(domain, values);
   }
 
   const typicalAt = (i: number) => quantile(totals.slice(i - BASELINE_HOURS, i).sort((a, b) => a - b), 0.5);

@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { FIRST_CLIENT } from "../first";
+import { OWN_SOURCES } from "./metrics";
 import { findUnusual, recentHours, type HourlySeries } from "./unusual";
 
 // 2026-12-18 04:10 UTC: the last complete hour is 03:00–04:00
@@ -83,6 +85,30 @@ describe("findUnusual", () => {
     const series: HourlySeries = {};
     for (let i = 0; i < 8; i++) series["app" + i] = hourly((ago) => (ago === i ? 500 + i : 5));
     expect(findUnusual(series, NOW).flags).toHaveLength(5);
+  });
+
+  test("never flags our own callers, and keeps them in the hour's total", () => {
+    const series: HourlySeries = {
+      [FIRST_CLIENT]: hourly((ago) => (ago === 1 ? 400 : 0)),
+      bench: hourly((ago) => (ago === 1 ? 400 : 0)),
+      "bsky.app": hourly(() => 400),
+    };
+    expect(findUnusual(series, NOW)).toEqual({ flags: [], checked: 1 });
+    const { flags, checked } = findUnusual({ ...series, app: hourly((ago) => (ago === 1 ? 900 : 10)) }, NOW);
+    expect(checked).toBe(2);
+    expect(flags.map((f) => [f.domain, f.hourTotal])).toEqual([["app", 2100]]);
+  });
+
+  test("still flags smoke-testing, which other people's tests send too", () => {
+    const series: HourlySeries = {
+      "smoke-testing": hourly((ago) => (ago === 1 ? 400 : 0)),
+      "bsky.app": hourly(steady(400)),
+    };
+    expect(findUnusual(series, NOW).flags.map((f) => f.domain)).toEqual(["smoke-testing"]);
+  });
+
+  test("knows /first's client name as our own", () => {
+    expect(OWN_SOURCES.has(FIRST_CLIENT)).toBe(true);
   });
 
   test("empty data", () => {

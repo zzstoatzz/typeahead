@@ -627,7 +627,10 @@ wrong.
 The activity card's "unusual in the last 24h" list names the apps whose
 searches in a complete hour jumped well past their own previous 7 days
 (`src/stats/unusual.ts` has the thresholds); a button pins that app on the
-chart, and its pill carries the same "N×" badge.
+chart, and its pill carries the same "N×" badge. It leaves out the names only
+our own code sends (`OWN_SOURCES` in `src/stats/metrics.ts`), such as `/first`
+and the benchmarks; the totals still count them. `smoke-testing` can be flagged,
+because the public docs ask everyone to use it for tests.
 
 - Every answer the Worker gives is counted by app, endpoint and status, in
   5-minute buckets. Searches that miss the cache are also counted by app.
