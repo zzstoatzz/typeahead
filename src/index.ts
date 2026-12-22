@@ -1,6 +1,6 @@
 import type { Env } from "./types";
 import { CORS_HEADERS, FAVICON_SVG } from "./types";
-import { clientIP, json, html, rateLimited } from "./utils";
+import { apiLimiter, clientIP, json, html, rateLimited } from "./utils";
 import { materializeStats } from "./stats/enrichment";
 import { recordExclusions, recordSnapshot } from "./stats/corpus";
 import { recordProfile } from "./stats/stats-profile";
@@ -294,7 +294,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, timing: 
     request.method === "GET"
   ) {
     const ip = clientIP(request);
-    const { success } = await timing.limit(env.RATE_LIMITER, ip);
+    const { success } = await timing.limit(apiLimiter(env, ip), ip);
     if (!success) {
       console.log(JSON.stringify({ event: "rate_limited", endpoint: "/search", ip }));
       return rateLimited();
@@ -307,7 +307,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, timing: 
     request.method === "GET"
   ) {
     const ip = clientIP(request);
-    const { success } = await timing.limit(env.RATE_LIMITER, ip);
+    const { success } = await timing.limit(apiLimiter(env, ip), ip);
     if (!success) {
       return rateLimited();
     }
@@ -319,7 +319,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, timing: 
     request.method === "GET"
   ) {
     const ip = clientIP(request);
-    const { success } = await timing.limit(env.RATE_LIMITER, ip);
+    const { success } = await timing.limit(apiLimiter(env, ip), ip);
     if (!success) {
       return rateLimited();
     }

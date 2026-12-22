@@ -511,6 +511,18 @@ nothing on the relay; an identity event alone does not create one.
 - When the control database is down the Worker still answers, but the request
   reaches no slot and nothing replays it.
 
+## Rate limit allowlist
+
+Search and profile requests are limited to 60 a minute per IP. A server that
+calls for many people from one address can have 1,200: add its address to the
+Worker secret `RATE_LIMIT_ALLOWLIST`, a comma-separated list of IPv4 and IPv6
+addresses. Setting it replaces the whole list. An entry must equal
+`CF-Connecting-IP` exactly: no ranges, and IPv6 in its short lowercase form.
+
+```sh
+bunx cf workers secrets update RATE_LIMIT_ALLOWLIST --worker typeahead --type secret_text --text '192.0.2.10,2001:db8::10'
+```
+
 ## The control database
 
 `typeahead-control` holds four tables: `mod_overrides`, `blocked_domains`,

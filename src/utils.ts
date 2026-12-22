@@ -1,8 +1,14 @@
-import { CORS_HEADERS } from "./types";
+import { CORS_HEADERS, type Env } from "./types";
 import { resolveHidden } from "./moderation";
 
 export function clientIP(request: Request): string {
   return request.headers.get("CF-Connecting-IP") || "unknown";
+}
+
+/** The limiter for a public API request from `ip`, an address clientIP gave. */
+export function apiLimiter(env: Pick<Env, "RATE_LIMITER" | "RATE_LIMITER_ALLOWED" | "RATE_LIMIT_ALLOWLIST">, ip: string): RateLimit {
+  const allowed = env.RATE_LIMIT_ALLOWLIST?.split(",").some((entry) => entry.trim() === ip);
+  return allowed ? env.RATE_LIMITER_ALLOWED : env.RATE_LIMITER;
 }
 
 export function escHtml(s: string): string {

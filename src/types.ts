@@ -15,6 +15,10 @@ export interface Env {
   SLOT_CONTROL_SECRET?: string;
   RATE_LIMITER: RateLimit;
   RATE_LIMITER_STRICT: RateLimit;
+  /// The higher limit for the addresses in RATE_LIMIT_ALLOWLIST.
+  RATE_LIMITER_ALLOWED: RateLimit;
+  /// Comma-separated IPs of servers that call for many people. See docs/operating.md.
+  RATE_LIMIT_ALLOWLIST?: string;
   SEARCH_BACKEND_URL?: string;
   SEARCH_TRANSPORT?: Fetcher;
   SEARCH_CACHE_GENERATION?: string;

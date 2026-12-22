@@ -39,6 +39,7 @@ export default defineConfig(({ mode }): CloudflareConfig => {
             CF_VERSION_METADATA: bindings.versionMetadata(),
             RATE_LIMITER: bindings.rateLimit({ namespace: "0", simple: { limit: 60, period: 60 } }),
             RATE_LIMITER_STRICT: bindings.rateLimit({ namespace: "0", simple: { limit: 10, period: 60 } }),
+            RATE_LIMITER_ALLOWED: bindings.rateLimit({ namespace: "1", simple: { limit: 1200, period: 60 } }),
           },
         },
       };
