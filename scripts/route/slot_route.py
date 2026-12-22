@@ -85,6 +85,7 @@ ACTOR_TOLERANCE_PERCENT = 2
 MAX_BODY = 4 * 1024 * 1024
 VERIFY_SECONDS = 60
 WRITE_TRIES = 3
+WRITE_PAUSE_SECONDS = 1.5  # R2 takes one write a second to an object and answers 429 to the rest
 
 
 class Refused(Exception):
@@ -558,7 +559,8 @@ class R2:
         except ClientError as error:
             if error.response['Error']['Code'] in ('PreconditionFailed', '412'):
                 raise Conflict(key) from None
-            if 400 <= error.response['ResponseMetadata']['HTTPStatusCode'] < 500:
+            status = error.response['ResponseMetadata']['HTTPStatusCode']
+            if 400 <= status < 500 and status != 429:
                 raise Refused(f'R2 refused the write: {error}') from error
             raise Unanswered(str(error)) from error
         except BotoCoreError as error:
@@ -596,12 +598,13 @@ def routed(target, get=http_get):
     return 'yes' if followed else 'pending'
 
 
-def put_record(store, record, etag):
+def put_record(store, record, etag, sleep):
     """Write the routing record over the one `etag` names.
 
     A write without an answer may have landed, which the record itself shows,
     so it is read back before the write is tried again. A conflict on the first
-    try is another writer's record, even one with the same bytes.
+    try is another writer's record, even one with the same bytes. After a write
+    without an answer, a refusal or a conflict does not say that nothing landed.
     """
     body, unanswered = encode_record(record), None
     for left in reversed(range(WRITE_TRIES)):
@@ -609,7 +612,7 @@ def put_record(store, record, etag):
             return store.put(ROUTE_KEY, body, if_match=etag)
         except Unanswered as error:
             unanswered = error
-        except Conflict:
+        except (Conflict, Refused):
             if unanswered is None:
                 raise
         found = store.get(ROUTE_KEY)
@@ -617,11 +620,12 @@ def put_record(store, record, etag):
             return found[1]
         if found is None or found[1] != etag or not left:
             raise unanswered
+        sleep(WRITE_PAUSE_SECONDS)
 
 
 class Held:
-    """Keeps Ctrl-C and SIGTERM waiting while a write is in flight, so that
-    none is left behind without the tool knowing whether it landed."""
+    """Notes Ctrl-C and SIGTERM instead of acting on them, from before the new
+    record is written until it is confirmed or the prior one is back."""
 
     def __init__(self):
         self.stop = None
@@ -638,17 +642,13 @@ class Held:
             signal.signal(number, handler)
 
     def note(self, number, _):
-        self.stop = KeyboardInterrupt() if number == signal.SIGINT else SystemExit(128 + number)
-
-    def act(self):
-        if self.stop is not None:
-            raise self.stop
+        self.stop = signal.Signals(number).name
+        os.write(2, b'stopping once the route is settled\n')
 
 
-def restore(store, before, written):
+def restore(store, before, written, sleep):
     try:
-        with Held():
-            put_record(store, before, written)
+        put_record(store, before, written, sleep)
     except Conflict:
         raise Refused(f'the record changed again before the prior one could be restored: see {TRANSPORT}/route for the slot that serves', written=None) from None
     except (Unanswered, Refused) as error:
@@ -657,29 +657,29 @@ def restore(store, before, written):
 
 def switch(store, etag, before, after, *, get=http_get, sleep=time.sleep, clock=time.monotonic):
     """Write `after` over `before`, then put `before` back unless the transport is seen to follow."""
-    try:
-        with Held() as held:
-            written = put_record(store, after, etag)
-    except Conflict:
-        raise Refused('the routing record changed while this was being decided; nothing was written') from None
-    except Unanswered as error:
-        raise Refused(f'R2 did not confirm the write ({error}): see {TRANSPORT}/route for the slot that serves', written=None) from error
-    try:
-        held.act()
-        deadline = clock() + VERIFY_SECONDS
-        while (verdict := routed(after['current'], get)) == 'pending' and clock() < deadline:
-            sleep(1)
-    except BaseException as error:
-        restore(store, before, written)
-        raise Refused(f'stopped by {type(error).__name__} before the transport was seen to follow; the prior record was restored') from error
-    if verdict == 'yes':
-        return written
-    restore(store, before, written)
-    raise Refused(
-        'the transport cannot use the new record (is the deployed transport older than the store origin?); the prior record was restored'
-        if verdict == 'rejected'
-        else 'the transport did not follow the new record; the prior record was restored'
-    )
+    with Held() as held:
+        try:
+            written = put_record(store, after, etag, sleep)
+        except Conflict:
+            raise Refused('the routing record changed while this was being decided; nothing was written') from None
+        except Unanswered as error:
+            raise Refused(f'R2 did not confirm the write ({error}): see {TRANSPORT}/route for the slot that serves', written=None) from error
+        verdict = 'pending'
+        try:
+            deadline = clock() + VERIFY_SECONDS
+            while held.stop is None and (verdict := routed(after['current'], get)) == 'pending' and clock() < deadline:
+                sleep(1)
+        except BaseException as error:
+            restore(store, before, written, sleep)
+            raise Refused(f'stopped by {type(error).__name__} before the transport was seen to follow; the prior record was restored') from error
+        if verdict == 'yes':
+            return written
+        restore(store, before, written, sleep)
+        if verdict == 'rejected':
+            raise Refused('the transport cannot use the new record (is the deployed transport older than the store origin?); the prior record was restored')
+        if held.stop is not None:
+            raise Refused(f'stopped by {held.stop} before the transport was seen to follow; the prior record was restored')
+        raise Refused('the transport did not follow the new record; the prior record was restored')
 
 
 def cutover(store, candidate_origin, binary_sha256, *, write, serving_unhealthy=False, rules_sha256=None, actor_count=None, plan_version=None, now=None, get=http_get, **timing):

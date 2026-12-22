@@ -179,6 +179,7 @@ class R2Errors(unittest.TestCase):
         for error, raised in (
             (ClientError('PreconditionFailed', 412), route.Conflict),
             (ClientError('AccessDenied', 403), route.Refused),
+            (ClientError('TooManyRequests', 429), route.Unanswered),
             (ClientError('InternalError', 500), route.Unanswered),
             (BotoCoreError('connection closed'), route.Unanswered),
         ):
@@ -485,7 +486,7 @@ class Cutover(unittest.TestCase):
         self.assertEqual(world.bucket.record(), after)
 
     def test_a_signal_during_the_write_gets_the_prior_record_back(self):
-        for number, name in ((signal.SIGINT, 'KeyboardInterrupt'), (signal.SIGTERM, 'SystemExit')):
+        for number, name in ((signal.SIGINT, 'SIGINT'), (signal.SIGTERM, 'SIGTERM')):
             with self.subTest(name):
                 world = World()
                 before = world.bucket.record()
@@ -510,6 +511,92 @@ class Cutover(unittest.TestCase):
             world.cutover()
         self.assertIn('prior record was restored', str(caught.exception))
         self.assertEqual(world.bucket.record(), before)
+
+    def test_signals_at_any_moment_leave_the_prior_record_and_a_report(self):
+        for moment in ('before the write', 'after the write', 'first check', 'before the restore', 'after the restore'):
+            with self.subTest(moment):
+                world = World()
+                before = world.bucket.record()
+                world.transport_stuck_on = SERVING
+
+                def twice():
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    os.kill(os.getpid(), signal.SIGTERM)
+
+                timing = world.timing()
+                if moment == 'before the write':
+                    world.bucket.before_route_put = twice
+                elif moment == 'after the write':
+                    world.bucket.after_route_put = twice
+                elif moment == 'first check':
+                    sleep = timing['sleep']
+                    timing['sleep'] = lambda seconds: (twice(), sleep(seconds))
+                else:
+                    name = 'before_route_put' if moment == 'before the restore' else 'after_route_put'
+                    world.bucket.after_route_put = lambda: setattr(world.bucket, name, twice)
+                with self.assertRaises(route.Refused) as caught:
+                    route.cutover(world.bucket, SLOT_A, BINARY, write=True, now=NOW, **timing)
+                self.assertIn('prior record was restored', str(caught.exception))
+                self.assertEqual(world.bucket.record(), before)
+
+    def test_a_restore_that_r2_rate_limits_is_sent_again_a_second_later(self):
+        world = World()
+        before = world.bucket.record()
+        world.transport_origins.discard(SLOT_A)
+
+        def limit_the_restore():
+            world.bucket.before_route_put = Mock(side_effect=route.Unanswered('TooManyRequests'))
+
+        world.bucket.after_route_put = limit_the_restore
+        with self.assertRaises(route.Refused) as caught:
+            world.cutover()
+        self.assertIn('prior record was restored', str(caught.exception))
+        self.assertEqual(world.bucket.record(), before)
+        self.assertGreater(world.clock, 1)
+
+    def test_a_refused_restore_says_the_new_record_may_serve(self):
+        world = World()
+        world.transport_stuck_on = SERVING
+
+        def refuse_the_restore():
+            world.bucket.before_route_put = Mock(side_effect=route.Refused('AccessDenied'))
+
+        world.bucket.after_route_put = refuse_the_restore
+        with self.assertRaises(route.Refused) as caught:
+            world.cutover()
+        self.assertIsNone(caught.exception.written)
+        self.assertIn('did not confirm restoring', str(caught.exception))
+
+    def late_write(self, answer):
+        """The first write gets no answer and lands only as the second one is answered."""
+        world = World()
+
+        def lost():
+            def late():
+                world.bucket.objects[route.ROUTE_KEY] = body
+                raise answer
+            world.bucket.before_route_put = late
+            raise route.Unanswered('read timed out')
+
+        put = world.bucket.put
+
+        def remember(key, value, **condition):
+            nonlocal body
+            if key == route.ROUTE_KEY:
+                body = value
+            return put(key, value, **condition)
+
+        body = None
+        world.bucket.put = remember
+        world.bucket.before_route_put = lost
+        return world
+
+    def test_a_late_write_counts_whatever_the_second_one_was_answered(self):
+        for answer in (route.Conflict('k'), route.Refused('AccessDenied')):
+            with self.subTest(answer=answer):
+                world = self.late_write(answer)
+                self.assertTrue(world.cutover()['written'])
+                self.assertEqual(world.bucket.record()['current']['origin'], SLOT_A)
 
     def test_a_restore_over_another_writers_record_leaves_it(self):
         world = World()
