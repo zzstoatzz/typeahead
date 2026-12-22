@@ -575,3 +575,92 @@ test "a reader waiting when the store breaks is refused instead of held through 
     try testing.expectEqual(@as(u64, 1), f.owner.counters.reopens.load(.monotonic));
     _ = try f.live(alice);
 }
+
+const name_dids = [_][]const u8{ "did:plc:n1", "did:plc:n2", "did:plc:n3", "did:plc:n4" };
+
+/// n1 and n2 show their handle as their name, n2 in another case, n3 has a
+/// name of its own and n4 has none.
+fn seedNames(f: *Fixture) !void {
+    _ = try f.commit(&.{
+        .{ .profile = .{ .did = name_dids[0], .handle = "n1.bsky.social", .display_name = "n1.bsky.social" } },
+        .{ .profile = .{ .did = name_dids[1], .handle = "n2.bsky.social", .display_name = "N2.bsky.social" } },
+        .{ .profile = .{ .did = name_dids[2], .handle = "n3.bsky.social", .display_name = "Enn" } },
+        .{ .profile = .{ .did = name_dids[3], .handle = "n4.bsky.social" } },
+    }, .{ .bridge = 1 });
+    // settle whatever creating them queued, so only the sweep queues below
+    for (name_dids) |did| _ = try f.commit(&.{.{ .refresh_complete = .{ .did = did } }}, null);
+}
+
+test "the name rule matches a live, unqueued account named as its handle and unchecked since its time" {
+    const rule: owner_mod.NameSweep = .{ .before = 100 };
+    try testing.expect(rule.matches(.{ .handle = "a.test", .display_name = "a.test" }));
+    try testing.expect(rule.matches(.{ .handle = "a.test", .display_name = "A.Test", .profile_checked_at = 99 }));
+    for ([_]store_mod.Actor{
+        .{},
+        .{ .handle = "a.test" },
+        .{ .handle = "a.test", .display_name = "a" },
+        .{ .handle = "a.test", .display_name = "a.test", .profile_checked_at = 100 },
+        .{ .handle = "a.test", .display_name = "a.test", .refresh_due = 5 },
+        .{ .handle = "a.test", .display_name = "a.test", .status = .deactivated },
+    }) |actor| try testing.expect(!rule.matches(actor));
+}
+
+test "a counting name sweep reports what it would queue and queues nothing" {
+    const f = try Fixture.create(.{});
+    defer f.destroy();
+    try seedNames(f);
+    f.owner.options.names = .{ .before = std.math.maxInt(u64), .scan = 2 };
+    for (0..6) |_| _ = f.owner.turn(0);
+    const c = &f.owner.counters;
+    try testing.expectEqual(@as(u64, 4), c.names_examined.load(.monotonic));
+    try testing.expectEqual(@as(u64, 2), c.names_matched.load(.monotonic));
+    try testing.expectEqual(@as(u64, 0), c.names_queued.load(.monotonic));
+    for (name_dids) |did| try testing.expectEqual(@as(u64, 0), (try f.actor(did)).?.refresh_due);
+}
+
+test "a queueing name sweep waits on the refresh backlog, keeps the names, and passes over what was checked" {
+    const f = try Fixture.create(.{});
+    defer f.destroy();
+    try seedNames(f);
+    // `Seen` holds only DIDs of the full length
+    _ = try f.commit(&.{ .{ .refresh_enqueue = .{ .did = name_dids[3], .due = f.now() } }, .{ .observe = .{ .did = "did:plc:ssssssssssssssssssssssss" } } }, null);
+    f.owner.options.names = .{ .before = std.math.maxInt(u64), .apply = true, .scan = 2, .max_backlog = 1 };
+    _ = f.owner.turn(0);
+    const seen = f.owner.store.seen.entries.count();
+    try testing.expect(seen > 0);
+    _ = f.owner.turn(0);
+    try testing.expectEqual(seen, f.owner.store.seen.entries.count());
+    try testing.expectEqual(@as(u64, 0), f.owner.counters.names_examined.load(.monotonic));
+
+    // a leased entry is out of the backlog, so the walk goes on
+    _ = try f.commit(&.{.{ .refresh_lease = .{ .limit = 25 } }}, null);
+    for (0..6) |_| _ = f.owner.turn(0);
+    try testing.expectEqual(@as(u64, 2), f.owner.counters.names_queued.load(.monotonic));
+    for (name_dids[0..2]) |did| {
+        const actor = (try f.actor(did)).?;
+        try testing.expect(actor.refresh_due != 0);
+        try testing.expect(actor.display_name.len > 0);
+    }
+    try testing.expectEqual(@as(u64, 0), (try f.actor(name_dids[2])).?.refresh_due);
+
+    // the fetch settles both; a later walk with the same time matches neither
+    for (name_dids[0..2]) |did| _ = try f.commit(&.{.{ .refresh_complete = .{ .did = did } }}, null);
+    f.owner.options.names = .{ .before = f.now(), .apply = true };
+    try f.restart();
+    for (0..6) |_| _ = f.owner.turn(0);
+    try testing.expectEqual(@as(u64, 5), f.owner.counters.names_examined.load(.monotonic));
+    try testing.expectEqual(@as(u64, 0), f.owner.counters.names_queued.load(.monotonic));
+}
+
+test "a name sweep step whose commit fails is walked again" {
+    const f = try Fixture.create(.{});
+    defer f.destroy();
+    try seedNames(f);
+    f.owner.options.names = .{ .before = std.math.maxInt(u64), .apply = true, .scan = 2 };
+    const intruder = try Store.open(testing.allocator, testing.io, f.tmp.dir, "store", .{});
+    intruder.close();
+    for (0..8) |_| _ = f.owner.turn(0);
+    try testing.expectEqual(@as(u64, 1), f.owner.counters.reopens.load(.monotonic));
+    try testing.expectEqual(@as(u64, 4), f.owner.counters.names_examined.load(.monotonic));
+    for (name_dids[0..2]) |did| try testing.expect((try f.actor(did)).?.refresh_due != 0);
+}

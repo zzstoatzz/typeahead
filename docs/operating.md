@@ -947,6 +947,44 @@ and `queued`. If `matched` is what you expect, deploy again with
 the standby and flip as for the dormant sweep. Like that sweep it keeps no
 position, and a deploy without the variables turns it off.
 
+## Name sweep
+
+Bluesky's app writes a new account's handle as its display name and blanks it
+when signup finishes. Until 2026-11-20 a slot kept the handle, and an account
+that never acts again is never fetched again. The name sweep walks every actor
+once and matches a live account whose display name is its handle, whose
+profile was last checked before `NAME_SWEEP_BEFORE` (unix seconds) and which
+is not already queued. Applied, it queues each match for a profile refresh,
+which clears the name when Bluesky's is blank and keeps it when it is not. A
+queueing sweep waits while 200 refreshes are due, so the refresh loop sets its
+pace and an active account waits minutes at most.
+
+Run it on the standby, counting first. 1795305600 is 2026-11-22 00:00 UTC,
+after the fix:
+
+```sh
+just deploy-slot <standby app> -e NAME_SWEEP_BEFORE=1795305600
+fly ssh console -a <standby app> -C "curl -s localhost:8082/health"
+```
+
+`names` in `/health` reports `state`, `examined`, `matched` and `queued`. If
+`matched` is what you expect, deploy again with both variables, naming the
+commit the standby runs:
+
+```sh
+just deploy-slot <standby app> -e NAME_SWEEP_BEFORE=1795305600 -e NAME_SWEEP_APPLY=1 --override-commit <commit>
+```
+
+The refresh loop makes at most 0.5 requests a
+second for up to 25 accounts each, shared with normal activity, so a million
+matches take two to three days. When `state` is `done` and
+`refresh_due_since` is current, check the standby as in
+[upgrade the slots](#upgrade-the-slots) and flip. It removes no accounts, so
+the flip needs no `--actor-count`. The other slot has its own copy of every
+profile and needs the same run. The sweep keeps no position, but a restart
+passes over what was already fetched. A deploy without the variables turns it
+off, so finish with one on each slot.
+
 ## Edge configuration
 
 `/xrpc/` requests have to work for API clients that are not browsers. Keep the

@@ -130,6 +130,29 @@ pub const Reverify = struct {
     }
 };
 
+/// The name sweep's rule: a live account whose display name is its handle,
+/// whose profile was last checked before `before` (seconds) and which is not
+/// already queued for a refresh. Bluesky's app writes a new account's handle
+/// as its display name and blanks it when signup finishes; until 2026-11-20
+/// the store kept the handle. Some accounts do use their handle as their
+/// name, so a match is fetched again, never blanked here. A fetch moves the
+/// check time, so a second walk passes over what the first one settled. With
+/// `apply` false the sweep only counts.
+pub const NameSweep = struct {
+    before: u64,
+    apply: bool = false,
+    /// Actor records one step examines, and how many refreshes may be due
+    /// before a queueing sweep waits. An active account's refresh waits
+    /// behind what is due, so this is kept small.
+    scan: usize = 2000,
+    max_backlog: usize = 200,
+
+    pub fn matches(self: NameSweep, actor: store_mod.Actor) bool {
+        return actor.live() and actor.display_name.len > 0 and std.ascii.eqlIgnoreCase(actor.display_name, actor.handle) and
+            actor.refresh_due == 0 and actor.profile_checked_at < self.before;
+    }
+};
+
 /// Called around every commit and housekeeping pass, for tests that need to
 /// know what a process was doing when it died.
 pub const Trace = struct {
@@ -160,6 +183,8 @@ pub const Options = struct {
     dormant: ?Dormant = null,
     /// Run the reverify sweep with this rule. Null is off.
     reverify: ?Reverify = null,
+    /// Run the name sweep with this rule. Null is off.
+    names: ?NameSweep = null,
     /// Tombstones older than this are pruned; the Worker's cron keeps 7 days.
     tombstone_retention_seconds: u64 = 7 * 86_400,
     prune_seconds: u64 = 60,
@@ -262,6 +287,11 @@ pub const Counters = struct {
     reverify_matched: std.atomic.Value(u64) = .init(0),
     reverify_no_profile: std.atomic.Value(u64) = .init(0),
     reverify_queued: std.atomic.Value(u64) = .init(0),
+    /// Actors the name sweep examined, those its rule matched and those it
+    /// queued for a profile refresh.
+    names_examined: std.atomic.Value(u64) = .init(0),
+    names_matched: std.atomic.Value(u64) = .init(0),
+    names_queued: std.atomic.Value(u64) = .init(0),
     expiry_passes: std.atomic.Value(u64) = .init(0),
     domain_sweeps: std.atomic.Value(u64) = .init(0),
     changes_trimmed: std.atomic.Value(u64) = .init(0),
@@ -306,6 +336,7 @@ pub const Health = struct {
     rescore_running: bool = false,
     dormant: DormantState = .off,
     reverify: DormantState = .off,
+    names: DormantState = .off,
     tombstones: ?u64 = null,
     /// Legacy field; observational queue enumeration is disabled.
     counts_capped: bool = false,
@@ -371,6 +402,9 @@ pub const Owner = struct {
     reverify: DormantState = .off,
     reverify_position: scan.Position = .{},
     reverify_logged: u64 = 0,
+    names: DormantState = .off,
+    names_position: scan.Position = .{},
+    names_logged: u64 = 0,
     next_prune: u64 = 0,
     next_expiry: u64 = 0,
     next_trim: u64 = 0,
@@ -424,6 +458,7 @@ pub const Owner = struct {
         self.rescore_position.deinit(self.gpa);
         self.dormant_position.deinit(self.gpa);
         self.reverify_position.deinit(self.gpa);
+        self.names_position.deinit(self.gpa);
         self.queue.deinit(self.gpa);
         self.group.deinit(self.gpa);
         self.scratch.deinit();
@@ -629,6 +664,7 @@ pub const Owner = struct {
         if (self.options.rescore and self.rescore != .done) try self.rescoreStep(at);
         if (self.options.dormant) |rule| if (self.dormant != .done) try self.dormantStep(at, rule);
         if (self.options.reverify) |rule| if (self.reverify != .done) try self.reverifyStep(at, rule);
+        if (self.options.names) |rule| if (self.names != .done) try self.namesStep(at, rule);
         if (at >= self.next_prune) {
             try self.prune(at);
             self.next_prune = at + self.options.prune_seconds;
@@ -1079,6 +1115,64 @@ pub const Owner = struct {
         }
     }
 
+    const NamesFound = struct {
+        arena: std.mem.Allocator,
+        rule: NameSweep,
+        examined: u64 = 0,
+        dids: std.ArrayList([]const u8) = .empty,
+
+        pub fn entry(self: *NamesFound, key: []const u8, value: []const u8) !void {
+            self.examined += 1;
+            const actor = try store_mod.record.Actor.decode(self.arena, value);
+            if (!self.rule.matches(actor)) return;
+            try self.dids.append(self.arena, try self.arena.dupe(u8, try keys.parseActor(key)));
+        }
+    };
+
+    /// One step of the sweep that files the accounts `rule` matches in the
+    /// refresh queue, where the enrichment loop fetches them at its own pace.
+    /// It walks the actor range `rule.scan` records a step and keeps no
+    /// position, so a restart walks again past what is already queued or
+    /// checked. A queueing sweep waits while `rule.max_backlog` refreshes are
+    /// due. A step that stages nothing ends in a commit, which writes nothing;
+    /// an abort would clear the store's `Seen` and `Sources` on every turn of
+    /// a wait that lasts days.
+    fn namesStep(self: *Owner, at: u64, rule: NameSweep) !void {
+        _ = self.scratch.reset(.retain_capacity);
+        const bounds = keys.Prefix.actor.bounds();
+        if (self.names == .off) {
+            try self.names_position.reset(self.gpa, &bounds[0]);
+            self.names = .running;
+            log.info("name sweep starts: checked before {d}, {s}", .{ rule.before, if (rule.apply) "queueing" else "counting only" });
+        }
+        const batch = try self.store.begin(at);
+        errdefer batch.abort();
+        if (rule.apply and try batch.refreshBacklog(rule.max_backlog) >= rule.max_backlog) return batch.commit();
+        // a step whose commit fails is walked again once the store reopens
+        const from = try self.scratch.allocator().dupe(u8, self.names_position.next.items);
+        errdefer self.names_position.reset(self.gpa, from) catch {
+            self.names = .off;
+        };
+        var found: NamesFound = .{ .arena = self.scratch.allocator(), .rule = rule };
+        _ = try scan.run(self.gpa, self.store.db(), &self.names_position, &bounds[1], .{ .limit = rule.scan }, &found);
+        var queued: u64 = 0;
+        if (rule.apply) {
+            for (found.dids.items) |did| queued += @intFromBool((try batch.apply(.{ .refresh_enqueue = .{ .did = did, .due = at } })).applied);
+        }
+        try batch.commit();
+        const c = &self.counters;
+        const examined = c.names_examined.fetchAdd(found.examined, .monotonic) + found.examined;
+        const matched = c.names_matched.fetchAdd(found.dids.items.len, .monotonic) + found.dids.items.len;
+        const sent = c.names_queued.fetchAdd(queued, .monotonic) + queued;
+        if (self.names_position.done) {
+            self.names = .done;
+            log.info("name sweep done: {d} examined, {d} matched, {d} queued", .{ examined, matched, sent });
+        } else if (examined - self.names_logged >= 500_000) {
+            self.names_logged = examined;
+            log.info("name sweep: {d} examined, {d} matched, {d} queued", .{ examined, matched, sent });
+        }
+    }
+
     /// One step of the pass that makes a lapsed label stop hiding its actor:
     /// walk the next stretch of the label range and recompute `hidden` for
     /// every account holding an expired label. An actor whose flag is already
@@ -1134,6 +1228,7 @@ pub const Owner = struct {
         fresh.rescore_running = self.rescore == .running;
         fresh.dormant = self.dormant;
         fresh.reverify = self.reverify;
+        fresh.names = self.names;
         fresh.maintenance = self.store.stats();
     }
 

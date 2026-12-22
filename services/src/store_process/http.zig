@@ -201,6 +201,9 @@ pub const HealthBody = struct {
     /// The sweep that sends never-resolved handles back through identity
     /// resolution (`owner.Reverify`), since this process started.
     reverify: struct { state: []const u8, examined: u64, matched: u64, no_profile: u64, queued: u64 },
+    /// The sweep that asks again for the profile of an account whose display
+    /// name is its handle (`owner.NameSweep`), since this process started.
+    names: struct { state: []const u8, examined: u64, matched: u64, queued: u64 },
     identity: struct { leased: u64, lease_failed: u64, verified: u64, unverified: u64, no_handle: u64, did_failed: u64, retried: u64, commit_failed: u64 },
     plc: struct { pages: u64, operations: u64, failed: u64 },
     labels: struct { frames: u64, adopted: u64, malformed: u64, ignored: u64, commits: u64, commit_failed: u64, cursor: i64, newest_cts: i64 },
@@ -560,6 +563,12 @@ pub fn healthBody(ctx: *const Context, arena: Allocator) !HealthBody {
             .matched = load(&c.reverify_matched),
             .no_profile = load(&c.reverify_no_profile),
             .queued = load(&c.reverify_queued),
+        },
+        .names = .{
+            .state = @tagName(health.names),
+            .examined = load(&c.names_examined),
+            .matched = load(&c.names_matched),
+            .queued = load(&c.names_queued),
         },
         .housekeeping = .{
             .hidden_refreshed = load(&c.hidden_refreshed),

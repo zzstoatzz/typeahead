@@ -1134,6 +1134,13 @@ pub const Batch = struct {
         return count.entries;
     }
 
+    /// Profile refreshes due now behind the front, counted up to `limit`. The
+    /// count includes what this batch has staged. Committing the batch keeps
+    /// the floor this finds, so the next count walks no deleted entries.
+    pub fn refreshBacklog(self: *Batch, limit: usize) !usize {
+        return (try self.oldest(self.tmp(), .refresh, self.now, limit)).len;
+    }
+
     fn handleVerdict(self: *Batch, old: Actor, c: change.Enrichment) !change.HandleVerdict {
         const check = c.handle_check orelse return .none;
         if (c.handle.len == 0 or std.ascii.eqlIgnoreCase(c.handle, old.handle)) return .none;

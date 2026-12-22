@@ -31,6 +31,8 @@
 //! | `REVERIFY_SWEEP_BEFORE`  | no       | unix seconds; set, the owner walks every actor once per start and counts the live accounts with a handle, no profile field and no identity resolution since then (`owner.Reverify`). Unset, no sweep runs |
 //! | `REVERIFY_SWEEP_ALL`     | no       | `1` matches accounts that hold a profile too |
 //! | `REVERIFY_SWEEP_APPLY`   | no       | `1` queues what that sweep matches for identity resolution; anything else only counts |
+//! | `NAME_SWEEP_BEFORE`      | no       | unix seconds; set, the owner walks every actor once per start and counts the live accounts whose display name is their handle and whose profile was last checked before then (`owner.NameSweep`). Unset, no sweep runs |
+//! | `NAME_SWEEP_APPLY`       | no       | `1` queues what that sweep matches for a profile refresh; anything else only counts. Refused without `NAME_SWEEP_BEFORE` |
 //! | `CONTROL_URL`            | no       | the Worker's origin, `https://…`; with `SLOT_CONTROL_SECRET` it turns the control loop on: this slot pulls moderation policy and indexing requests from `/slot/control/*` there (`control.zig`). Unset, or `STORE_OFFLINE`, the loop is off and policy is whatever the store holds |
 //! | `SLOT_CONTROL_SECRET`    | no       | bearer secret for those endpoints, at least 32 bytes, the same value the Worker holds. It reads and can change nothing; never the Worker's admin secret |
 //! | `CONTROL_POLL_SECONDS`   | no       | seconds between polls, 5 to 3600, default 30; each rest is stretched by up to 20 % |
@@ -61,10 +63,13 @@ pub const Config = struct {
     dormant: ?DormantSweep = null,
     /// Null when the reverify sweep is off.
     reverify: ?ReverifySweep = null,
+    /// Null when the name sweep is off.
+    names: ?NameSweep = null,
 };
 
 pub const DormantSweep = struct { from: u64, to: u64, apply: bool };
 pub const ReverifySweep = struct { before: u64, all: bool, apply: bool };
+pub const NameSweep = struct { before: u64, apply: bool };
 
 pub const Control = union(enum) {
     off,
@@ -88,7 +93,7 @@ pub const Index = struct {
 pub const default_admin_url = "http://127.0.0.1:8081";
 var source_id_buf: [128]u8 = undefined;
 
-pub const Error = error{ StoreDirRequired, EmptyReadSecret, IndexNotLoopback, InvalidIndexPushInterval, InvalidIndexResyncAfter, InvalidEnrichment, InvalidCorpusScan, InvalidDormantSweep, InvalidReverifySweep };
+pub const Error = error{ StoreDirRequired, EmptyReadSecret, IndexNotLoopback, InvalidIndexPushInterval, InvalidIndexResyncAfter, InvalidEnrichment, InvalidCorpusScan, InvalidDormantSweep, InvalidReverifySweep, InvalidNameSweep };
 
 fn flag(getenv: Getenv, comptime name: [:0]const u8) bool {
     return if (getenv(name)) |text| std.mem.eql(u8, text, "1") else false;
@@ -150,6 +155,11 @@ pub fn load(getenv: Getenv) Error!Config {
         if (before == 0) return error.InvalidReverifySweep;
         config.reverify = .{ .before = before, .all = flag(getenv, "REVERIFY_SWEEP_ALL"), .apply = flag(getenv, "REVERIFY_SWEEP_APPLY") };
     }
+    if (getenv("NAME_SWEEP_BEFORE")) |text| {
+        const before = std.fmt.parseInt(u64, text, 10) catch return error.InvalidNameSweep;
+        if (before == 0) return error.InvalidNameSweep;
+        config.names = .{ .before = before, .apply = flag(getenv, "NAME_SWEEP_APPLY") };
+    } else if (flag(getenv, "NAME_SWEEP_APPLY")) return error.InvalidNameSweep;
     return config;
 }
 
@@ -405,4 +415,16 @@ test "the reverify sweep needs a positive time and only counts unless told to ap
     try testing.expect(applying.apply and applying.all);
     try testing.expectError(error.InvalidReverifySweep, load(fakeEnv(&.{ base, .{ "REVERIFY_SWEEP_BEFORE", "0" } })));
     try testing.expectError(error.InvalidReverifySweep, load(fakeEnv(&.{ base, .{ "REVERIFY_SWEEP_BEFORE", "soon" } })));
+}
+
+test "the name sweep needs a positive time and only counts unless told to apply" {
+    const base = [2][]const u8{ "STORE_DIR", "/d" };
+    try testing.expect((try load(fakeEnv(&.{base}))).names == null);
+    const counting = (try load(fakeEnv(&.{ base, .{ "NAME_SWEEP_BEFORE", "100" } }))).names.?;
+    try testing.expectEqual(@as(u64, 100), counting.before);
+    try testing.expect(!counting.apply);
+    try testing.expect((try load(fakeEnv(&.{ base, .{ "NAME_SWEEP_BEFORE", "100" }, .{ "NAME_SWEEP_APPLY", "1" } }))).names.?.apply);
+    try testing.expectError(error.InvalidNameSweep, load(fakeEnv(&.{ base, .{ "NAME_SWEEP_BEFORE", "0" } })));
+    try testing.expectError(error.InvalidNameSweep, load(fakeEnv(&.{ base, .{ "NAME_SWEEP_BEFORE", "soon" } })));
+    try testing.expectError(error.InvalidNameSweep, load(fakeEnv(&.{ base, .{ "NAME_SWEEP_APPLY", "1" } })));
 }
