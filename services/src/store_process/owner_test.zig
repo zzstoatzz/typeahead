@@ -388,10 +388,11 @@ test "a restarted rescore pass resumes from its stored position" {
     try testing.expectEqual(@as(?u64, authority.version), (try f.cursors()).score_version);
 }
 
-const dormant_dids = [_][]const u8{ "did:plc:d1", "did:plc:d2", "did:plc:d3", "did:plc:d4", "did:plc:d5" };
+const dormant_dids = [_][]const u8{ "did:plc:d1", "did:plc:d2", "did:plc:d3", "did:plc:d4", "did:plc:d5", "did:plc:d6" };
 
-/// d1 and d5 were only ever sighted; d2 has posts, d3 a display name and d4
-/// an operator's override.
+/// d1, d5 and d6 were only ever sighted; d2 has posts, d3 a display name and
+/// d4 an operator's override. A later fetch settled for all but d6 and found
+/// nothing.
 fn seedDormant(f: *Fixture) !void {
     _ = try f.commit(&.{
         .{ .observe = .{ .did = dormant_dids[0] } },
@@ -401,39 +402,50 @@ fn seedDormant(f: *Fixture) !void {
         .{ .observe = .{ .did = dormant_dids[3] } },
         .{ .override_set = .{ .did = dormant_dids[3], .action = .show } },
         .{ .observe = .{ .did = dormant_dids[4] } },
+        .{ .observe = .{ .did = dormant_dids[5] } },
     }, .{ .bridge = 1 });
+    f.advance(2 * store_mod.change.activity_interval);
+    for (dormant_dids[0..5]) |did| _ = try f.commit(&.{.{ .refresh_complete = .{ .did = did } }}, null);
 }
 
-test "the dormant rule matches only a live account with no sign of activity inside its window" {
+test "the dormant rule matches only a live account with no sign of activity inside its window, once a later fetch found none" {
     const rule: owner_mod.Dormant = .{ .from = 100, .to = 200 };
-    const empty: store_mod.Actor = .{ .last_activity_at = 150 };
-    try testing.expect(rule.matches(empty));
+    const later = 151 + store_mod.change.activity_interval;
+    try testing.expect(rule.matches(.{ .last_activity_at = 150, .profile_checked_at = later }));
+    try testing.expect(rule.matches(.{ .last_activity_at = 150, .profile_checked_at = later, .profile_source = .bsky }));
     for ([_]store_mod.Actor{
-        .{ .last_activity_at = 99 },
-        .{ .last_activity_at = 201 },
-        .{ .last_activity_at = 150, .status = .deactivated },
-        .{ .last_activity_at = 150, .override = .show },
-        .{ .last_activity_at = 150, .display_name = "D" },
-        .{ .last_activity_at = 150, .avatar = "cid" },
-        .{ .last_activity_at = 150, .posts_count = 1 },
-        .{ .last_activity_at = 150, .follows_count = 1 },
-        .{ .last_activity_at = 150, .followers_count = 1 },
+        .{ .last_activity_at = 99, .profile_checked_at = later },
+        .{ .last_activity_at = 201, .profile_checked_at = 2 * later },
+        .{ .last_activity_at = 150, .profile_checked_at = later, .status = .deactivated },
+        .{ .last_activity_at = 150, .profile_checked_at = later, .override = .show },
+        .{ .last_activity_at = 150, .profile_checked_at = later, .display_name = "D" },
+        .{ .last_activity_at = 150, .profile_checked_at = later, .avatar = "cid" },
+        .{ .last_activity_at = 150, .profile_checked_at = later, .posts_count = 1 },
+        .{ .last_activity_at = 150, .profile_checked_at = later, .follows_count = 1 },
+        .{ .last_activity_at = 150, .profile_checked_at = later, .followers_count = 1 },
+        // never fetched, fetched before the account acted, or answered by a
+        // source with no counts
+        .{ .last_activity_at = 150 },
+        .{ .last_activity_at = 150, .profile_checked_at = 140 },
+        .{ .last_activity_at = 150, .profile_checked_at = later - 1 },
+        .{ .last_activity_at = 150, .profile_checked_at = later, .profile_source = .pds },
     }) |actor| try testing.expect(!rule.matches(actor));
 }
 
 test "a counting dormant sweep reports what it would remove and removes nothing" {
-    const f = try Fixture.create(.{ .dormant = .{ .from = 1, .to = std.math.maxInt(u64), .scan = 2 } });
+    const f = try Fixture.create(.{});
     defer f.destroy();
     try seedDormant(f);
+    f.owner.options.dormant = .{ .from = 1, .to = std.math.maxInt(u64), .scan = 2 };
     for (0..6) |_| _ = f.owner.turn(0);
     const c = &f.owner.counters;
-    try testing.expectEqual(@as(u64, 5), c.dormant_examined.load(.monotonic));
+    try testing.expectEqual(@as(u64, 6), c.dormant_examined.load(.monotonic));
     try testing.expectEqual(@as(u64, 2), c.dormant_matched.load(.monotonic));
     try testing.expectEqual(@as(u64, 0), c.dormant_removed.load(.monotonic));
     for (dormant_dids) |did| try testing.expect((try f.actor(did)) != null);
     // done: further turns do not walk again
     for (0..3) |_| _ = f.owner.turn(0);
-    try testing.expectEqual(@as(u64, 5), c.dormant_examined.load(.monotonic));
+    try testing.expectEqual(@as(u64, 6), c.dormant_examined.load(.monotonic));
 }
 
 test "a removing dormant sweep waits for the bridge, forgets the matches, and a forgotten account returns when it acts" {
@@ -449,6 +461,8 @@ test "a removing dormant sweep waits for the bridge, forgets the matches, and a 
     try testing.expect((try f.actor(dormant_dids[0])) == null);
     try testing.expect((try f.actor(dormant_dids[4])) == null);
     for (dormant_dids[1..4]) |did| try testing.expect((try f.actor(did)).?.live());
+    // as empty as d1, but never fetched
+    try testing.expect((try f.actor(dormant_dids[5])).?.live());
 
     _ = try f.commit(&.{.{ .observe = .{ .did = dormant_dids[0] } }}, null);
     try testing.expect((try f.actor(dormant_dids[0])).?.live());

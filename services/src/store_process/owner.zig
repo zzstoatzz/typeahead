@@ -87,10 +87,16 @@ pub const DormantState = enum { off, running, done };
 /// The dormant sweep's rule: a live account with no override that shows no
 /// sign of ever doing anything (no profile field, no posts, follows or
 /// followers) and was last stamped active within `[from, to]`, in seconds.
+/// An empty record says nothing about an account whose profile was never
+/// fetched, so a match also needs a fetch that settled after that activity.
 /// The store created such accounts from `#identity` events alone until
 /// 2026-12-03; `from` and `to` bound when that happened. With `apply` false
 /// the sweep only counts.
 pub const Dormant = struct {
+    /// When both slots had stopped stamping activity from `#identity`. Any
+    /// later stamp is something the account did, so no window may pass it.
+    pub const latest_to = 1_796_332_800;
+
     from: u64,
     to: u64,
     apply: bool = false,
@@ -102,7 +108,16 @@ pub const Dormant = struct {
     pub fn matches(self: Dormant, actor: store_mod.Actor) bool {
         return actor.live() and actor.override == .none and !actor.holdsProfile() and
             actor.posts_count == 0 and actor.follows_count == 0 and actor.followers_count == 0 and
-            actor.last_activity_at >= self.from and actor.last_activity_at <= self.to;
+            actor.last_activity_at >= self.from and actor.last_activity_at <= self.to and fetchedSince(actor);
+    }
+
+    /// Whether the counts and profile fields come from a fetch that followed
+    /// everything the account is known to have done. A stamp stands for up to
+    /// `activity_interval` of activity. A PDS holds no counts, so its answer
+    /// does not show that there are none.
+    fn fetchedSince(actor: store_mod.Actor) bool {
+        return actor.profile_source != .pds and
+            actor.profile_checked_at > actor.last_activity_at +| store_mod.change.activity_interval;
     }
 };
 

@@ -26,7 +26,7 @@
 //! | `ENRICH_APPVIEW_URL`     | no       | the appview asked for profiles, default `https://public.api.bsky.app` |
 //! | `ENRICH_BLACKSKY_URL`    | no       | the appview asked about accounts Bluesky took down, default `https://api.blacksky.community` |
 //! | `CORPUS_SCAN_SECONDS`    | no       | retired; only `0` is accepted, no scanner exists in this role |
-//! | `DORMANT_SWEEP_FROM`, `DORMANT_SWEEP_TO` | no | unix seconds; set, the owner walks every actor once per start and counts the live accounts with no profile field, posts, follows or followers that were last active between them (`owner.Dormant`). Unset, no sweep runs |
+//! | `DORMANT_SWEEP_FROM`, `DORMANT_SWEEP_TO` | no | unix seconds; set, the owner walks every actor once per start and counts the live accounts with no profile field, posts, follows or followers that were last active between them and have had their profile fetched since (`owner.Dormant`). `DORMANT_SWEEP_TO` may not pass 1796332800. Unset, no sweep runs |
 //! | `DORMANT_SWEEP_APPLY`    | no       | `1` makes that sweep remove what it matches; anything else only counts |
 //! | `REVERIFY_SWEEP_BEFORE`  | no       | unix seconds; set, the owner walks every actor once per start and counts the live accounts with a handle, no profile field and no identity resolution since then (`owner.Reverify`). Unset, no sweep runs |
 //! | `REVERIFY_SWEEP_ALL`     | no       | `1` matches accounts that hold a profile too |
@@ -49,6 +49,7 @@
 const std = @import("std");
 const ingest = @import("../ingest.zig");
 const enrich = @import("enrich.zig");
+const owner = @import("owner.zig");
 const control = @import("control.zig");
 
 pub const Config = struct {
@@ -146,7 +147,7 @@ pub fn load(getenv: Getenv) Error!Config {
     if (getenv("DORMANT_SWEEP_FROM")) |from_text| {
         const from = std.fmt.parseInt(u64, from_text, 10) catch return error.InvalidDormantSweep;
         const to = std.fmt.parseInt(u64, getenv("DORMANT_SWEEP_TO") orelse return error.InvalidDormantSweep, 10) catch return error.InvalidDormantSweep;
-        if (from == 0 or to < from) return error.InvalidDormantSweep;
+        if (from == 0 or to < from or to > owner.Dormant.latest_to) return error.InvalidDormantSweep;
         const apply = if (getenv("DORMANT_SWEEP_APPLY")) |text| std.mem.eql(u8, text, "1") else false;
         config.dormant = .{ .from = from, .to = to, .apply = apply };
     }
@@ -403,6 +404,8 @@ test "the dormant sweep needs both ends of its window and only counts unless tol
     try testing.expectError(error.InvalidDormantSweep, load(fakeEnv(&.{ base, .{ "DORMANT_SWEEP_FROM", "100" } })));
     try testing.expectError(error.InvalidDormantSweep, load(fakeEnv(&.{ base, .{ "DORMANT_SWEEP_FROM", "200" }, .{ "DORMANT_SWEEP_TO", "100" } })));
     try testing.expectError(error.InvalidDormantSweep, load(fakeEnv(&.{ base, .{ "DORMANT_SWEEP_FROM", "soon" }, .{ "DORMANT_SWEEP_TO", "100" } })));
+    try testing.expect((try load(fakeEnv(&.{ base, .{ "DORMANT_SWEEP_FROM", "1795975200" }, .{ "DORMANT_SWEEP_TO", "1796332800" } }))).dormant != null);
+    try testing.expectError(error.InvalidDormantSweep, load(fakeEnv(&.{ base, .{ "DORMANT_SWEEP_FROM", "1795975200" }, .{ "DORMANT_SWEEP_TO", "1796332801" } })));
 }
 
 test "the reverify sweep needs a positive time and only counts unless told to apply" {

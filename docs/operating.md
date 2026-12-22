@@ -887,14 +887,19 @@ When Bluesky rewrote every DID document it hosts, starting 2026-11-30, that
 added about 50,000 dormant accounts an hour. The dormant sweep removes them.
 It walks every actor once and matches a live account with no operator
 override that has no display name, description, avatar or banner, no posts,
-follows or followers, and was last stamped active inside a window. A removed
+follows or followers, was last stamped active inside a window, and has had its
+profile fetched since. An account that was never fetched looks just as empty, so
+it is kept: the sweeps of 2026-12-04 did not check this and removed accounts
+that had profiles, follows and posts. A removed
 account is forgotten, not tombstoned: the next thing it does creates it again.
 
 The window is unix seconds. For the 2026 rewrite it is 1795975200
 (2026-11-29 18:00 UTC; the PLC directory shows the rewrite beginning between
 18:06 and 22:00 that evening) to 1796332800 (2026-12-03 21:20 UTC, after both
 slots took the fix). It also matches older accounts that are empty and were stamped
-by the rewrite; they return the same way.
+by the rewrite; they return the same way. A window may not end later than
+this one: from then on a stamp means the account itself did something, and the
+store refuses to start.
 
 Run it on the standby, counting first:
 
