@@ -1,9 +1,11 @@
 import { FAVICON } from "../types";
 import { escHtml as esc } from "../utils";
 import { THEME_CSS, THEME_HEAD, THEME_SCRIPT } from "./theme";
-import { reportProviders, cacheState, fallback, mean, pairs, summarize, type Observation, type Report } from "../eval/model";
+import { CORPUS_VERSION, reportProviders, cacheState, fallback, mean, pairs, summarize, type Observation, type Report, type SpeedSample } from "../eval/model";
 import { DIMENSIONS, score, weightsFrom } from "../eval/score";
 import type { RunEntry } from "../eval/archive";
+import { speedSummary } from "../eval/speed";
+import { EVAL_SPEED_CSS, evalSpeed, speedRows } from "./eval-speed";
 import { EVAL_TIMING_CSS, evalTiming } from "./eval-timing";
 import { EVAL_RELEVANCE_CSS, evalRelevance } from "./eval-relevance";
 import { EVAL_METHOD_CSS, evalMethod } from "./eval-method";
@@ -49,7 +51,7 @@ function queryDetails(observations: Observation[]): string {
   }).join("");
 }
 
-export function evalPage(report: Report | null, params = new URLSearchParams(), runs: RunEntry[] = []): string {
+export function evalPage(report: Report | null, params = new URLSearchParams(), runs: RunEntry[] = [], week: SpeedSample[] = report?.speed?.samples ?? []): string {
   const locationLabel = (location: string) => location === "Cloudflare Workers (ENAM placement hint)" ? "Cloudflare Workers" : location;
   if (report) report = { ...report, location: locationLabel(report.location) };
   runs = runs.map(run => ({ ...run, location: locationLabel(run.location) }));
@@ -58,7 +60,9 @@ export function evalPage(report: Report | null, params = new URLSearchParams(), 
   const weights = weightsFrom(params);
   const observations = report?.observations ?? [];
   const providers = reportProviders(report);
-  const result = score(observations, weights, providers);
+  // runs before v3 were timed only by the collector; their pages keep that score
+  const home = report?.corpus === CORPUS_VERSION || report?.speed ? speedSummary(week, providers) : undefined;
+  const result = score(observations, weights, providers, home);
   const summaries = providers.map(p => summarize(observations.filter(o => o.provider === p)));
   const link = (view: string) => { const next = new URLSearchParams(state); next.set("view", view); return `/eval?${esc(next.toString())}#${view}`; };
   const hidden = (except: string[]) => [...state].filter(([key]) => !except.includes(key)).map(([key, v]) => `<input type="hidden" name="${esc(key)}" value="${esc(v)}">`).join("");
@@ -74,11 +78,11 @@ export function evalPage(report: Report | null, params = new URLSearchParams(), 
   const matched = pairs(observations);
   const overlap = mean(matched.flatMap(p => p.overlap === null ? [] : [p.overlap]));
   const completed = observations.filter(o => o.outcome !== "pending").length;
-  const medianRow = ["median response", ...summaries.map(s => number(s.medianMs, " ms"))];
+  const medianRow = [home ? "median response, from the collector" : "median response", ...summaries.map(s => number(s.medianMs, " ms"))];
   const labelsRow = ["labels coverage", ...summaries.map(s => report?.actorFieldsVersion ? number(s.labelsPct, "%") : "not captured")];
   const verificationRow = ["verification coverage", ...summaries.map(s => report?.actorFieldsVersion ? number(s.verificationPct, "%") : "not captured")];
   const primaryRows = [
-    medianRow,
+    ...(home ? speedRows(home) : [medianRow]),
     ["successful requests", ...summaries.map(s => `${s.ok} / ${s.completed}`)],
     ["exact handle first", ...summaries.map(s => number(s.exactPct, "%"))],
     labelsRow,
@@ -115,14 +119,15 @@ export function evalPage(report: Report | null, params = new URLSearchParams(), 
   .drill{border-top:1px solid var(--line)}.drill>summary{padding:15px 0;min-height:50px;font-size:.85rem;list-style-position:inside}.drill>summary .hint{color:var(--muted);font-size:.7rem;margin-left:10px}.drill-content{padding:0 0 20px}table{width:100%;border-collapse:collapse;font-size:.78rem}th,td{padding:10px 8px;border-bottom:1px solid var(--line);text-align:right;font-weight:400}th:first-child,td:first-child{text-align:left}thead th{color:var(--muted);font-size:.7rem}td input{width:76px;text-align:right}.table-scroll{overflow-x:auto}.weight-actions{display:flex;gap:16px;align-items:center;margin-top:12px}.rules{display:grid;gap:8px;margin:16px 0;font:14px/1.5 system-ui,sans-serif;color:var(--muted)}.rules p{margin:0}.rules b{font-weight:500;color:var(--text)}
   .agreement{display:flex;gap:24px;flex-wrap:wrap;font-size:.75rem;color:var(--muted);margin:16px 0}.agreement strong{color:var(--bright)}.filters{display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-bottom:16px}.filters label{display:flex;flex-direction:column;gap:4px}.chart-scroll{overflow-x:auto;margin:16px 0}.chart{display:block;width:100%;min-width:640px}.grid-line{stroke:var(--line)}.axis,.value-label{fill:var(--muted);font-size:11px}.query-label{fill:var(--text);font-size:13px}.legend{display:flex;gap:20px;font-size:.75rem}.query-detail{border-bottom:1px solid var(--line)}.query-detail summary{padding:12px 0;min-height:44px;font-size:.8rem}.query-detail summary span{color:var(--muted);margin-left:12px;font-size:.7rem}.query-detail summary strong{font-weight:500}.result-columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:24px;padding:8px 0 20px}.result-columns section{min-width:0}.result-columns h3{font-size:.85rem;font-weight:500}.result-sample{font-size:.75rem;overflow-wrap:anywhere;margin:12px 0 20px}.result-sample ol{padding-left:24px}.result-sample li{padding:4px 0}.result-sample li span{display:block;color:var(--muted)}.dim{font-size:.65rem;color:var(--muted)}.method{font:14px/1.6 system-ui,sans-serif;color:var(--muted)}.method p{margin:8px 0}.empty{padding:24px 0;color:var(--muted)}footer{border-top:1px solid var(--line);padding-top:12px;margin-top:8px;display:flex;gap:16px;justify-content:space-between;font-size:.7rem;color:var(--muted)}
   @media(max-width:600px){.container{padding:12px 16px 28px}header nav{gap:10px}.toolbar{gap:6px}.toolbar form{width:100%}.toolbar select{flex:1;min-width:0;font-size:16px}.score-panel{padding:14px 12px}.score-row{grid-template-columns:78px 1fr 48px;gap:8px;min-height:56px}.score-row strong{font-size:1.3rem}.score-row>span:first-child{font-size:.75rem}.scale{margin-left:86px;margin-right:56px}.section-head{margin-bottom:6px}.glance{gap:8px;margin:12px 0}.glance .label{font-size:.65rem}.glance .values{flex-direction:column;gap:2px;font-size:.9rem}.drill>summary .hint{display:block;margin:5px 0 0 16px}.result-columns{grid-template-columns:1fr}.query-detail summary span{display:block;margin:4px 0 0 16px}.filters label{flex:1 1 100%}.filters button{width:100%}.table-scroll table{min-width:460px}#dimensions table{min-width:0}#dimensions td,#dimensions th{padding:8px 4px}#dimensions input{width:64px}.weight-actions{flex-wrap:wrap}.score-caption{font-size:.65rem}}
-  .container{--tern-color:color-mix(in srgb,var(--amber) 85%,var(--text))}${EVAL_TIMING_CSS}${EVAL_METHOD_CSS}${EVAL_RELEVANCE_CSS}</style></head><body><main class="container">
+  .container{--tern-color:color-mix(in srgb,var(--amber) 85%,var(--text))}${EVAL_TIMING_CSS}${EVAL_METHOD_CSS}${EVAL_RELEVANCE_CSS}${EVAL_SPEED_CSS}</style></head><body><main class="container">
   <header><a class="wordmark" href="/">typeahead</a><nav><a href="/stats">stats</a><a href="/docs">docs</a><button class="theme-btn" id="theme-toggle">theme: auto</button></nav></header>
   <div class="toolbar"><h1>eval</h1>${report ? `<form action="/eval" method="get">${hidden(["run", "view"])}<label for="run">run</label><select id="run" name="run">${(runs.length ? runs : [{ run: report.run, startedAt: report.startedAt, location: report.location }]).map(r => `<option value="${esc(r.run)}"${selected(r.run, report.run)}>${new Date(r.startedAt).toISOString().slice(0, 16).replace("T", " ")} UTC · ${esc(r.location)}</option>`).join("")}</select><button>view</button></form>` : ""}</div>
-  ${report ? `<section class="score-panel" aria-label="aggregate benchmark comparison"><div class="section-head"><h2>score <span class="muted">/ 100</span></h2>${evalMethod(report, weights)}</div>
+  ${report ? `<section class="score-panel" aria-label="aggregate benchmark comparison"><div class="section-head"><h2>score <span class="muted">/ 100</span></h2>${evalMethod(report, weights, !!home)}</div>
   ${result.providers.map(p => `<a class="score-row ${p.provider}-text" href="${link("dimensions")}" aria-label="${names[p.provider]} benchmark score ${number(p.total)}. Inspect dimensions and weights."><span>${names[p.provider]}</span><span class="track">${p.total === null ? "" : p.dimensions.map(d => `<span class="segment" style="width:${d.contribution ?? 0}%" title="${d.label}: ${number(d.contribution)} points"></span>`).join("")}</span><strong>${number(p.total)}</strong></a>`).join("")}
-  <div class="scale" aria-hidden="true"><span>0</span><span>50</span><span>100</span></div><div class="score-caption"><span>${result.queries} queries · ${result.matched} matched cases · ${esc(report.location)}</span><a href="${link("dimensions")}">weights ↗</a></div></section>
+  <div class="scale" aria-hidden="true"><span>0</span><span>50</span><span>100</span></div><div class="score-caption"><span>${result.queries} queries · ${result.matched} matched cases · ${home ? "speed from US home connections, past week" : esc(report.location)}</span><a href="${link("dimensions")}">weights ↗</a></div></section>
   <div class="glance-table"><table><thead><tr><th></th>${providers.map(p => `<th class="${p}-text">${names[p]}</th>`).join("")}</tr></thead><tbody>${primaryRows.map(row => `<tr><th>${row[0]}</th>${row.slice(1).map(value => `<td>${value}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
   ${result.excluded ? `<p class="notice">${result.excluded} incomplete or fallback cases excluded.</p>` : ""}${summaries[0].fallbacks ? `<p class="notice">${summaries[0].fallbacks} typeahead answers came from Bluesky fallback.</p>` : ""}
+  ${home && report.speed ? evalSpeed(report, week, home, params.get("view") === "speed") : home ? `<p class="notice">no home-connection timings in this run, so speed is unscored.</p>` : ""}
   ${evalRelevance(report, runs, params.get("view") === "relevance")}
   ${evalTiming(report, state)}
   <details class="drill" id="dimensions"${open("dimensions")}><summary>score &amp; weights</summary><div class="drill-content"><form action="/eval#dimensions" method="get">${hidden(["speed", "availability", "exact", "view"])}<input type="hidden" name="view" value="dimensions"><div class="table-scroll"><table><thead><tr><th>dimension</th>${providers.map(p => `<th class="${p}-text">${names[p]}</th>`).join("")}<th>weight</th></tr></thead><tbody>${DIMENSIONS.map((d, i) => `<tr><th scope="row"><label for="weight-${d.id}">${d.label}</label></th>${result.providers.map(p => `<td>${number(p.dimensions[i].points)}</td>`).join("")}<td><input id="weight-${d.id}" name="${d.id}" type="number" min="0" max="100" step="1" value="${weights[d.id]}"></td></tr>`).join("")}</tbody></table></div><div class="weight-actions"><button>apply weights</button><a href="/eval?${esc(new URLSearchParams({ run: report.run, view: "dimensions" }).toString())}#dimensions">reset weights</a><span class="muted">weights normalize to 100%</span></div></form><div class="rules">${DIMENSIONS.map(d => `<p><b>${d.label}.</b> ${d.rule}</p>`).join("")}<p>Each query has equal weight within a dimension; repeated passes are averaged first. Only completed pairs are scored. A missing weighted dimension leaves the total unscored. Relevance is measured on its own and does not change this score.</p></div></div></details>

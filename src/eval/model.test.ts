@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { DAILY_BUDGET, GAP_MS, HISTORY_QUERIES, PROVIDERS, QUERIES, cacheState, cooldown, nextAllowed, pairs, summarize } from "./model";
+import { ASKS, DAILY_BUDGET, GAP_MS, HISTORY_QUERIES, PROVIDERS, QUERIES, cacheState, cooldown, nextAllowed, pairs, summarize } from "./model";
 import { observation } from "./fixture";
 import { newRun, reservation, sample } from "./sampling";
+import { SPEED_QUERIES } from "./speed";
 
 test("failures and interrupted attempts stay out of successful latency and completeness denominators", () => {
   const s = summarize([observation(), observation({ outcome: "http-error", status: 503, ms: 9000, actors: [] }),
@@ -35,14 +36,13 @@ test("429 honors both Retry-After formats and reset without shrinking the minimu
   expect(cooldown(200, new Headers({ "ratelimit-remaining": "0", "ratelimit-reset": String((now + 7_200_000) / 1000) }), now)).toBe(now + 7_200_000);
 });
 
-test("a run asks forty different queries once each, the first test set among them", () => {
+test("a run asks the first test set once, and with the speed questions stays inside the daily budget", () => {
   const run = newRun(0, "local");
-  expect(new Set(QUERIES.map(query => query.q)).size).toBe(40);
-  expect(QUERIES.slice(0, HISTORY_QUERIES.length)).toEqual([...HISTORY_QUERIES]);
+  expect(QUERIES).toEqual(HISTORY_QUERIES);
   for (let next = reservation(run, 0); next; next = reservation(run, 0)) run.observations.push(next);
   expect(run.observations.length).toBe(QUERIES.length * PROVIDERS.length);
   expect(new Set(run.observations.map(o => o.provider + o.q)).size).toBe(run.observations.length);
-  expect(run.observations.filter(o => o.provider === "typeahead").length).toBeLessThanOrEqual(DAILY_BUDGET);
+  expect(run.observations.filter(o => o.provider === "typeahead").length + SPEED_QUERIES * ASKS).toBeLessThanOrEqual(DAILY_BUDGET);
 });
 
 test("cache observations distinguish unknown from miss", () => {

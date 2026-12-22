@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { INDEX_KEY, publishReports, readSnapshot } from "./archive";
+import { INDEX_KEY, publishReports, readSnapshot, readSpeedWeek, reportKey } from "./archive";
 import { reportSchema, type Report } from "./model";
 import { RELEVANCE_VERSION } from "./relevance";
 import { observation } from "./fixture";
@@ -58,4 +58,20 @@ test("import validation rejects duplicate observations and mismatched run proven
   const o = { id: "a", run: "different", corpus: "v1", provider: "typeahead", q: "a", category: "prefix", round: 0, startedAt: 1, finishedAt: 2, ms: 1, outcome: "ok", status: 200, actors: [], headers: {}, error: null, cooldownUntil: 0 };
   expect(reportSchema.safeParse({ ...report, observations: [o] }).success).toBe(false);
   expect(reportSchema.safeParse({ ...report, observations: [{ ...o, run: "r" }, { ...o, run: "r" }] }).success).toBe(false);
+});
+
+test("the speed week is this run and the ones up to seven days before it, and one unreadable run does not hide the rest", async () => {
+  const day = 86_400_000;
+  const run = (startedAt: number): Report => ({ ...report, run: `day ${startedAt / day}`, startedAt, speed: { sequence: 0, samples: [{
+    provider: "typeahead", q: `day ${startedAt / day}`, ask: 1, network: "n", startedAt, finishedAt: startedAt, cooldownUntil: 0, outcome: "ok",
+    measurement: "m", probe: "p", status: 200, headers: {}, error: null, ms: 1, connectMs: 1 }] } });
+  const records = new Map<string, string>();
+  const store = { async get(key: string) { return records.get(key) ?? null; }, async put(key: string, value: string) { records.set(key, value); } };
+  const reports = [1, 2, 3, 8, 9].map(d => run(d * day));
+  const runs = await publishReports(store, reports);
+  const asked = async () => (await readSpeedWeek(store, reports[3], runs)).map(s => s.q);
+  expect(await asked()).toEqual(["day 8", "day 3", "day 2"]);
+  records.delete(reportKey(runs.find(r => r.run === "day 3")!.hash));
+  expect(await asked()).toEqual(["day 8", "day 2"]);
+  expect(await readSpeedWeek(store, report, runs)).toEqual([]);
 });

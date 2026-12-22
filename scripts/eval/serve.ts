@@ -1,6 +1,6 @@
 import { evalPage } from "../../src/pages/eval";
 import { FAVICON_SVG } from "../../src/types";
-import { readSnapshot } from "../../src/eval/archive";
+import { readSnapshot, readSpeedWeek } from "../../src/eval/archive";
 import { ROOT } from "./archive";
 import { directoryStore, publishLocal } from "./publish";
 import { join } from "node:path";
@@ -20,7 +20,7 @@ if (import.meta.main) {
       const { report, runs } = await readSnapshot(store, url.searchParams.get("run"));
       if (url.searchParams.has("run") && !report) return new Response("evaluation run not found", { status: 404 });
       if (url.pathname === "/eval/data.json") return Response.json(report, { headers: { "Cache-Control": "no-store" } });
-      return new Response(evalPage(report, url.searchParams, runs), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+      return new Response(evalPage(report, url.searchParams, runs, await readSpeedWeek(store, report, runs)), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
     },
   });
   console.log(`local evaluation: ${server.url}eval`);

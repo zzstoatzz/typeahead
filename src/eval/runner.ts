@@ -1,11 +1,13 @@
 import { publishReports, readSnapshot, type SnapshotStore } from "./archive";
-import { GAP_MS, nextAllowed, reportSchema, type AttemptTiming, type Observation, type Report } from "./model";
+import { ASKS, GAP_MS, PROVIDERS, nextAllowed, reportSchema, type AttemptTiming, type Observation, type Report, type SpeedSample } from "./model";
 import { newRun, nextRunAt, reservation, sample } from "./sampling";
+import { Globalping, speedAttempts, speedReservation } from "./speed";
 
 type ActiveRun = {
   report: Report;
   previous: AttemptTiming[];
-  phase: "collect" | "publish" | "verify";
+  phase: "collect" | "speed" | "publish" | "verify";
+  speedSequence?: number;
   manualRequest?: string;
 };
 interface Journal extends Pick<DurableObjectStorage, "setAlarm" | "getAlarm"> {
@@ -16,7 +18,10 @@ interface Journal extends Pick<DurableObjectStorage, "setAlarm" | "getAlarm"> {
 }
 const SITE = "https://typeahead.waow.tech";
 const ATTEMPTS = "attempt:";
-const attemptKey = (i: number) => ATTEMPTS + String(i).padStart(3, "0");
+const TIMINGS = "timing:";
+const POLL_MS = 2_000;
+const QUERY_TIMINGS = PROVIDERS.length * ASKS;
+const numbered = (prefix: string, i: number) => prefix + String(i).padStart(3, "0");
 
 export class EvalRunner {
   private busy = false;
@@ -27,6 +32,7 @@ export class EvalRunner {
     private readonly request: (url: string, init: RequestInit) => Promise<Response>,
     private readonly clock = Date.now,
     private readonly manualRequest?: string,
+    private readonly globalpingToken?: string,
   ) {}
 
   async wake() {
@@ -44,14 +50,18 @@ export class EvalRunner {
       const attempts = await this.state.list<Observation>({ prefix: ATTEMPTS });
       const observations = [...attempts.values()];
       const latest = observations.at(-1);
-      const report = { ...active.report, observations, updatedAt: latest?.finishedAt ?? latest?.startedAt ?? active.report.updatedAt };
+      const timings = await this.state.list<SpeedSample>({ prefix: TIMINGS });
+      const samples = [...timings.values()];
+      const last = samples.at(-1) ?? latest;
+      const report: Report = { ...active.report, observations, updatedAt: last?.finishedAt ?? last?.startedAt ?? active.report.updatedAt };
+      if (active.speedSequence !== undefined && samples.length) report.speed = { sequence: active.speedSequence, samples };
       if (active.phase === "collect") {
         const next = reservation(report, this.clock());
         if (next && latest?.outcome !== "pending" && (!latest || latest.cooldownUntil === 0)) {
           const now = this.clock();
           const due = nextAllowed([...active.previous, ...observations], next.provider, now, active.manualRequest ? 80 : undefined);
           if (due <= now) {
-            const key = attemptKey(observations.length);
+            const key = numbered(ATTEMPTS, observations.length);
             await this.state.put(key, next);
             const result = await sample(next, this.request);
             await this.state.put(key, result);
@@ -63,6 +73,11 @@ export class EvalRunner {
             return;
           }
         }
+        active.phase = active.speedSequence === undefined ? "publish" : "speed";
+        await this.state.put("active", active);
+      }
+      if (active.phase === "speed") {
+        if (await this.time(active, observations, samples)) return;
         active.phase = "publish";
         await this.state.put("active", active);
       }
@@ -77,10 +92,43 @@ export class EvalRunner {
       await this.verify(report);
       await this.state.put("lastStart", report.startedAt);
       if (active.manualRequest) await this.state.put("lastManualRequest", active.manualRequest);
-      await this.state.delete([...attempts.keys(), "active"]);
+      await this.state.delete([...attempts.keys(), ...timings.keys(), "active"]);
     } finally {
       this.busy = false;
     }
+  }
+
+  /** Moves the home-connection timings one step on. False when there is nothing left to ask. */
+  private async time(active: ActiveRun, observations: Observation[], samples: SpeedSample[]): Promise<boolean> {
+    if (!this.globalpingToken || active.speedSequence === undefined) return false;
+    const globalping = new Globalping(this.globalpingToken, this.request, this.clock);
+    const speed = { sequence: active.speedSequence, samples };
+    const latest = samples.at(-1);
+    if (latest?.outcome === "pending") {
+      // without an id the request may or may not have gone out, so it is never sent again
+      const result = latest.measurement ? await globalping.read(latest) : globalping.excluded(latest, "interrupted before the probe was asked");
+      if (result) await this.state.put(numbered(TIMINGS, samples.length - 1), result);
+      await this.state.setAlarm(this.clock() + (!result ? POLL_MS : result.cooldownUntil > 0 ? 0 : GAP_MS));
+      return true;
+    }
+    if (latest && latest.cooldownUntil > 0) return false;
+    // a whole query without one timing: Globalping is refusing us or down
+    if (samples.length >= QUERY_TIMINGS && samples.slice(-QUERY_TIMINGS).every(s => s.outcome === "excluded")) return false;
+    const now = this.clock();
+    const next = speedReservation(speed, now);
+    if (!next) return false;
+    const due = nextAllowed([...active.previous, ...observations, ...speedAttempts(speed)], next.provider, now, active.manualRequest ? 80 : undefined);
+    if (due > now) {
+      if (due - now > 30_000) return false;
+      await this.state.setAlarm(due);
+      return true;
+    }
+    const key = numbered(TIMINGS, samples.length);
+    await this.state.put(key, next);
+    const probe = samples.find(s => s.q === next.q && s.outcome !== "excluded" && s.measurement);
+    await this.state.put(key, await globalping.start(next, probe?.measurement ?? null));
+    await this.state.setAlarm(now + POLL_MS);
+    return true;
   }
 
   private async begin(): Promise<ActiveRun | undefined> {
@@ -100,11 +148,18 @@ export class EvalRunner {
     const report = newRun(this.clock(), "Cloudflare Workers");
     const active: ActiveRun = {
       report,
-      previous: previous.observations.map(({ provider, startedAt, finishedAt, cooldownUntil }) =>
-        ({ provider, startedAt, finishedAt, cooldownUntil })),
+      previous: [...previous.observations.map(({ provider, startedAt, finishedAt, cooldownUntil }) =>
+        ({ provider, startedAt, finishedAt, cooldownUntil })), ...speedAttempts(previous.speed)],
       phase: "collect",
       manualRequest,
     };
+    if (this.globalpingToken) {
+      // counted up before anything is asked, so an abandoned run's queries never come back as new ones
+      active.speedSequence = await this.state.get<number>("nextSpeedSequence") ?? 0;
+      await this.state.put("nextSpeedSequence", active.speedSequence + 1);
+    } else {
+      console.error({ event: "eval_speed_skipped", reason: "GLOBALPING_TOKEN is not set" });
+    }
     await this.state.put("active", active);
     return active;
   }

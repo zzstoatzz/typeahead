@@ -55,6 +55,55 @@ its latest checkpoint is recovered into the archive on the next invocation.
 The JSONL request ledger remains the source for reserved attempts and backoff.
 Keep the entire data directory, including the ledger, when moving a runner.
 
+## Speed from home connections
+
+Corpus v3 takes the scored response times from home connections, not from the
+collector. The collector runs on Cloudflare, as our public Worker does, so its
+own times favor us. On 2026-11-16 the same twenty queries, asked 32 minutes
+apart, had these medians:
+
+| runner | Typeahead | Bluesky |
+| --- | ---: | ---: |
+| laptop, 18:09 UTC | 148 ms | 80 ms |
+| Cloudflare Worker, 18:41 UTC | 84 ms | 114 ms |
+
+[Globalping](https://globalping.io) runs the timings on probes that volunteers
+host. We ask for US probes on Comcast, AT&T, Charter and Verizon in turn.
+Bluesky's public API and Tern are both behind bunny.net, and we are behind
+Cloudflare. Pings on 2026-12-22 from 16 consumer and hosting networks reached
+all three edges within a few milliseconds of each other, except in São Paulo,
+where Bluesky's took 115 ms.
+
+A run takes ten queries that no earlier run has asked (`speedQueries` in
+`src/eval/speed.ts`). One probe asks each service twice in a row, then the next.
+The first ask is one a CDN is unlikely to have saved; the repeat is one it may
+have. In the run of 2026-12-21 23:32 UTC, Tern took a median 13 ms on the 18
+answers its CDN had and 215 ms on the 22 it did not, so a fixed test set asked
+every day measures mostly what our own previous run left in the cache.
+
+- **Time.** First byte plus download, on a connection that is already open. DNS,
+  TCP and TLS setup are saved as `connectMs` and not scored.
+- **Week.** The page and the score use the timings of the seven days that end
+  with the selected run. Each run stores only its own.
+- **Matching.** A question counts only when all three services answered or
+  failed it from the same probe. A probe that drops out removes the question for
+  all three, and so does an answer of ours that came from Bluesky.
+- **Limits.** Globalping sets the `User-Agent`, so these requests identify
+  themselves by `X-Client: bench` alone. It cuts bodies at 10,000 characters, so
+  they are timed and not read. A service that blocks Globalping would count as
+  failing; check `status` in the run before believing a sudden drop.
+
+The collector needs a Globalping token, free with an account, as the secret
+`GLOBALPING_TOKEN`:
+
+```sh
+bunx wrangler secret put GLOBALPING_TOKEN --name typeahead-eval-collector
+```
+
+Without it a run logs `eval_speed_skipped`, collects answers, and its page
+leaves speed and the total unscored. The portable Bun runner collects answers
+only.
+
 ## Scheduled production runner
 
 `typeahead-eval-collector` runs as a separate Cloudflare Worker with no HTTP
@@ -182,7 +231,9 @@ probes were substituted. The page links the evidence and unchanged raw run.
 
 ## Score definition
 
-`service-v1` defaults to:
+`service-v2` defaults to the weights below. It differs from `service-v1`, which
+still applies to runs before corpus v3, in where speed comes from: the mean of
+first-ask and repeat-ask points from home connections, not the collector's times.
 
 | dimension | weight | points |
 | --- | ---: | --- |
@@ -231,14 +282,14 @@ it went from 68 to 72, while Tern against Bluesky went from 71 to 73.
 
 ## Sampling and limits
 
-The versioned corpus in `src/eval/model.ts` is `actor-search-v2`. It keeps the
-twenty queries of v1 (the eleven canonical ones from `scripts/bench.py`, plus
-exact handles, multiword names, Unicode and short prefixes) and adds twenty that
-showed how the services rank differently, such as `zzs`, `multip` and
-`strive gue`. Every new report snapshots its query manifest. Forty queries run
-once with `limit=10`: 40 requests per provider, 120 total, as before. Provider
-order rotates. Runs of v1 asked twenty queries twice, so their second pass could
-find a warm cache; their response times and those of v2 are not comparable.
+The versioned corpus in `src/eval/model.ts` is `actor-search-v3`: the twenty
+queries of v1 (the eleven canonical ones from `scripts/bench.py`, plus exact
+handles, multiword names, Unicode and short prefixes), asked once with `limit=10`
+for their answers. The other 20 requests per provider go to the speed questions
+above, so a run still sends 40 per provider, 120 total. Every report snapshots its
+query manifest. Provider order rotates. v1 asked the twenty queries twice, and v2
+(2026-12-20 and 21) asked them once with twenty more; response times of the three
+versions are not comparable.
 The endpoints are:
 
 - `https://typeahead.waow.tech/xrpc/tech.waow.typeahead.searchActors`
@@ -252,7 +303,7 @@ backoff, extended by `Retry-After` or `ratelimit-reset`; server and network erro
 impose at least five minutes. The run stops on those signals, without retries
 or catch-up bursts. Requests have a ten-second timeout and a one-MiB body limit.
 
-Requests identify this project and send `X-Client: bench`: they count in our
+The collector's own requests identify this project and send `X-Client: bench`: they count in our
 operational requests but not app-adoption statistics. The public cached Bluesky
 host follows its [public-client guidance](https://bsky.network/docs/rate-limits/).
 Our budget is a conservative local policy, not a published upstream quota.

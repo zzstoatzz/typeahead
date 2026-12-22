@@ -5,10 +5,12 @@ interface EvalEnv {
   EVAL_RUNNER: DurableObjectNamespace<EvaluationSchedule>;
   KV: KVNamespace;
   EVAL_MANUAL_RUN?: string;
+  /** A secret. Without it a run collects answers but no speed. */
+  GLOBALPING_TOKEN?: string;
 }
 
 export class EvaluationSchedule extends DurableObject<EvalEnv> {
-  private readonly runner = new EvalRunner(this.ctx.storage, this.env.KV, (url, init) => fetch(url, init), Date.now, this.env.EVAL_MANUAL_RUN);
+  private readonly runner = new EvalRunner(this.ctx.storage, this.env.KV, (url, init) => fetch(url, init), Date.now, this.env.EVAL_MANUAL_RUN, this.env.GLOBALPING_TOKEN);
 
   wake() {
     return this.runner.wake();

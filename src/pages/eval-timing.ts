@@ -14,7 +14,8 @@ export function evalTiming(report: Report, params: URLSearchParams): string {
   const chosen = whole.samples.find(s => s.observation.id === params.get("sample"));
   const current = chosen ? timingSummary([chosen.observation]) : whole;
   const total = current.total;
-  const references = reportProviders(report).filter(provider => provider !== "typeahead").map(provider => ({
+  // timed from inside our own network, so not a comparison once speed is measured elsewhere
+  const references = (report.speed ? [] : reportProviders(report)).filter(provider => provider !== "typeahead").map(provider => ({
     name: provider === "tern" ? "Tern" : "Bluesky",
     provider,
     ms: mean(report.observations.filter(o => o.provider === provider && o.outcome === "ok" && (!chosen || (o.q === chosen.observation.q && o.round === chosen.observation.round))).flatMap(o => o.ms === null ? [] : [o.ms])),
@@ -34,7 +35,7 @@ export function evalTiming(report: Report, params: URLSearchParams): string {
   <div class="timing-stack" style="width:${100 * total / max}%" role="img" aria-label="${esc(components.map(c => `${c.label}: ${ms(c.ms)}`).join("; "))}">${components.map(c => `<div class="timing-part timing-${c.key}" style="width:${total ? 100 * (c.ms ?? 0) / total : 0}%">${(c.ms ?? 0) / max >= .22 ? `<span>${c.key === "backend" ? "backend" : c.key === "outside" ? "outside Worker" : c.label}</span><b>${ms(c.ms)}</b>` : ""}</div>`).join("")}</div>
   <div class="timing-legend">${components.map(c => `<span class="timing-key"><i class="timing-dot timing-${c.key}" aria-hidden="true"></i>${c.label} <b>${ms(c.ms)}</b></span>`).join("")}</div>
   ${references.map(p => `<div class="timing-head"><h3>${p.name}</h3><strong>${ms(p.ms)}</strong></div>${p.ms === null ? "" : `<div class="timing-reference" role="img" aria-label="${p.name} total ${ms(p.ms)}" style="width:${100 * p.ms / max}%;background:var(--${p.provider === "tern" ? "tern-color" : "blue"})"></div>`}`).join("")}<div class="timing-axis" aria-hidden="true"><span>0 ms</span><span>${ms(max)}</span></div>
-  <p class="timing-note">${chosen ? `Pass ${chosen.observation.round + 1} · cache ${cacheState(chosen.observation)}` : `${current.samples.length} successful typeahead requests · arithmetic means`} · same scale. Components show duration, not chronological order.</p>
+  <p class="timing-note">${chosen ? `Pass ${chosen.observation.round + 1} · cache ${cacheState(chosen.observation)}` : `${current.samples.length} successful typeahead requests · arithmetic means`} · same scale.${report.speed ? " From the collector, not a home connection, and not scored." : ""} Components show duration, not chronological order.</p>
   <section class="timing-nested" aria-label="backend timing detail"><div class="timing-head"><h3>inside the backend round trip</h3><strong>${ms(backend)}</strong></div><div class="timing-path">public Worker → transport Worker → Fly → Tantivy</div>
   ${current.inside.map(c => `<div class="timing-interval"><div class="timing-interval-label"><span>${c.label}</span><span>${ms(c.ms)}${c.n ? `<small> · ${c.n} / ${current.samples.length} requests</small>` : ""}</span></div>${c.ms === null ? "" : `<div class="timing-lane" role="img" aria-label="${esc(c.label)} ${ms(c.ms)}; duration scale up to ${ms(insideMax)}"><div style="width:${100 * c.ms / insideMax}%"></div></div>`}</div>`).join("")}
   <p class="timing-note">These intervals overlap. Route validation can run alongside the Fly request; engine time is inside it. Do not add the bars. Missing timings are unknown, not zero.</p></section>`}

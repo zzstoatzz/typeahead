@@ -1,6 +1,7 @@
 import { reportProviders, fallback, mean, type Observation, type Provider } from "./model";
+import { speedPoints, type speedSummary } from "./speed";
 
-export const SCORE_VERSION = "service-v1";
+export const SCORE_VERSION = "service-v2";
 export const DIMENSIONS = [
   { id: "speed", label: "response speed", weight: 40, rule: "100 at ≤100 ms; 0 at ≥1,000 ms; logarithmic between. Failed requests score 0." },
   { id: "availability", label: "successful answers", weight: 40, rule: "100 for a valid response, including an empty answer; 0 for a failed request." },
@@ -25,11 +26,12 @@ function value(o: Observation, dimension: Dimension): number | null {
   switch (dimension) {
     case "availability": return 100;
     case "exact": return o.actors[0]?.handle.toLowerCase() === o.q.toLowerCase() ? 100 : 0;
-    case "speed": return o.ms === null ? null : Math.min(100, Math.max(0, 100 * Math.log10(1000 / Math.max(o.ms, .001))));
+    case "speed": return o.ms === null ? null : speedPoints(o.ms);
   }
 }
 
-export function score(observations: Observation[], weights: Weights = DEFAULT_WEIGHTS, selectedProviders = reportProviders({ observations })) {
+/** `home` replaces the collector's own response times, which it takes from inside one service's network. */
+export function score(observations: Observation[], weights: Weights = DEFAULT_WEIGHTS, selectedProviders = reportProviders({ observations }), home?: ReturnType<typeof speedSummary>) {
   const grouped = new Map<string, Partial<Record<Provider, Observation>>>();
   for (const o of observations) {
     const key = JSON.stringify([o.run, o.corpus, o.q, o.round]);
@@ -48,8 +50,9 @@ export function score(observations: Observation[], weights: Weights = DEFAULT_WE
         const v = value(o, d.id);
         if (v !== null) byQuery.set(o.q, [...(byQuery.get(o.q) ?? []), v]);
       }
-      const points = mean([...byQuery.values()].flatMap(values => { const v = mean(values); return v === null ? [] : [v]; }));
-      return { ...d, points, queries: byQuery.size, weight: weights[d.id], contribution: points === null || !totalWeight ? null : points * weights[d.id] / totalWeight };
+      const measured = d.id === "speed" ? home?.providers.find(p => p.provider === provider) : undefined;
+      const points = measured ? measured.points : mean([...byQuery.values()].flatMap(values => { const v = mean(values); return v === null ? [] : [v]; }));
+      return { ...d, points, queries: measured && home ? home.questions / measured.asks.length : byQuery.size, weight: weights[d.id], contribution: points === null || !totalWeight ? null : points * weights[d.id] / totalWeight };
     });
     const ready = totalWeight > 0 && dimensions.every(d => d.weight === 0 || d.points !== null);
     return { provider, dimensions, total: ready ? dimensions.reduce((sum, d) => sum + (d.contribution ?? 0), 0) : null };

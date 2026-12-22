@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { evalPage } from "./eval";
 import { historicalRelevance } from "../eval/relevance";
-import { HISTORY_QUERIES, PROVIDERS, reportSchema, type Observation, type Report } from "../eval/model";
+import { CORPUS_VERSION, HISTORY_QUERIES, PROVIDERS, reportSchema, type Observation, type Report } from "../eval/model";
 
 const row: Observation = { id: "a", run: "r", corpus: "v1", provider: "typeahead", q: "alice.test", category: "exact handle", round: 0,
   startedAt: 1000, finishedAt: 1100, ms: 100, outcome: "ok", status: 200,
@@ -95,4 +95,19 @@ test("relevance shows this run and the trend over complete runs", () => {
   expect(page).not.toContain('name="pass"');
   expect(evalPage(full)).not.toContain("across runs");
   expect(evalPage(report)).toContain("needs answers from both services");
+});
+
+test("home connections carry the speed, and a run without them says so instead of scoring the collector's times", () => {
+  const providers = [...PROVIDERS];
+  const v3: Report = { ...report, corpus: CORPUS_VERSION, providers, expected: 3, observations: providers.map(provider => ({ ...row, id: provider, corpus: CORPUS_VERSION, provider, ms: 7 })) };
+  const samples = providers.flatMap((provider, i) => [1, 2].map(ask => ({ provider, q: "maria go", ask, network: "n", startedAt: 0, finishedAt: 1, cooldownUntil: 0,
+    outcome: "ok" as const, measurement: "abc", probe: "Chicago, IL, Comcast", status: 200, headers: {}, error: null, ms: 111 * (i + 1), connectMs: 1 })));
+  const page = evalPage({ ...v3, speed: { sequence: 0, samples } });
+  expect(page).toContain("<th>first ask, median</th><td>111 ms</td><td>222 ms</td><td>333 ms</td>");
+  expect(page).toContain('href="https://globalping.io/?measurement=abc"');
+  expect(page).toContain("Chicago, IL, Comcast");
+  expect(page).toContain("21 requests per service daily");
+  const without = evalPage(v3);
+  expect(without).toContain("speed is unscored");
+  expect(without).toContain("benchmark score —");
 });

@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { reportSchema, type Report } from "./model";
+import { reportSchema, type Report, type SpeedSample } from "./model";
+import { SPEED_WEEK_MS } from "./speed";
 import { RELEVANCE_VERSION, historicalRelevance, relevanceSchema } from "./relevance";
 
 export const INDEX_KEY = "evaluation:index:v1";
@@ -79,4 +80,19 @@ export async function readSnapshot(store: Pick<SnapshotStore, "get">, run: strin
   const selected = run === null ? runs[0] : runs.find(r => r.run === run);
   if (!selected) return { report: null, runs };
   return { report: await savedReport(store, selected), runs };
+}
+
+/** Home-connection timings from the week that ends with `report`. One run asks too few queries to stand alone. */
+export async function readSpeedWeek(store: Pick<SnapshotStore, "get">, report: Report | null, runs: RunEntry[]): Promise<SpeedSample[]> {
+  if (!report?.speed) return [];
+  const earlier = runs.filter(r => r.corpus === report.corpus && r.startedAt < report.startedAt && r.startedAt > report.startedAt - SPEED_WEEK_MS);
+  const samples = await Promise.all(earlier.map(async entry => {
+    try {
+      return (await savedReport(store, entry)).speed?.samples ?? [];
+    } catch (error) {
+      console.error({ event: "eval_speed_unavailable", run: entry.run, error: String(error) });
+      return [];
+    }
+  }));
+  return [...report.speed.samples, ...samples.flat()];
 }

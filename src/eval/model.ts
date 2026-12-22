@@ -7,12 +7,12 @@ export const ENDPOINTS = {
   bluesky: "https://public.api.bsky.app/xrpc/app.bsky.actor.searchActorsTypeahead",
   tern: "https://typeahead.cove.town/xrpc/town.cove.actor.searchActorsTypeahead",
 } satisfies Record<Provider, string>;
-export const CORPUS_VERSION = "actor-search-v2";
+export const CORPUS_VERSION = "actor-search-v3";
 export const LIMIT = 10;
 export const GAP_MS = 5_000;
 export const DAILY_BUDGET = 48;
 export const PASSES = 1;
-/** The first test set, which every saved run asked. */
+/** The first test set, which every saved run asked. v2 added twenty more; v3 spends those requests on speed (speed.ts). */
 export const HISTORY_QUERIES = [
   { q: "fig", category: "display name" },
   { q: "fig (", category: "punctuation" },
@@ -35,29 +35,7 @@ export const HISTORY_QUERIES = [
   { q: "na", category: "short prefix" },
   { q: "a", category: "short prefix" },
 ] as const;
-export const QUERIES = [
-  ...HISTORY_QUERIES,
-  { q: "zzs", category: "handle prefix" },
-  { q: "pfrazee", category: "handle prefix" },
-  { q: "multip", category: "handle prefix" },
-  { q: "iame", category: "handle prefix" },
-  { q: "jay", category: "common prefix" },
-  { q: "paul", category: "common prefix" },
-  { q: "dan", category: "common prefix" },
-  { q: "emily", category: "common prefix" },
-  { q: "ali", category: "common prefix" },
-  { q: "mari", category: "common prefix" },
-  { q: "the", category: "common prefix" },
-  { q: "stream", category: "common prefix" },
-  { q: "news", category: "common prefix" },
-  { q: "photogr", category: "common prefix" },
-  { q: "si", category: "short prefix" },
-  { q: "co", category: "short prefix" },
-  { q: "s", category: "short prefix" },
-  { q: "m", category: "short prefix" },
-  { q: "strive gue", category: "multiword" },
-  { q: "nate kohari", category: "multiword" },
-] as const;
+export const QUERIES = HISTORY_QUERIES;
 
 export const actorSchema = z.object({
   did: z.string().startsWith("did:").max(2048),
@@ -84,6 +62,21 @@ export const observationSchema = z.object({
 });
 export type Observation = z.infer<typeof observationSchema>;
 export type AttemptTiming = Pick<Observation, "provider" | "startedAt" | "finishedAt" | "cooldownUntil">;
+export const ASKS = 2;
+export const speedSampleSchema = z.object({
+  provider: z.enum(PROVIDERS), q: z.string(), ask: z.number().int().min(1).max(ASKS), network: z.string(),
+  startedAt: z.number(), finishedAt: z.number().nullable(), cooldownUntil: z.number(),
+  /** `excluded`: the probe or Globalping failed, which says nothing about the service. */
+  outcome: z.enum(["pending", "ok", "failed", "excluded"]),
+  measurement: z.string().nullable(), probe: z.string().nullable(),
+  status: z.number().int().nullable(), headers: z.record(z.string(), z.string()), error: z.string().nullable(),
+  /** First byte plus download on an open connection. Setting one up (DNS, TCP, TLS) is `connectMs`. */
+  ms: z.number().nonnegative().nullable(), connectMs: z.number().nonnegative().nullable(),
+});
+export type SpeedSample = z.infer<typeof speedSampleSchema>;
+export const speedSchema = z.object({ sequence: z.number().int().nonnegative(), samples: z.array(speedSampleSchema) });
+export type Speed = z.infer<typeof speedSchema>;
+
 export const reportSchema = z.object({
   version: z.literal(1), run: z.string(), corpus: z.string(), location: z.string(),
   startedAt: z.number(), updatedAt: z.number(), expected: z.number().int().positive(),
@@ -91,6 +84,8 @@ export const reportSchema = z.object({
   providers: z.array(z.enum(PROVIDERS)).min(2).max(3).refine(values => new Set(values).size === values.length).optional(),
   actorFieldsVersion: z.literal(1).optional(),
   observations: z.array(observationSchema),
+  /** Timed from home connections (speed.ts). Runs before v3 have none. */
+  speed: speedSchema.optional(),
 }).superRefine((report, ctx) => {
   const seen = new Set<string>();
   for (const o of report.observations) {
