@@ -11,11 +11,15 @@ async function limitedBy(path: string, headers: Record<string, string>, allowlis
   const asked: string[] = [];
   const limiter = (name: string): RateLimit => ({ limit: async ({ key }) => { asked.push(`${name} ${key}`); return { success: false }; } });
   // SAFETY: a refused request reads only the limiters and the allowlist.
-  const env = { RATE_LIMIT_ALLOWLIST: allowlist, RATE_LIMITER: limiter("everyone"), RATE_LIMITER_ALLOWED: limiter("allowed") } as Env;
+  const env = { STATS_WINDOW_MS: "0", RATE_LIMIT_ALLOWLIST: allowlist, RATE_LIMITER: limiter("everyone"), RATE_LIMITER_ALLOWED: limiter("allowed") } as Env;
+  const tasks: Promise<unknown>[] = [];
   // SAFETY: the worker's fetch handler uses the context only via waitUntil here.
-  const ctx = { waitUntil: (p: Promise<unknown>) => { void p; }, passThroughOnException() {} } as ExecutionContext;
+  const ctx = { waitUntil: (p: Promise<unknown>) => { tasks.push(p); }, passThroughOnException() {} } as ExecutionContext;
   const response = await worker.fetch(new Request(`https://typeahead.waow.tech${path}`, { headers }), env, ctx);
   expect(response.status).toBe(429);
+  // The statistics tally is shared by every test file in the process: an
+  // unfinished write here would swallow the counts of the files after this one.
+  await Promise.all(tasks);
   return asked;
 }
 
