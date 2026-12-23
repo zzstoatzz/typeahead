@@ -9,6 +9,7 @@ const PRIMARY_KEYS = {
   actor_deltas: "bucket",
   counters: "name",
   first_daily: "day, query, rank",
+  latency_bands: "hour, band",
   metrics: "hour",
   request_buckets: "bucket, domain, endpoint, status",
   request_daily: "day, domain, endpoint, status",

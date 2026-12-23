@@ -69,6 +69,12 @@ test("every statistics statement runs against the migrated database", async () =
   tally.request("plyr.fm", "search", 503, now);
   tally.search("smoke-testing", 0, "engine", now);
   await tally.write(db);
+  const bands = await db.prepare("SELECT hour, band, hits FROM latency_bands ORDER BY band").all();
+  // 12.5 ms twice; 0 ms once; cache hits are not counted
+  expect(bands.results).toEqual([
+    { hour: Math.floor(now / 3_600_000), band: 0, hits: 1 },
+    { hour: Math.floor(now / 3_600_000), band: 14, hits: 2 },
+  ]);
   // nothing in the Worker writes actor deltas; the rows the table holds are still read
   await db.prepare("INSERT INTO actor_deltas (bucket, actors_delta, handles_delta, avatars_delta) VALUES (?1, 5, 0, 0)").bind(bucket).run();
   await writeSnapshot(db, { hour: Math.floor(now / 3_600_000), total: 90, with_handles: 80, with_avatars: 70, hidden: 10 });

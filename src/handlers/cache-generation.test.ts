@@ -30,7 +30,7 @@ test("workerd cache generations isolate promotion and rollback without backend w
   }
   try {
     const db = await mf.getD1Database("STATS_DB");
-    await db.exec("CREATE TABLE metrics(hour INTEGER PRIMARY KEY, searches INTEGER DEFAULT 0,total_ms REAL DEFAULT 0,cache_hits INTEGER DEFAULT 0,cache_ms REAL DEFAULT 0); CREATE TABLE traffic_sources(domain TEXT PRIMARY KEY,hits INTEGER); CREATE TABLE traffic_buckets(bucket INTEGER,domain TEXT,hits INTEGER,PRIMARY KEY(bucket,domain));");
+    await db.exec("CREATE TABLE latency_bands(hour INTEGER, band INTEGER, hits INTEGER DEFAULT 0, PRIMARY KEY(hour,band)); CREATE TABLE metrics(hour INTEGER PRIMARY KEY, searches INTEGER DEFAULT 0,total_ms REAL DEFAULT 0,cache_hits INTEGER DEFAULT 0,cache_ms REAL DEFAULT 0); CREATE TABLE traffic_sources(domain TEXT PRIMARY KEY,hits INTEGER); CREATE TABLE traffic_buckets(bucket INTEGER,domain TEXT,hits INTEGER,PRIMARY KEY(bucket,domain));");
     const first = await request("A"); expect(first.status).toBe(200); expect(first.headers.get("X-Typeahead-Build")).toBe("b1792908655-slot-a"); expect(first.headers.get("X-Typeahead-Cache-Generation")).toBe("A"); await first.arrayBuffer();
     await (await hit("A")).arrayBuffer();
     const before = await control();

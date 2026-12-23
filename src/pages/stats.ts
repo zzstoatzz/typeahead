@@ -408,6 +408,16 @@ export function statsPage(d: StatsData): string {
     /* the fat transparent twin under each line is the click/tap target — a
        1.5px stroke is unhittable, especially with a finger */
     #tseries polyline.hit { stroke-width: 12; stroke: transparent; cursor: pointer; }
+    /* average search time under the traffic it belongs to: same window, same x */
+    .latency-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.1rem 0.75rem; margin-top: 0.9rem; font-size: 0.62rem; color: var(--dim); }
+    .activity-wrap .latency-head h2 { margin: 0; }
+    .latency-head a { color: inherit; }
+    .latency-plot { position: relative; height: 72px; margin-top: 0.7rem; }
+    .latency-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: pan-y pinch-zoom; }
+    #latency-line { fill: none; stroke: var(--violet); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+    #latency-grid line { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+    #latency-guide { stroke: var(--line-2); stroke-width: 1; vector-effect: non-scaling-stroke; }
+    #latency-ticks span { position: absolute; left: 0; transform: translateY(-100%); font-size: 0.55rem; line-height: 1.2; color: var(--muted); text-shadow: 0 0 3px var(--panel), 0 0 3px var(--panel), 0 0 3px var(--panel), 0 0 3px var(--panel); pointer-events: none; font-variant-numeric: tabular-nums; }
     #range-band { position:absolute; inset-block:0; pointer-events:none; border-inline:2px solid var(--accent); background:color-mix(in srgb,var(--accent) 16%,transparent); min-width:2px; }
     #range-band::before, #range-band::after { content:''; position:absolute; top:42%; height:22px; width:5px; border-radius:4px; background:var(--accent); }
     #range-band::before { left:-3px; } #range-band::after { right:-3px; }
@@ -463,11 +473,11 @@ export function statsPage(d: StatsData): string {
     .pie-selection a { margin-left: auto; white-space: nowrap; color: var(--accent); }
     #traffic-chart { scroll-margin-top: 16px; }
     #clear-series { background: transparent; border: 0; color: var(--muted); font: inherit; font-size: 0.7rem; cursor: pointer; min-height: 36px; padding: 0 0.5rem; }
-    #clear-series:disabled { opacity: 0.4; cursor: default; }
+    #clear-series:disabled { visibility: hidden; }
     .dim-btns button { padding: 0.25rem 0.5rem; font-size: 0.66rem; min-height: 28px; }
     #tseries-dim { margin-left: auto; }
     .empty-card { color: var(--dim); font-size: 0.8rem; padding: 2rem 0; text-align: center; }
-    .pie-cta { margin-top: 0.6rem; font-size: 0.7rem; color: var(--dim); text-align: center; }
+    .pie-cta { margin: 0.25rem 0 -0.5rem; font-size: 0.7rem; color: var(--dim); text-align: center; }
     .pie-cta a { display: inline-flex; align-items: center; min-height: 44px; white-space: nowrap; color: var(--blue); text-decoration: none; }
     /* change badges. The arrow gives the direction. Only latency is judged:
        good is a solid green pill, bad a solid vermillion one (Okabe-Ito hues,
@@ -487,10 +497,9 @@ export function statsPage(d: StatsData): string {
     #tseries .band-outer { fill: color-mix(in srgb, var(--accent) var(--band-outer), transparent); stroke: none; }
     #tseries .band-inner { fill: color-mix(in srgb, var(--accent) var(--band-inner), transparent); stroke: none; }
     #tseries polyline.band-median { stroke: var(--dim); stroke-width: 1; stroke-dasharray: 3 3; opacity: 0.8; }
-    /* a standalone fact, not part of the ranged view: its own boxed row with a
-       clock and "last full hour", so it does not read as following the selector */
+    /* the last full hour judged against its usual range: it never follows the
+       selector, so it says which hour it means */
     .now-fact { display: flex; flex-wrap: wrap; align-items: center; gap: 0.15rem 0.6rem; margin: -0.35rem 0 0.9rem;
-                padding: 0.4rem 0.6rem; border: 1px dashed var(--line-2); border-radius: 8px;
                 font-size: 0.64rem; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.5; }
     .now-fact[hidden] { display: none; }
     .now-fact svg { width: 10px; height: 10px; flex-shrink: 0; }
@@ -500,13 +509,12 @@ export function statsPage(d: StatsData): string {
     .now-usual { color: var(--dim); }
     .now-mostly { color: var(--amber); }
     /* each app against its own last week: which one moved, not just that the total did */
-    .unusual { margin: -0.35rem 0 0.9rem; border: 1px solid var(--line); border-radius: 8px; }
-    .unusual summary { display: flex; align-items: center; gap: 0.35rem; min-height: 44px; padding: 0 0.6rem; border-radius: 7px; cursor: pointer; list-style: none;
-                       font-size: 0.66rem; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .unusual { margin-top: 1rem; border-top: 1px solid var(--line); }
+    .unusual summary { display: flex; align-items: center; gap: 0.35rem; min-height: 44px; margin: 0.25rem 0 -0.5rem; cursor: pointer; list-style: none; font-size: 0.68rem; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
     .unusual summary::-webkit-details-marker { display: none; }
-    .unusual summary:hover { background: var(--panel-2); }
-    .unusual summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-    .unusual h3 { margin: 0; font-size: inherit; font-weight: 500; color: var(--text); }
+    .unusual summary:hover h2, .unusual summary:hover .unusual-chevron { color: var(--text); }
+    .unusual summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+    .activity-wrap .unusual h2 { margin: 0; }
     .unusual-sep { color: var(--dim); }
     .unusual-lead { display: inline-flex; align-items: center; gap: 0.2rem; min-width: 0; }
     .unusual-lead-name, .unusual-none { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -516,11 +524,10 @@ export function statsPage(d: StatsData): string {
     .unusual-chevron { width: 10px; height: 10px; flex-shrink: 0; margin-left: auto; color: var(--dim); transition: transform 0.15s; }
     .unusual[open] .unusual-chevron { transform: rotate(180deg); }
     @media (prefers-reduced-motion: reduce) { .unusual-chevron { transition: none; } }
-    .unusual-body { padding: 0 0.6rem 0.3rem; }
-    .unusual-basis { margin-bottom: 0.2rem; font-size: 0.6rem; color: var(--dim); }
+    .unusual-body { padding-top: 0.4rem; }
+    .unusual-basis { margin-bottom: 0.2rem; font-size: 0.62rem; color: var(--dim); }
     .unusual-row { display: flex; align-items: center; gap: 0.6rem; width: 100%; padding: 0.4rem 0.35rem; margin: 0 -0.35rem; box-sizing: content-box;
-                   background: transparent; border: 0; border-top: 1px solid var(--line); border-radius: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-    .unusual-basis + .unusual-row { border-top: 0; }
+                   background: transparent; border: 0; border-radius: 6px; border-radius: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
     .unusual-row:hover, .unusual-row[aria-pressed="true"] { background: var(--panel-2); }
     .unusual-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     .unusual-text { display: flex; flex-direction: column; gap: 0.05rem; min-width: 0; flex: 1; font-variant-numeric: tabular-nums; }
@@ -530,7 +537,7 @@ export function statsPage(d: StatsData): string {
     .unusual-row.big .unusual-ratio { color: var(--amber); }
     .unusual-ratio svg, .unusual-badge svg { width: 9px; height: 9px; flex-shrink: 0; }
     .unusual-detail { font-size: 0.62rem; color: var(--muted); }
-    .unusual-note { font-size: 0.6rem; color: var(--dim); }
+    .unusual-note { font-size: 0.62rem; color: var(--dim); }
     .unusual-spark { width: 96px; height: 26px; flex-shrink: 0; overflow: visible; }
     .unusual-spark polyline { fill: none; stroke: var(--dim); stroke-width: 1.2; vector-effect: non-scaling-stroke; }
     .unusual-spark circle { fill: var(--muted); }
@@ -550,7 +557,7 @@ export function statsPage(d: StatsData): string {
     .ts-foot-btns { display: flex; align-items: center; gap: 0.3rem; flex-shrink: 0; }
     .ts-menu-wrap { position: relative; flex-shrink: 0; }
     #tseries-menu-btn { background: transparent; border: 1px solid var(--line); color: var(--dim);
-                        padding: 0.2rem 0.5rem 0.35rem; font-size: 0.8rem; line-height: 1; cursor: pointer;
+                        padding: 0.2rem 0.5rem 0.35rem; font-size: 0.65rem; line-height: 1; cursor: pointer;
                         border-radius: 6px; font-family: inherit; min-height: 34px; min-width: 34px; }
     #tseries-menu-btn:hover, #tseries-menu-btn[aria-expanded="true"] { color: var(--text); border-color: var(--line-2); }
     .ts-menu { position: absolute; right: 0; bottom: calc(100% + 0.3rem); z-index: 40;
@@ -562,8 +569,9 @@ export function statsPage(d: StatsData): string {
                       padding: 0.5rem 0.6rem; font-size: 0.7rem; font-family: inherit;
                       cursor: pointer; border-radius: 5px; white-space: nowrap; }
     .ts-menu button:hover { background: var(--hover); color: var(--text); }
-    .tseries-totals { height: 20px; white-space: nowrap; overflow-x: auto; scrollbar-width: thin; margin-top: 0.6rem; color: var(--muted); font-size: 0.65rem; line-height: 1.5; overflow-wrap: anywhere; }
-    .tseries-totals { display: flex; align-items: center; gap: 1rem; scrollbar-width: none; padding-right: 1rem; mask-image: linear-gradient(to right, black calc(100% - 20px), transparent); }
+    /* shares the foot row with the hint: totals once lines are compared, the hint before that */
+    .tseries-totals { display: flex; align-items: center; gap: 1rem; flex: 1; min-width: 0; height: 20px; padding-right: 1rem; overflow-x: auto; scrollbar-width: none; white-space: nowrap; color: var(--muted); font-size: 0.65rem; line-height: 1.5; mask-image: linear-gradient(to right, black calc(100% - 20px), transparent); }
+    .tseries-totals[hidden] { display: none; }
     .series-total { display: inline-flex; align-items: center; gap: 0.3rem; flex-shrink: 0; font-variant-numeric: tabular-nums; }
 
     footer { padding-top: 1.5rem; border-top: 1px solid var(--line); font-size: 0.7rem;
@@ -590,7 +598,14 @@ export function statsPage(d: StatsData): string {
     }
     #pie { width: 100%; height: auto; aspect-ratio: 1; margin: 0; overflow: visible; touch-action: pan-y; }
     @media (max-width: 360px) { .pie-help { font-size: 0.55rem; } }
-    .source-tools { display: flex; gap: 0.6rem; align-items: center; margin-top: 0.6rem; }
+    /* the ring beside the apps it is made of; stacked on a phone, where the ring
+       stays small enough that the apps start on the first screen */
+    .source-columns { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+    .source-columns #pie { display: block; }
+    .source-columns .source-detail .detail-total { font-size: 24px; }
+    .source-columns .source-detail .detail-name { font-size: 13px; }
+    @media (max-width: 640px) { .source-columns { grid-template-columns: minmax(0, 1fr); gap: 0; } .pie-stage { width: 250px; max-width: 100%; margin: 0 auto; } }
+    .source-tools { display: flex; gap: 0.6rem; align-items: center; }
     #source-search { width: 100%; min-width: 0; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--text); padding: 0.5rem 0; font: inherit; font-size: 16px; border-radius: 0; }
     #source-toggle { flex-shrink: 0; min-height: 44px; padding: 0.4rem 0.6rem; border: 1px solid var(--line-2); border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 0.65rem; cursor: pointer; }
     #source-toggle[hidden] { display: none; }
@@ -611,7 +626,109 @@ export function statsPage(d: StatsData): string {
     <div class="header">
       <h1><a href="/" class="wordmark">typeahead</a> stats</h1>
     </div>
-    <p class="subtitle">index health and search activity</p>
+    <p class="subtitle">who searches, how fast, and what is indexed</p>
+
+    <!-- first, because it is the way in: picking an app here draws it on the
+         activity chart right below -->
+    <div class="pie-wrap">
+      <div class="source-heading"><h2>traffic sources</h2><a href="#traffic-chart">View activity ↓</a></div>
+      ${d.trafficSources.length > 0
+        ? `<div class="source-columns"><div class="source-pie"><div class="pie-stage"><svg id="pie" viewBox="0 0 400 400" role="group" aria-label="Traffic sources. Select a source to compare, or step through smaller sources with the arrow keys."></svg><div class="source-detail" id="source-detail" aria-live="polite"></div></div>
+           <div id="pie-position" class="pie-position" aria-live="polite"></div>
+           <div class="pie-help"><button type="button" id="pie-larger" hidden>← larger</button><button type="button" id="pie-smaller" hidden></button></div></div>
+           <div class="source-apps"><div class="source-tools"><input type="search" id="source-search" placeholder="Find an app" aria-label="Find an app" autocomplete="off"><button type="button" id="source-toggle" aria-controls="source-list" aria-expanded="false"${d.trafficSources.length <= 12 ? ' hidden' : ''}>Show all</button></div>
+           <div id="source-list" aria-label="All apps">${sourcePills}</div>
+           <p id="source-empty" hidden>No matching apps</p>
+           <div class="source-actions"><span id="source-count">${Math.min(12, d.trafficSources.length)} of ${d.trafficSources.length} apps</span><button type="button" id="source-more"${d.trafficSources.length <= 12 ? ' hidden' : ''}>show 50 more</button><button type="button" id="source-all"${d.trafficSources.length <= 12 ? ' hidden' : ''}>show all</button><button type="button" id="source-less" hidden>less</button></div></div></div>`
+        : `<div class="empty-card">collecting data — check back soon</div>`}
+      <div class="pie-cta">
+        <a href="/docs">Add your app &rarr;</a>
+      </div>
+    </div>
+    <!-- ONE window control for the whole activity section. There used to be
+         three independent ones (searches sparkline, latency, traffic series)
+         plus a duplicate line chart: "searches / 5 min" and "traffic over time"
+         both plotted volume over time, and the donut's total was computed over
+         a different window than the searches count sitting next to it. -->
+    <div class="activity-wrap">
+      <div class="ranged-header">
+        <h2>activity <span id="activity-period">7 days</span></h2>
+        <span class="range-btns" id="activity-range">
+          <button data-range="1h">1h</button>
+          <button data-range="24h">24h</button>
+          <button data-range="7d" class="active">7d</button>
+          <button data-range="30d">30d</button>
+          <button data-range="all">all</button>
+          <button id="custom-range" aria-controls="range-editor" aria-expanded="false">custom</button>
+        </span>
+      </div>
+      <div id="fixed-period" hidden></div>
+      <div class="activity-metrics">
+        <div class="metric"><div class="label" id="searches-label" tabindex="0" data-tip="Searches answered in the selected range, including cache hits.">searches</div><div class="value" id="searches-value">${initialTotal.toLocaleString()}</div><div class="delta-slot" id="searches-delta"></div></div>
+        <div class="metric"><div class="label" tabindex="0" data-tip="Mean response time of searches answered from the edge cache in the selected range.">avg cached</div><div class="value" id="cached-latency">${d.avgCacheLatency.toFixed(1)} <small>ms</small></div><div class="delta-slot" id="cached-delta"></div></div>
+        <div class="metric"><div class="label" tabindex="0" data-tip="Mean response time of searches that missed the edge cache in the selected range.">avg uncached</div><div class="value" id="cold-latency">${d.avgLatency.toFixed(0)} <small>ms</small></div><div class="delta-slot" id="cold-delta"></div></div>
+      </div>
+      <div class="now-fact" id="now-fact" hidden></div>
+      <!-- the series lives INSIDE this card, directly under the control that
+           drives it. It used to sit below the donut, several hundred pixels from
+           a selector that silently governed it. -->
+      <div class="traffic-series" id="traffic-chart">
+        <div class="ranged-header">
+          <h2 id="tseries-label">traffic over time — all sources</h2>
+          <span class="range-btns dim-btns" id="tseries-dim" aria-label="slice by">
+            <button data-dim="source" class="active">source</button>
+            <button data-dim="endpoint">endpoint</button>
+            <button data-dim="status">status</button>
+          </span>
+        </div>
+        <div id="tseries-chips" role="group" aria-label="Chart series"></div>
+        <div class="tseries-plot">
+          <svg viewBox="0 0 600 135" preserveAspectRatio="none" id="tseries">
+            <g id="tseries-lines"></g>
+            <line id="tseries-guide" y1="0" y2="135" style="display:none" />
+            <g id="tseries-dots"></g>
+          </svg>
+          <div id="range-band" hidden></div>
+          <div id="tseries-empty" style="display:none">no traffic in this window</div>
+        </div>
+        <div id="latency">
+          <div class="latency-head"><h2>average response, uncached</h2><span>time inside our Worker · <a href="/eval">/eval</a> times the whole trip</span></div>
+          <div class="latency-plot">
+            <svg viewBox="0 0 600 72" preserveAspectRatio="none" id="latency-chart" role="img" aria-label="Average response time of searches that missed the cache, over the same window as the traffic above">
+              <g id="latency-grid"></g>
+              <path id="latency-line" />
+              <line id="latency-guide" y1="0" y2="72" style="display:none" />
+            </svg>
+            <div id="latency-ticks" aria-hidden="true"></div>
+          </div>
+        </div>
+        <div class="tseries-axis"><span id="tseries-t0"></span><span id="tseries-t1"></span></div>
+        <form id="range-editor" hidden novalidate>
+          <div class="range-fields">
+            <label>From<input aria-label="From (UTC)" type="datetime-local" step="any" id="range-from" aria-describedby="range-message"></label>
+            <label>Until<input aria-label="Until (UTC)" type="datetime-local" step="any" id="range-until" aria-describedby="range-message"></label>
+          </div>
+          <p id="range-message" aria-live="polite" hidden></p>
+          <div class="range-actions"><span id="range-duration"></span><button type="button" id="range-cancel">Cancel</button><button type="submit" id="range-apply">Apply range</button></div>
+        </form>
+        <div class="tseries-foot">
+          <span class="tseries-hint" id="tseries-hint">Pick an app above to compare</span>
+          <div class="tseries-totals" id="tseries-totals" aria-live="polite" hidden></div>
+          <div class="ts-foot-btns"><button id="clear-series" type="button">clear</button>
+          <div class="ts-menu-wrap">
+            <button id="tseries-menu-btn" aria-haspopup="menu" aria-expanded="false" title="chart actions">export</button>
+            <div class="ts-menu" id="tseries-menu" role="menu" hidden>
+              <button role="menuitem" data-act="link">copy link to this view</button>
+              <button role="menuitem" data-act="copy">copy image</button>
+              <button role="menuitem" data-act="png">download png</button>
+              <button role="menuitem" data-act="csv">download csv</button>
+            </div>
+          </div>
+          </div>
+        </div>
+      </div>
+      ${unusualStrip(unusual, seriesByDomain, nowSec)}
+    </div>
 
     <div class="chart-wrap">
       <div class="ranged-header">
@@ -656,96 +773,6 @@ export function statsPage(d: StatsData): string {
       </div>
     </div>
 
-    <!-- ONE window control for the whole activity section. There used to be
-         three independent ones (searches sparkline, latency, traffic series)
-         plus a duplicate line chart: "searches / 5 min" and "traffic over time"
-         both plotted volume over time, and the donut's total was computed over
-         a different window than the searches count sitting next to it. -->
-    <div class="activity-wrap">
-      <div class="ranged-header">
-        <h2>activity <span id="activity-period">7 days</span></h2>
-        <span class="range-btns" id="activity-range">
-          <button data-range="1h">1h</button>
-          <button data-range="24h">24h</button>
-          <button data-range="7d" class="active">7d</button>
-          <button data-range="30d">30d</button>
-          <button data-range="all">all</button>
-          <button id="custom-range" aria-controls="range-editor" aria-expanded="false">custom</button>
-        </span>
-      </div>
-      <div id="fixed-period" hidden></div>
-      <div class="activity-metrics">
-        <div class="metric"><div class="label" id="searches-label" tabindex="0" data-tip="Searches answered in the selected range, including cache hits.">searches</div><div class="value" id="searches-value">${initialTotal.toLocaleString()}</div><div class="delta-slot" id="searches-delta"></div></div>
-        <div class="metric"><div class="label" tabindex="0" data-tip="Mean response time of searches answered from the edge cache in the selected range.">avg cached</div><div class="value" id="cached-latency">${d.avgCacheLatency.toFixed(1)} <small>ms</small></div><div class="delta-slot" id="cached-delta"></div></div>
-        <div class="metric"><div class="label" tabindex="0" data-tip="Mean response time of searches that missed the edge cache in the selected range.">avg cold</div><div class="value" id="cold-latency">${d.avgLatency.toFixed(0)} <small>ms</small></div><div class="delta-slot" id="cold-delta"></div></div>
-      </div>
-      <div class="now-fact" id="now-fact" hidden></div>
-      ${unusualStrip(unusual, seriesByDomain, nowSec)}
-      <!-- the series lives INSIDE this card, directly under the control that
-           drives it. It used to sit below the donut, several hundred pixels from
-           a selector that silently governed it. -->
-      <div class="traffic-series" id="traffic-chart">
-        <div class="ranged-header">
-          <h2 id="tseries-label">traffic over time — all sources</h2>
-          <span class="range-btns dim-btns" id="tseries-dim" aria-label="slice by">
-            <button data-dim="source" class="active">source</button>
-            <button data-dim="endpoint">endpoint</button>
-            <button data-dim="status">status</button>
-          </span>
-
-        </div>
-        <div class="tseries-plot">
-          <svg viewBox="0 0 600 135" preserveAspectRatio="none" id="tseries">
-            <g id="tseries-lines"></g>
-            <line id="tseries-guide" y1="0" y2="135" style="display:none" />
-            <g id="tseries-dots"></g>
-          </svg>
-          <div id="range-band" hidden></div>
-          <div id="tseries-empty" style="display:none">no traffic in this window</div>
-        </div>
-        <div class="tseries-axis"><span id="tseries-t0"></span><span id="tseries-t1"></span></div>
-        <form id="range-editor" hidden novalidate>
-          <div class="range-fields">
-            <label>From<input aria-label="From (UTC)" type="datetime-local" step="any" id="range-from" aria-describedby="range-message"></label>
-            <label>Until<input aria-label="Until (UTC)" type="datetime-local" step="any" id="range-until" aria-describedby="range-message"></label>
-          </div>
-          <p id="range-message" aria-live="polite" hidden></p>
-          <div class="range-actions"><span id="range-duration"></span><button type="button" id="range-cancel">Cancel</button><button type="submit" id="range-apply">Apply range</button></div>
-        </form>
-        <div id="tseries-chips" role="group" aria-label="Chart series"></div>
-        <div class="tseries-totals" id="tseries-totals" aria-live="polite"></div>
-        <div class="tseries-foot">
-          <span class="tseries-hint" id="tseries-hint">Tap to compare</span>
-          <div class="ts-foot-btns"><button id="clear-series" type="button">clear</button>
-          <div class="ts-menu-wrap">
-            <button id="tseries-menu-btn" aria-haspopup="menu" aria-expanded="false" title="chart actions">export</button>
-            <div class="ts-menu" id="tseries-menu" role="menu" hidden>
-              <button role="menuitem" data-act="link">copy link to this view</button>
-              <button role="menuitem" data-act="copy">copy image</button>
-              <button role="menuitem" data-act="png">download png</button>
-              <button role="menuitem" data-act="csv">download csv</button>
-            </div>
-          </div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="pie-wrap">
-      <div class="source-heading"><h2>traffic sources</h2><a href="#traffic-chart">View activity ↑</a></div>
-      ${d.trafficSources.length > 0
-        ? `<div class="pie-stage"><svg id="pie" viewBox="0 0 400 400" role="group" aria-label="Traffic sources. Select a source to compare, or step through smaller sources with the arrow keys."></svg><div class="source-detail" id="source-detail" aria-live="polite"></div></div>
-           <div id="pie-position" class="pie-position" aria-live="polite"></div>
-           <div class="pie-help"><button type="button" id="pie-larger" hidden>← larger</button><button type="button" id="pie-smaller" hidden></button></div>
-           <div class="source-tools"><input type="search" id="source-search" placeholder="Find an app" aria-label="Find an app" autocomplete="off"><button type="button" id="source-toggle" aria-controls="source-list" aria-expanded="false"${d.trafficSources.length <= 12 ? ' hidden' : ''}>Show all</button></div>
-           <div id="source-list" aria-label="All apps">${sourcePills}</div>
-           <p id="source-empty" hidden>No matching apps</p>
-           <div class="source-actions"><span id="source-count">${Math.min(12, d.trafficSources.length)} of ${d.trafficSources.length} apps</span><button type="button" id="source-more"${d.trafficSources.length <= 12 ? ' hidden' : ''}>show 50 more</button><button type="button" id="source-all"${d.trafficSources.length <= 12 ? ' hidden' : ''}>show all</button><button type="button" id="source-less" hidden>less</button></div>`
-        : `<div class="empty-card">collecting data — check back soon</div>`}
-      <div class="pie-cta">
-        <a href="/docs">Add your app &rarr;</a>
-      </div>
-    </div>
     <div class="pie-tip" id="pie-tip"></div>
 
     <footer>
@@ -996,6 +1023,7 @@ export function statsPage(d: StatsData): string {
     const tseriesLines = document.getElementById('tseries-lines');
     const tseriesDots = document.getElementById('tseries-dots');
     const tseriesGuide = document.getElementById('tseries-guide');
+    const latencyGuide = document.getElementById('latency-guide');
     const tseriesChips = document.getElementById('tseries-chips');
     const tseriesLabel = document.getElementById('tseries-label');
     const tseriesEl = document.getElementById('tseries');
@@ -1023,7 +1051,7 @@ export function statsPage(d: StatsData): string {
     // total is larger and includes the ingester's own admin traffic.
     let tsDim = 'source';
     const DIMS = {
-      source:   { all: 'all sources',  title: 'traffic over time',  hint: 'Tap to compare' },
+      source:   { all: 'all sources',  title: 'traffic over time',  hint: 'Pick an app above to compare' },
       endpoint: { all: 'all requests', title: 'requests by endpoint', hint: 'Tap to toggle' },
       status:   { all: 'all requests', title: 'requests by status',   hint: 'Tap to toggle' },
     };
@@ -1100,6 +1128,17 @@ export function statsPage(d: StatsData): string {
       for (const dom in source) {
         if (domain === REST_KEY && NAMED.has(dom)) continue;
         for (const [t, hits] of source[dom]) sums.set(t, (sums.get(t) || 0) + hits);
+      }
+      // Searches were counted from 2026-03-17, per app only from 2026-07-24. The
+      // total alone starts at the first; beside an app's line it would show
+      // months when that app was simply not recorded as zero.
+      if (domain == null && tsDim === 'source' && stepSec === 86400 && !pinned.length && !hovered && sums.size) {
+        const recorded = Math.min(...sums.keys());
+        sums.delete(recorded); // its first day is only part of one
+        for (const [t, searches, cached] of HISTORY.rows) {
+          const day = Math.floor(t / 86400);
+          if (day <= recorded) sums.set(day, (sums.get(day) || 0) + searches + cached);
+        }
       }
       return [...sums.entries()].sort((a, b) => a[0] - b[0]);
     }
@@ -1197,7 +1236,7 @@ export function statsPage(d: StatsData): string {
       const judged = document.createElement('span'); judged.className = 'now-verdict ' + state;
       judged.innerHTML = ICONS[state === 'above' ? 'up' : state === 'below' ? 'down' : 'ok'];
       judged.append(verdict);
-      const usual = document.createElement('span'); usual.className = 'now-usual'; usual.textContent = 'usual ' + fmtUsual(band);
+      const usual = document.createElement('span'); usual.className = 'now-usual'; usual.textContent = (state === 'usual' ? '' : 'usual ') + fmtUsual(band);
       fact.append(label, when, reading, judged, usual);
       const excess = value - band.p50;
       const cause = state === 'above' && UNUSUAL_NOW.hour === hour
@@ -1229,6 +1268,53 @@ export function statsPage(d: StatsData): string {
       }
       return [...sums.entries()].sort((a,b) => a[0] - b[0]);
     }
+    /* Average response per plotted point, from the same rows as the "avg
+       uncached" tile. The scale is logarithmic: an outage day is 20 times a normal one and
+       would flatten everything else. A point with no searches breaks the line,
+       because no searches is not a fast answer. */
+    const LAT_H = 72;
+    function latencyPoints(t0Sec, stepSec, nPts) {
+      const sums = Array.from({ length: nPts }, () => [0, 0]);
+      for (const [t, searches, , ms] of HISTORY.rows) {
+        const k = Math.floor((t - t0Sec) / stepSec);
+        if (k < 0 || k >= nPts) continue;
+        sums[k][0] += searches; sums[k][1] += ms;
+      }
+      return sums.map(([n, ms]) => n > 0 ? ms / n : null);
+    }
+    function drawLatency() {
+      const box = document.getElementById('latency');
+      if (!box) return;
+      const points = tsView ? latencyPoints(tsView.t0Sec, tsView.stepSec, tsView.series[0].counts.length) : [];
+      const known = points.filter(v => v != null);
+      box.hidden = known.length === 0;
+      if (box.hidden) return;
+      tsView.latency = points;
+      const lo = Math.log(Math.max(1, Math.min(50, ...known))), hi = Math.log(Math.max(400, ...known) * 1.1);
+      const y = v => LAT_H - 1 - (Math.log(Math.max(1, v)) - lo) / (hi - lo) * (LAT_H - 2);
+      let path = '';
+      points.forEach((v, i) => {
+        if (v == null) return;
+        const at = (i * tsView.step).toFixed(1) + ',' + y(v).toFixed(1);
+        path += (i > 0 && points[i - 1] != null ? 'L' : 'M') + at;
+        // a point with no neighbours still has to show
+        if ((i === 0 || points[i - 1] == null) && points[i + 1] == null) path += 'h2';
+      });
+      document.getElementById('latency-line').setAttribute('d', path);
+      const grid = document.getElementById('latency-grid'), ticks = document.getElementById('latency-ticks');
+      grid.replaceChildren(); ticks.replaceChildren();
+      for (const v of [100, 300, 1000, 3000, 10000]) {
+        if (Math.log(v) > hi) break;
+        const line = document.createElementNS(SVGNS, 'line');
+        line.setAttribute('x1', '0'); line.setAttribute('x2', String(TS_W));
+        line.setAttribute('y1', y(v).toFixed(1)); line.setAttribute('y2', y(v).toFixed(1));
+        grid.append(line);
+        const label = document.createElement('span');
+        label.textContent = v < 1000 ? v + ' ms' : v / 1000 + ' s';
+        label.style.top = (y(v) / LAT_H * 100).toFixed(1) + '%';
+        ticks.append(label);
+      }
+    }
     function showSeries() {
       refreshPie();
       if (!tseriesLines) return;
@@ -1250,7 +1336,7 @@ export function statsPage(d: StatsData): string {
       if (tseriesEl) tseriesEl.style.display = empty ? 'none' : 'block';
       if (tseriesEmpty) tseriesEmpty.style.display = empty ? 'flex' : 'none';
       tseriesLines.replaceChildren();
-      if (empty) { tsView = null; renderTotals(); if (tseriesT0) tseriesT0.textContent = ''; if (tseriesT1) tseriesT1.textContent = ''; return; }
+      if (empty) { tsView = null; drawLatency(); renderTotals(); if (tseriesT0) tseriesT0.textContent = ''; if (tseriesT1) tseriesT1.textContent = ''; return; }
       // ONE grid for every line — a shared t0/tN and a shared max. Per-series
       // extents would put two lines on silently different axes, which is worse
       // than not drawing the comparison at all.
@@ -1290,6 +1376,7 @@ export function statsPage(d: StatsData): string {
       if (tseriesT0) tseriesT0.textContent = fmtSec(t0 * cfg.stepSec, showClock);
       if (tseriesT1) tseriesT1.textContent = fmtSec(interval?.[1] ?? (tN + 1) * cfg.stepSec, showClock || Boolean(interval?.[1] % 86400));
       tsView = { t0Sec: t0 * cfg.stepSec, stepSec: cfg.stepSec, step, toY, series, bands };
+      drawLatency();
       renderTotals();
     }
     const SOURCE_BRANDS = ${jsonScript(SOURCE_BRANDS)};
@@ -1369,7 +1456,12 @@ export function statsPage(d: StatsData): string {
     }
     const unusualRows = [...document.querySelectorAll('.unusual-row[data-domain]')];
     for (const button of unusualRows) {
-      button.addEventListener('click', () => { if (tsDim !== 'source') setDim('source'); applySelection(button.dataset.domain); });
+      button.addEventListener('click', () => {
+        if (tsDim !== 'source') setDim('source');
+        applySelection(button.dataset.domain);
+        // the chart sits above the list, off screen on a phone
+        tseriesEl.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+      });
     }
     function renderSources() {
       for (const button of unusualRows) button.setAttribute('aria-pressed', String(tsDim === 'source' && pinned.includes(button.dataset.domain)));
@@ -1468,6 +1560,9 @@ export function statsPage(d: StatsData): string {
         tseriesTotals.append(comparison);
       }
       tseriesTotals.title = (tsDim === 'source' ? 'Searches' : 'All answered requests') + ' in the plotted window, counted as requests.';
+      // one line's total is already the searches tile
+      tseriesTotals.hidden = tsDim === 'source' && !pinned.length && !hovered;
+      if (tseriesHint) tseriesHint.hidden = !tseriesTotals.hidden;
       const clear = document.getElementById('clear-series');
       clear.disabled = tsDim === 'source' && pinned.length === 0;
       clear.textContent = tsDim !== 'source' && pinned.length === 0 ? 'select all' : 'clear';
@@ -1811,6 +1906,23 @@ export function statsPage(d: StatsData): string {
         usual.textContent = 'usual ' + fmtUsual(b) + ' · typical ' + Math.round(b.p50).toLocaleString();
         seriesTip.appendChild(usual);
       }
+      const latency = tsView.latency?.[idx];
+      if (latency != null) {
+        const row = document.createElement('div');
+        row.className = 'ct-row';
+        const dot = document.createElement('span');
+        dot.className = 'ct-dot';
+        dot.style.background = 'var(--violet)';
+        const txt = document.createElement('span');
+        txt.textContent = 'average response — ' + Math.round(latency).toLocaleString() + ' ms';
+        row.append(dot, txt);
+        seriesTip.appendChild(row);
+      }
+      if (latencyGuide) {
+        latencyGuide.setAttribute('x1', (idx * tsView.step).toFixed(1));
+        latencyGuide.setAttribute('x2', (idx * tsView.step).toFixed(1));
+        latencyGuide.style.display = 'block';
+      }
       seriesTip.style.display = 'block';
       // keep the tip above the finger/cursor and inside the viewport
       const tx = Math.min(clientX + 12, window.innerWidth - seriesTip.offsetWidth - 8);
@@ -1821,13 +1933,16 @@ export function statsPage(d: StatsData): string {
       seriesTip.style.display = 'none';
       if (tseriesDots) tseriesDots.replaceChildren();
       if (tseriesGuide) tseriesGuide.style.display = 'none';
+      if (latencyGuide) latencyGuide.style.display = 'none';
     }
-    if (tseriesEl) {
-      tseriesEl.addEventListener('mousemove', e => tseriesTrace(e.clientX, e.clientY));
-      tseriesEl.addEventListener('mouseleave', tseriesTraceEnd);
-      tseriesEl.addEventListener('touchstart', e => { const t = e.touches[0]; tseriesTrace(t.clientX, t.clientY); }, { passive: true });
-      tseriesEl.addEventListener('touchmove', e => { const t = e.touches[0]; tseriesTrace(t.clientX, t.clientY); }, { passive: true });
-      tseriesEl.addEventListener('touchend', tseriesTraceEnd);
+    // the two charts share one x axis, so either one traces both
+    for (const el of [tseriesEl, document.getElementById('latency-chart')]) {
+      if (!el) continue;
+      el.addEventListener('mousemove', e => tseriesTrace(e.clientX, e.clientY));
+      el.addEventListener('mouseleave', tseriesTraceEnd);
+      el.addEventListener('touchstart', e => { const t = e.touches[0]; tseriesTrace(t.clientX, t.clientY); }, { passive: true });
+      el.addEventListener('touchmove', e => { const t = e.touches[0]; tseriesTrace(t.clientX, t.clientY); }, { passive: true });
+      el.addEventListener('touchend', tseriesTraceEnd);
     }
     showSeries();
 

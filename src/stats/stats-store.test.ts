@@ -53,7 +53,7 @@ test("a window of requests is one call to the database and the exact totals", as
   }
   expect(tasks).toHaveLength(1);
   await Promise.all(tasks);
-  expect(calls).toEqual([4]);
+  expect(calls).toEqual([5]);
   expect(await rowsOf("metrics")).toEqual([{ hour: bucket, searches: 200, total_ms: 100, cache_hits: 100, cache_ms: 50 }]);
   for (const table of ["traffic_sources", "traffic_buckets", "request_buckets"]) {
     const rows = await rowsOf(table);
@@ -66,7 +66,7 @@ test("a window of requests is one call to the database and the exact totals", as
   recordStats(ctx, env, (tally, now) => tally.search("app-7.example", 2, "engine", now));
   expect(tasks).toHaveLength(2);
   await Promise.all(tasks);
-  expect(calls).toEqual([4, 3]);
+  expect(calls).toEqual([5, 4]);
   expect(await rowsOf("metrics")).toEqual([{ hour: bucket, searches: 201, total_ms: 102, cache_hits: 100, cache_ms: 50 }]);
   expect((await rowsOf("traffic_sources"))!.find((row) => row.domain === "app-7.example")).toEqual({ domain: "app-7.example", hits: 4 });
   expect(logged).toEqual([]);

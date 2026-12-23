@@ -1,10 +1,15 @@
 import type { SqlDb, Stmt } from "../db";
 
 type Metrics = { bucket: number; searches: number; totalMs: number; cacheHits: number; cacheMs: number };
+type Bands = { hour: number; band: number; hits: number };
 type Traffic = { bucket: number; domain: string; hits: number };
 type Requests = Traffic & { endpoint: string; status: number };
 
 const bucketOf = (now: number) => Math.floor(now / 300_000);
+
+/** The latency_bands row a search belongs to: four bands to a doubling, so a
+ *  percentile read back is within 19% before interpolation. */
+export const latencyBand = (ms: number) => Math.floor(4 * Math.log2(Math.max(1, ms)));
 
 // A statement takes its rows as one JSON array, so a write is a handful of
 // statements however many apps the tally holds. `WHERE true` is how SQLite
@@ -15,6 +20,10 @@ const METRICS_SQL = `INSERT INTO metrics (hour, searches, total_ms, cache_hits, 
   ON CONFLICT(hour) DO UPDATE SET
     searches = searches + excluded.searches, total_ms = total_ms + excluded.total_ms,
     cache_hits = cache_hits + excluded.cache_hits, cache_ms = cache_ms + excluded.cache_ms`;
+const BANDS_SQL = `INSERT INTO latency_bands (hour, band, hits)
+  SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]')
+    FROM json_each(?1) WHERE true
+  ON CONFLICT(hour, band) DO UPDATE SET hits = hits + excluded.hits`;
 const SOURCES_SQL = `INSERT INTO traffic_sources (domain, hits)
   SELECT json_extract(value, '$[1]'), SUM(json_extract(value, '$[2]'))
     FROM json_each(?1) WHERE true GROUP BY 1
@@ -46,6 +55,7 @@ function statements(db: SqlDb, sql: string, rows: (string | number)[][]): Stmt[]
  *  counted. */
 export class StatsTally {
   readonly #metrics = new Map<number, Metrics>();
+  readonly #bands = new Map<string, Bands>();
   readonly #traffic = new Map<string, Traffic>();
   readonly #requests = new Map<string, Requests>();
 
@@ -61,6 +71,10 @@ export class StatsTally {
     } else {
       metrics.searches += 1;
       metrics.totalMs += ms;
+      const hour = Math.floor(now / 3_600_000), band = latencyBand(ms);
+      const bands = this.#bands.get(`${hour} ${band}`) ?? { hour, band, hits: 0 };
+      bands.hits += 1;
+      this.#bands.set(`${hour} ${band}`, bands);
     }
     this.#metrics.set(bucket, metrics);
     const key = `${bucket} ${domain}`;
@@ -88,10 +102,12 @@ export class StatsTally {
   /** Add every count to the store in one transaction: all of them or none. */
   async write(db: SqlDb): Promise<void> {
     const metrics = [...this.#metrics.values()].map((row) => [row.bucket, row.searches, row.totalMs, row.cacheHits, row.cacheMs]);
+    const bands = [...this.#bands.values()].map((row) => [row.hour, row.band, row.hits]);
     const traffic = [...this.#traffic.values()].map((row) => [row.bucket, row.domain, row.hits]);
     const requests = [...this.#requests.values()].map((row) => [row.bucket, row.domain, row.endpoint, row.status, row.hits]);
     const batch = [
       ...statements(db, METRICS_SQL, metrics),
+      ...statements(db, BANDS_SQL, bands),
       ...statements(db, SOURCES_SQL, traffic),
       ...statements(db, TRAFFIC_SQL, traffic),
       ...statements(db, REQUESTS_SQL, requests),

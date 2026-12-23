@@ -29,6 +29,13 @@ describe("traffic source chart", () => {
   });
 });
 
+test("the pie leads the page, above the activity it drives and the index chart", () => {
+  const html = page(["plyr.fm"]);
+  const at = ['<svg id="pie"', 'id="traffic-chart"', 'id="latency-chart"', 'id="unusual"', 'id="trend-range"'].map((part) => html.indexOf(part));
+  expect(at).toEqual([...at].sort((a, b) => a - b));
+  expect(at[0]).toBeGreaterThan(0);
+});
+
 describe("source brands", () => {
   test("every brand icon and site is https", () => {
     for (const [name, brand] of Object.entries(SOURCE_BRANDS)) {
@@ -339,7 +346,7 @@ describe("unusual in the last 24h", () => {
     expect(html).toContain('<details class="unusual" id="unusual"><summary');
     expect(summaryText(html)).toBe("unusual in the last 24h · 1 · unknown 242×");
     expect(html).toContain('<span class="unusual-lead big">');
-    expect(html.indexOf("each source vs its own last 7 days")).toBeGreaterThan(html.indexOf("</summary>"));
+    expect(html.indexOf("each app vs its own last 7 days")).toBeGreaterThan(html.indexOf("</summary>"));
   });
 
   test("says under 1/h for an app that is usually silent", () => {
@@ -367,5 +374,23 @@ describe("unusual in the last 24h", () => {
     expect(html).toContain("2 sources checked");
     expect(html).not.toContain('class="unusual-row');
     expect(html).not.toContain('<span class="unusual-badge');
+  });
+});
+
+describe("response time under the traffic chart", () => {
+  const html = page(["plyr.fm"]);
+  const source = /function latencyPoints[\s\S]*?\n    }\n/.exec(html)?.[0] ?? "";
+  const points = (rows: number[][], t0: number, step: number, n: number) =>
+    JSON.stringify(new Function("HISTORY", `${source}; return latencyPoints(${t0}, ${step}, ${n});`)({ rows }));
+
+  test("a point averages by searches, not by bucket", () => {
+    expect(points([[3600, 1, 0, 1000, 0], [3900, 9, 4, 900, 20]], 3600, 3600, 1)).toBe("[190]");
+  });
+  test("a point without searches is a gap, and rows outside the window are left out", () => {
+    expect(points([[0, 5, 0, 5000, 0], [3600, 2, 0, 200, 0], [7200, 0, 3, 0, 9], [14400, 1, 0, 9, 0]], 3600, 3600, 3))
+      .toBe("[100,null,null]");
+  });
+  test("it says how it differs from /eval", () => {
+    expect(html).toContain('time inside our Worker · <a href="/eval">/eval</a> times the whole trip');
   });
 });

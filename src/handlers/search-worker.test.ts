@@ -32,7 +32,7 @@ test("workerd search forwards acknowledged scopes, separates edge cache and answ
   ] });
   try {
     const db = await mf.getD1Database("STATS_DB");
-    await db.exec("CREATE TABLE metrics(hour INTEGER PRIMARY KEY, searches INTEGER DEFAULT 0,total_ms REAL DEFAULT 0,cache_hits INTEGER DEFAULT 0,cache_ms REAL DEFAULT 0); CREATE TABLE traffic_sources(domain TEXT PRIMARY KEY,hits INTEGER); CREATE TABLE traffic_buckets(bucket INTEGER,domain TEXT,hits INTEGER,PRIMARY KEY(bucket,domain));");
+    await db.exec("CREATE TABLE latency_bands(hour INTEGER, band INTEGER, hits INTEGER DEFAULT 0, PRIMARY KEY(hour,band)); CREATE TABLE metrics(hour INTEGER PRIMARY KEY, searches INTEGER DEFAULT 0,total_ms REAL DEFAULT 0,cache_hits INTEGER DEFAULT 0,cache_ms REAL DEFAULT 0); CREATE TABLE traffic_sources(domain TEXT PRIMARY KEY,hits INTEGER); CREATE TABLE traffic_buckets(bucket INTEGER,domain TEXT,hits INTEGER,PRIMARY KEY(bucket,domain));");
     const request = (query: string) => mf.dispatchFetch(`https://public.test/xrpc/tech.waow.typeahead.searchActors?${query}`);
     for (const query of ["q=x&limit=0", "q=x&limit=101", "q=x&limit=10x", "q=x&boost=10", "q=x&prefer_pds=acme.test&preference=oops", "q=x&prefer_pds=acme.test&boost=-1"]) expect((await request(query)).status).toBe(400);
     for (const query of ["q=legacy&pds=acme.test", "q=legacy&prefer_pds=acme.test", "q=badack&prefer_pds=acme.test&boost=100"]) {
