@@ -40,7 +40,7 @@ function row(flag: UnusualHour, series: HourlySeries, nowSec: number): string {
   const day = Math.floor(flag.hour / 24) < Math.floor((Math.floor(nowSec / 3600) - 1) / 24) ? "yesterday " : "";
   const detail = `${flag.hits.toLocaleString("en-US")} searches ${day}${clock(flag.hour)}–${clock(flag.hour + 1)} UTC · usual ${flag.p50 < 1 ? "under 1" : "~" + Math.round(flag.p50).toLocaleString("en-US")}/h`;
   const note = flag.recurring >= RECURRING_DAYS_SHOWN
-    ? `repeats daily at ${clock(flag.hour)} · ${flag.recurring} of 7 days`
+    ? `repeats daily at ${clock(flag.hour)} · ${flag.recurring} of the last 7 days`
     : flag.tier === "small" && flag.hourTotal > 0
       ? `small app, under ${Math.max(1, Math.ceil((flag.hits / flag.hourTotal) * 100))}% of that hour`
       : "";
@@ -48,8 +48,9 @@ function row(flag: UnusualHour, series: HourlySeries, nowSec: number): string {
   const ratio = ratioText(flag.ratio);
   return `<button type="button" class="unusual-row ${flag.tier}" data-domain="${name}" aria-pressed="false" aria-label="${name}, up ${ratio} usual: ${esc(detail)}. Show it on the chart.">`
     + `<span class="unusual-text"><span class="unusual-head"><span class="unusual-name">${name}</span>`
-    + `<span class="unusual-ratio">${UP}${ratio} usual</span>${note ? `<span class="unusual-note">${esc(note)}</span>` : ""}</span>`
+    + `<span class="unusual-ratio">${UP}${ratio} usual</span></span>`
     + `<span class="unusual-detail">${esc(detail)}</span>`
+    + (note ? `<span class="unusual-note">${esc(note)}</span>` : "")
     + `</span>${spark(recentHours(series, flag.domain, nowSec, SPARK_HOURS), flag.hour - firstHour)}</button>`;
 }
 
@@ -67,8 +68,8 @@ export function unusualStrip(report: UnusualReport, series: HourlySeries, nowSec
     ? report.flags.map((f) => row(f, series, nowSec)).join("")
     : `<div class="unusual-empty">${report.checked.toLocaleString("en-US")} sources checked</div>`;
   return `<details class="unusual" id="unusual"><summary title="Each app's complete hours in the last 24 hours (UTC), compared with that app's own previous 7 days. It does not follow the range selector.">`
-    + `<h2>unusual in the last 24h</h2>${summaryFacts(report.flags)}${CHEVRON}</summary>`
-    + `<div class="unusual-body"><div class="unusual-basis">each app vs its own last 7 days</div>${rows}</div></details>${RESTORE}`;
+    + `<h3>unusual in the last 24h</h3>${summaryFacts(report.flags)}${CHEVRON}</summary>`
+    + `<div class="unusual-body"><div class="unusual-basis">each source vs its own last 7 days</div>${rows}</div></details>${RESTORE}`;
 }
 
 /** The small "↑ N×" mark on a flagged app's pill. */

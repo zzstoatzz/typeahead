@@ -651,7 +651,7 @@ the single-writer requirement and optional external scheduling.
 counts. `/stats?view=status` is the first place to look when something seems
 wrong.
 
-The "unusual in the last 24h" list folded at the foot of the activity card names the apps whose
+The activity card's "unusual in the last 24h" list names the apps whose
 searches in a complete hour jumped well past their own previous 7 days
 (`src/stats/unusual.ts` has the thresholds); a button pins that app on the
 chart, and its pill carries the same "N×" badge. It leaves out the names only
@@ -659,19 +659,12 @@ our own code sends (`OWN_SOURCES` in `src/stats/metrics.ts`), such as `/first`
 and the benchmarks; the totals still count them. `smoke-testing` can be flagged,
 because the public docs ask everyone to use it for tests.
 
-Under the traffic chart, the same card draws the average response time of
-searches that missed the cache, for all sources, over the same range and x axis.
-It uses the totals behind the "avg uncached" tile (`metrics.total_ms / searches`), so
-it goes back to 2026-03-17. Apps were recorded from 2026-07-24, so with an app
-picked the "all" range starts there. Failed searches are included. The scale is logarithmic, and
-a bucket without searches is a gap. The clock runs inside our Worker, so these
-numbers are lower than the ones on `/eval`, which times the whole trip from US
-home connections ([evaluation](evaluation.md#speed-from-home-connections)).
-
-An average can't give a median or p95 back, so the same searches are also counted
-by how long they took, hourly, in `latency_bands` (from migration 0003 onward;
-nothing draws it yet). Band `b` holds 2^(b/4) up to 2^((b+1)/4) ms. This reads
-each day's median to within a band:
+`metrics` holds the total time of searches that missed the cache, so an average
+goes back to 2026-03-17; failed searches are included. An average can't give a
+median or p95 back, so the same searches are also counted by how long they took,
+hourly, in `latency_bands` (from migration 0003, 2026-12-23; the page doesn't draw
+it). Band `b` holds 2^(b/4) up to 2^((b+1)/4) ms. This reads each day's median to
+within a band:
 
 ```sql
 SELECT date(day * 86400, 'unixepoch') AS day_utc, round(pow(2, (min(band) + 0.5) / 4)) AS median_ms
