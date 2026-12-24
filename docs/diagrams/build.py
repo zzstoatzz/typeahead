@@ -136,9 +136,9 @@ def search():
         "in the last 60 seconds.",
     ])
     b += down(300, 262, 324) + text("label", 314, 297, "on a cache miss")
-    b += panel("transport", 324, 130, "Search transport", [
-        "Reads the route record to learn",
-        "which slot is serving.",
+    b += panel("transport", 324, 130, "Finding the slot", [
+        "The same Worker reads the route",
+        "record: which slot is serving.",
     ], note="its copy is at most 1 second old", w=320)
     b += right(370, 392, 389)
     b += node("route", 392, 359, 188, "Route record", "which slot serves")
@@ -152,7 +152,7 @@ def search():
     b += text("note", 20, 740, "The answer returns the same way, and the Worker caches it for 60 seconds.")
     write("search", 762, "A search request",
           "An app sends a search to the public Worker, which checks parameters and rate limits and answers "
-          "from its cache when it can. On a cache miss the search transport reads the route record to learn "
+          "from its cache when it can. On a cache miss it reads the route record to learn "
           "which slot is serving and sends the query to that slot's search engine, which matches handles and "
           "names by prefix, ranks them and returns profiles.", b)
 
@@ -183,7 +183,7 @@ def slot():
     b += text("note", 50, 722, "A Fly machine with its own disk. A supervisor restarts")
     b += text("note", 50, 742, "either process without stopping the other.")
     b += up(500, 820, 660) + text("label", 486, 802, "search, profile and count requests", "end")
-    b += node("worker", 150, 820, 400, "Worker", "through the search transport")
+    b += node("worker", 150, 820, 400, "Worker", "follows the route record")
     write("slot", 900, "Inside one slot",
           "A slot is one machine running a store process and a search engine. The store follows the relay, "
           "the PLC directory and the labeler, asks Bluesky for profiles and the Worker for policy, and keeps "
@@ -223,9 +223,9 @@ def accounts():
 
 
 def route():
-    b = node("worker", 150, 20, 300, "Public Worker", "search requests")
+    b = node("app", 150, 20, 300, "Apps", "search requests")
     b += down(200, 80, 114)
-    b += node("transport", 50, 114, 300, "Search transport", "follows the route record", core=True, h=66)
+    b += node("worker", 50, 114, 300, "Public Worker", "follows the route record", core=True, h=66)
     b += right(350, 392, 147)
     b += f'  <rect class="box" x="392" y="102" width="188" height="90" rx="10"/>\n'
     b += icon("route", 406, 112) + text("name", 446, 131, "Route record")
@@ -253,7 +253,7 @@ def route():
     )):
         b += text("note", 20, 660 + i * 22, line)
     write("route", 730, "Two slots and the route",
-          "The public Worker sends searches to the search transport, which follows a route record naming the "
+          "The public Worker sends searches to the slot that a route record names. The record holds the "
           "current and previous slot. Slot A serves and slot B stands by; each runs a store process and a "
           "search engine and follows the relay, the PLC directory, the labeler, Bluesky and Worker policy on "
           "its own. A flip is one write to the route record, allowed only when the standby matches the "
@@ -265,7 +265,7 @@ def outside():
     b += text("name", 40, 52, "Cloudflare") + text("note", 140, 52, "everything except the accounts")
     for i, (glyph, name, sub) in enumerate((
         ("worker", "Public Worker", "API, pages, limits, cache"),
-        ("transport", "Search transport", "finds the serving slot"),
+        ("transport", "Search transport", "a fixed URL for the slot"),
         ("route", "Route record", "R2: which slot serves"),
         ("control", "Control database", "D1: policy, index requests"),
         ("stats", "Statistics", "D1 and KV: usage counts"),

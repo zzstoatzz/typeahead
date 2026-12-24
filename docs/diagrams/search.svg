@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 762" role="img" aria-labelledby="search-title search-desc" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif">
   <title id="search-title">A search request</title>
-  <desc id="search-desc">An app sends a search to the public Worker, which checks parameters and rate limits and answers from its cache when it can. On a cache miss the search transport reads the route record to learn which slot is serving and sends the query to that slot's search engine, which matches handles and names by prefix, ranks them and returns profiles.</desc>
+  <desc id="search-desc">An app sends a search to the public Worker, which checks parameters and rate limits and answers from its cache when it can. On a cache miss it reads the route record to learn which slot is serving and sends the query to that slot's search engine, which matches handles and names by prefix, ranks them and returns profiles.</desc>
   <style>
     svg { --fg: #1f2328; --muted: #59636e; --line: #8c959f; --panel: #f6f8fa; --accent: #0969da; --accent-soft: #ddf4ff; --bg: #ffffff; }
     @media (prefers-color-scheme: dark) {
@@ -43,9 +43,9 @@
   <text class="label" x="314" y="297">on a cache miss</text>
   <rect class="core" x="50" y="324" width="320" height="130" rx="10"/>
   <g class="icon on" transform="translate(70 338) scale(1.167)"><path d="M3 12h6l5-6h6M9 12l5 6h6"/><path d="M17.5 3.5 20 6l-2.5 2.5M17.5 15.5 20 18l-2.5 2.5"/></g>
-  <text class="name" x="110" y="358">Search transport</text>
-  <text class="body" x="74" y="392">Reads the route record to learn</text>
-  <text class="body" x="74" y="418">which slot is serving.</text>
+  <text class="name" x="110" y="358">Finding the slot</text>
+  <text class="body" x="74" y="392">The same Worker reads the route</text>
+  <text class="body" x="74" y="418">record: which slot is serving.</text>
   <text class="note" x="74" y="442">its copy is at most 1 second old</text>
   <path class="wire" d="M370 389 H380"/>
   <polygon class="head" points="390,389 378,382 378,396"/>

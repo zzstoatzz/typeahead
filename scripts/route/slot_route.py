@@ -56,6 +56,7 @@ from pathlib import Path
 ROUTE_KEY = 'control/search-routing.json'
 ADMISSION_PREFIX = 'control/store-slot-admissions/'
 TRANSPORT = 'https://typeahead-search-transport.n8-3e9.workers.dev'
+PUBLIC_SEARCH = 'https://typeahead.waow.tech/xrpc/tech.waow.typeahead.searchActors'
 FORMAT = 'tantivy-0.27-f32-did-expiry-v4'
 STORE_POLICY = 'store-change-log-v1'
 STORE_ORIGINS = ('https://typeahead-slot-a.fly.dev', 'https://typeahead-slot-b.fly.dev')
@@ -577,9 +578,14 @@ def read_record(store):
     return json.loads(raw), etag
 
 
+def acknowledges(headers, target):
+    return headers.get('x-typeahead-engine') == 'tantivy' and all(headers.get(header) == target[key] for key, header in IDENTITY_HEADERS.items())
+
+
 def routed(target, get=http_get):
-    """'yes' once the transport names `target` and a search through it acknowledges
-    that identity, 'rejected' if the transport cannot use the record at all."""
+    """'yes' once the transport names `target` and searches through it and through
+    the public Worker acknowledge that identity, 'rejected' if the transport
+    cannot use the record at all."""
     try:
         status, _, raw = get(TRANSPORT + '/route')
         # /route reads R2 on every request, so this is the transport's verdict on
@@ -589,14 +595,16 @@ def routed(target, get=http_get):
         if status != 200 or json.loads(raw) != target:
             return 'pending'
         status, headers, _ = get(TRANSPORT + '/search?q=zzstoatzz.io&limit=1')
+        if status != 200 or not acknowledges(headers, target):
+            return 'pending'
+        # The public Worker reads the record itself, with its own copy of the
+        # accepted origins. The query is new each time, so no cache answers it.
+        status, headers, _ = get(f'{PUBLIC_SEARCH}?q=route{time.time_ns()}&limit=1')
     except (OSError, ValueError, http.client.HTTPException):
         return 'pending'
-    followed = (
-        status == 200
-        and headers.get('x-typeahead-engine') == 'tantivy'
-        and all(headers.get(header) == target[key] for key, header in IDENTITY_HEADERS.items())
-    )
-    return 'yes' if followed else 'pending'
+    # with EMERGENCY_PROXY_BSKY set, Bluesky answers and no slot is named
+    proxied = 'x-typeahead-engine' not in headers
+    return 'yes' if status == 200 and (proxied or acknowledges(headers, target)) else 'pending'
 
 
 def put_record(store, record, etag, sleep):
@@ -681,7 +689,7 @@ def switch(store, etag, before, after, *, get=http_get, sleep=time.sleep, clock=
             raise Refused('the transport cannot use the new record (is the deployed transport older than the store origin?); the prior record was restored')
         if held.stop is not None:
             raise Refused(f'stopped by {held.stop} before the transport was seen to follow; the prior record was restored')
-        raise Refused('the transport did not follow the new record; the prior record was restored')
+        raise Refused('the transport or the public Worker did not follow the new record; the prior record was restored')
 
 
 def cutover(store, candidate_origin, binary_sha256, *, write, serving_unhealthy=False, rules_sha256=None, actor_count=None, plan_version=None, now=None, get=http_get, **timing):

@@ -6,13 +6,12 @@ in five pictures. Procedures are in [operating](operating.md).
 
 ## A search request
 
-<img src="diagrams/search.svg" alt="An app sends a search to the public Worker, which answers from its cache when it can. On a miss the search transport reads the route record and sends the query to the serving slot's search engine." width="600" />
+<img src="diagrams/search.svg" alt="An app sends a search to the public Worker, which answers from its cache when it can. On a miss it reads the route record and sends the query to the serving slot's search engine." width="600" />
 
 The public Worker checks the parameters and the rate limit, then looks in its
-cache, which keeps each answer for 60 seconds. On a miss it hands the query to
-the search transport, a second Worker whose only job is to know which slot is
-serving. The transport reads that from the route record and works from a copy
-at most one second old. The slot's search engine matches handles and display
+cache, which keeps each answer for 60 seconds. On a miss it reads the route
+record to learn which slot is serving, from a copy at most one second old, and
+sends the query there. The slot's search engine matches handles and display
 names by prefix, ranks them with an exact handle first, then by quality score
 with a bonus for a handle that starts with the query, and returns the stored
 profiles. A query of several words returns the accounts that match all of them
@@ -96,7 +95,7 @@ that has lost its counts also answers zero and ranking depends on them.
 
 ## Two slots and the route
 
-<img src="diagrams/route.svg" alt="The search transport follows a route record that names the serving slot. Two slots each follow the same sources on their own. A flip is one write to the route record." width="600" />
+<img src="diagrams/route.svg" alt="The public Worker follows a route record that names the serving slot. Two slots each follow the same sources on their own. A flip is one write to the route record." width="600" />
 
 Two slots run the same build. Each follows the sources on its own and keeps
 its own accounts and index, and they never talk to each other. The route

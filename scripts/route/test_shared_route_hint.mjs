@@ -18,6 +18,8 @@ const identify = (response, origin) => {
   response.setHeader('X-Typeahead-Binary-Sha256', target.binary_sha256);
   response.setHeader('X-Typeahead-Retrieval-Strategy', target.retrieval_strategy);
 };
+// `--in-process` runs the search as the public Worker does; without it, as the transport Worker does
+const inProcess = process.argv.includes('--in-process');
 const base = 'https://typeahead-search-transport.n8-3e9.workers.dev';
 const temporary = mkdtempSync(join(tmpdir(), 'typeahead-shared-hint-'));
 const arrivals = [];
@@ -55,6 +57,7 @@ try {
   writeFileSync(entry, `import worker from ${JSON.stringify(resolve('src/transport/search-transport.ts'))};
     import { parseRoute } from ${JSON.stringify(resolve('src/transport/search-route.ts'))};
     import { HINT_CACHE, HINT_KEY, readSharedHint } from ${JSON.stringify(resolve('src/transport/shared-route-hint.ts'))};
+    import { searchInProcess } from ${JSON.stringify(resolve('src/transport/search-serving-slot.ts'))};
     import { validatedSearch } from ${JSON.stringify(resolve('src/transport/validated-search.ts'))};
     export default { async fetch(request, env, ctx) {
       const path = new URL(request.url).pathname;
@@ -74,6 +77,7 @@ try {
           return validatedSearch(current, readSharedHint(cache), (route, signal) => fetch(route.origin + '/search', { signal }), 'shared');
         }
       }
+      if (${inProcess} && path === '/search') return searchInProcess(request.url, { signal: AbortSignal.timeout(3000), headers: {} }, env, ctx);
       return worker.fetch(request, env, ctx);
     } };`);
   execFileSync('bun', ['build', entry, '--target', 'browser', '--external', 'cloudflare:workers', '--outfile', bundle], { stdio: 'pipe' });

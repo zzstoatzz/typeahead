@@ -28,6 +28,14 @@ test-route:
     python3 -W error -m unittest scripts/route/test_slot_route.py
     PYTHONPATH=scripts/route python3 -W error -m unittest scripts/route/test_initialize_statistics.py scripts/route/test_rekey_index.py scripts/route/test_deploy_slot.py
 
+# A flip and a rollback while a location still remembers the old slot, as the
+# public Worker searches and as the transport does. Starts workerd; no network.
+[doc('remembered routes across a flip')]
+[group('check')]
+test-route-hint:
+    node scripts/route/test_shared_route_hint.mjs --in-process
+    node scripts/route/test_shared_route_hint.mjs
+
 # Restarts, backoff and the stop, against stand-in processes. Needs bash 5.2
 # or newer (macOS: `brew install bash`) and jq; no network.
 [doc("the slot's supervisor")]

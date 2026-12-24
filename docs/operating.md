@@ -8,7 +8,7 @@ parts; read it first.
 | part | where | name |
 | --- | --- | --- |
 | public Worker | Cloudflare | `typeahead`, at `typeahead.waow.tech` |
-| search transport | Cloudflare | `typeahead-search-transport` |
+| search transport | Cloudflare | `typeahead-search-transport`: a fixed URL for the serving slot. Tools, `/health/freshness` and the public Worker's profile and count reads use it; searches do not |
 | image renderer | Cloudflare | `typeahead-image-renderer`, no public route |
 | route record | R2 | `control/search-routing.json` in the `typeahead-index` bucket |
 | control database | D1 | `typeahead-control` |
@@ -266,14 +266,15 @@ The slot is admitted when all of these hold:
 With `--write` the tool stores the admission at
 `control/store-slot-admissions/<sha256>.json`, writes the record only if it
 has not changed since it was read, then asks the transport until it names the
-new slot and a search acknowledges it. If the transport has not followed
-within 60 s, or the tool is interrupted, it puts the old record back and
-exits 1. A refusal with `written` null means R2 did not say whether the last
+new slot and a search through it, and one through the public Worker,
+acknowledge it. If either has not followed within 60 s, or the tool is
+interrupted, it puts the old record back and exits 1. A refusal with `written` null means R2 did not say whether the last
 write landed: `curl` the transport's `/route` for the slot that serves before
 doing anything else.
 
-The transport re-reads the record within a second. The public Worker caches
-each answer for 60 seconds, so a query asked in the last minute keeps its old
+The transport re-reads the record within a second, and so does the public
+Worker, which sends searches to the slot itself. The public Worker caches each
+answer for 60 seconds, so a query asked in the last minute keeps its old
 answer until then.
 
 Afterwards run the checks under [look first](#look-first) and `just smoke`.
@@ -631,7 +632,12 @@ policy change fails and no indexing request is logged.
 
 Deploy the renderer before a public Worker that changes how it calls it. The
 transport accepts only the slot origins listed in `src/transport/search-route.ts`; a
-new slot's origin has to be deployed there before a record can name it.
+new slot's origin has to be deployed there before a record can name it. The
+public Worker carries the same list and code, so deploy both.
+
+The transport hosts the `RouteAuthority` object, which keeps the fresh copy of
+the route record. The public Worker calls that same object. Deleting or
+renaming the transport Worker would delete it.
 
 The public Worker's settings are in `cloudflare.config.ts`. Profiles, the
 reputation page and the account counts on `/stats` are read from the serving
@@ -788,7 +794,7 @@ records verification and distinguishes local changes from deployed behavior.
 
 Successful backend search responses also retain `engine`, `transport_route`,
 `transport_origin_headers`, `transport_total`, `transport_hint_wait` and
-`transport_origin_start` when present. The transport renames the engine's
+`transport_origin_start` when present. The code that asks the slot renames the engine's
 `search` duration to `engine` before the public Worker adds its own timers.
 Only bounded numeric durations from this allowlist cross the public boundary.
 Cache hits report current hit timing, without historical backend intervals.
@@ -802,6 +808,9 @@ The public Worker and transport export native Cloudflare traces to Logfire's
 handler execution, cache, transport headers/body, route validation and Fly
 requests. Use the explicit handler spans to exclude background `waitUntil`
 work, and follow parent spans rather than adding overlapping durations.
+Since 2026-12-24 the `transport.*` and `route.*` spans and the
+`search_transport_timing` log of a public search belong to service
+`typeahead`; `typeahead-search-transport` keeps those of its own callers.
 [Worker serving traces](investigations/2026-11-16-worker-tracing.md) lists the
 boundaries, export configuration and runtime limitations.
 
@@ -820,7 +829,9 @@ Discord channel) when a state changes, not every hour:
 
 `/health/freshness` also turns `ok: false` when the serving slot is
 unreachable, not ready, or does not find the probe handle. Those do not post
-by themselves, so read the endpoint when in doubt.
+by themselves, so read the endpoint when in doubt. It asks through the
+transport, so a fault only in how the public Worker finds the slot shows in
+search 503s and the "search unavailable" alert, not here.
 
 Logfire's alerts are in the shared project `apps`, where telemetry moved from
 project `typeahead` on 2026-11-22. They read spans that already exist: the

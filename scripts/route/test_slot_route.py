@@ -215,6 +215,8 @@ class World:
         self.bucket = Bucket({'version': 1, 'current': SERVING, 'previous': PREVIOUS} if record is None else record)
         self.transport_stuck_on = None
         self.transport_origins = {SLOT_A, SLOT_B}
+        self.public_origins = {SLOT_A, SLOT_B}
+        self.proxying = False
         self.clock = 0.0
 
     def get(self, url):
@@ -228,6 +230,11 @@ class World:
             if url == route.TRANSPORT + '/route':
                 return 200, {}, json.dumps(current).encode()
             return self.slots[current['origin']].reply('/health')
+        if url.startswith(route.PUBLIC_SEARCH + '?'):
+            origin = self.bucket.record()['current']['origin']
+            if self.proxying:
+                return 200, {}, b'{"actors":[]}'
+            return self.slots[origin].reply('/health') if origin in self.public_origins else (503, {}, b'{"error":"SearchUnavailable"}')
         raise AssertionError('unexpected request to ' + url)
 
     def timing(self):
@@ -434,6 +441,20 @@ class Cutover(unittest.TestCase):
         self.assertIn('prior record was restored', str(caught.exception))
         self.assertEqual(world.bucket.record(), before)
         self.assertGreaterEqual(world.clock, route.VERIFY_SECONDS)
+
+    def test_a_public_worker_that_cannot_use_the_record_gets_the_prior_one_back(self):
+        world = World()
+        before = world.bucket.record()
+        world.public_origins = {SLOT_B}
+        with self.assertRaises(route.Refused) as caught:
+            world.cutover()
+        self.assertIn('public Worker did not follow', str(caught.exception))
+        self.assertEqual(world.bucket.record(), before)
+
+    def test_a_flip_goes_through_while_bluesky_answers_public_searches(self):
+        world = World()
+        world.proxying = True
+        self.assertTrue(world.cutover()['written'])
 
     def test_a_transport_that_breaks_off_its_replies_gets_the_prior_record_back(self):
         world = World()

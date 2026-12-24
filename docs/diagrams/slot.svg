@@ -80,5 +80,5 @@
   <rect class="box" x="150" y="820" width="400" height="60" rx="10"/>
   <g class="icon" transform="translate(164 836.0) scale(1.167)"><path d="M7.5 18.5a4.5 4.5 0 0 1-.6-8.96 5.5 5.5 0 0 1 10.6 1.2 3.9 3.9 0 0 1-.5 7.76z"/></g>
   <text class="name" x="204" y="847.0">Worker</text>
-  <text class="sub" x="204" y="867.0">through the search transport</text>
+  <text class="sub" x="204" y="867.0">follows the route record</text>
 </svg>

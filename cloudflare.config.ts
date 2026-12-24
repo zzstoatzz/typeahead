@@ -12,6 +12,11 @@ const appTraces = {
   headSamplingRate: 1,
   traces: { enabled: true, headSamplingRate: 0.05, destinations: ["logfire-typeahead-traces"] },
 };
+// The transport Worker hosts the object; the public Worker calls the same one.
+const routeRecord = {
+  SEARCH_CONTROL: bindings.r2({ name: "typeahead-index" }),
+  ROUTE_AUTHORITY: bindings.durableObject({ worker: transportName, exportName: "RouteAuthority" }),
+};
 const kv = bindings.kv({ id: KV_ID });
 
 export default defineConfig(({ mode }): CloudflareConfig => {
@@ -31,6 +36,7 @@ export default defineConfig(({ mode }): CloudflareConfig => {
             SERVICE_DID: bindings.text("did:plc:y6kywgnb7xletjpa5hhxmd4k"),
             PDS_UI_ENABLED: bindings.text("1"),
             SEARCH_CACHE_GENERATION: bindings.text("slots-20261114"),
+            ...routeRecord,
             SEARCH_TRANSPORT: bindings.worker({ worker: transportName }),
             IMAGE_RENDERER: bindings.worker({ worker: rendererName }),
             KV: kv,
@@ -52,10 +58,7 @@ export default defineConfig(({ mode }): CloudflareConfig => {
           workersDev: true,
           previewUrls: false,
           observability: appTraces,
-          env: {
-            SEARCH_CONTROL: bindings.r2({ name: "typeahead-index" }),
-            ROUTE_AUTHORITY: bindings.durableObject({ worker: transportName, exportName: "RouteAuthority" }),
-          },
+          env: routeRecord,
           exports: { RouteAuthority: exports.durableObject({ storage: "sqlite" }) },
         },
       };

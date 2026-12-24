@@ -8,6 +8,7 @@ import { trafficDomain } from "../stats/metrics";
 import { recordStats } from "../stats/stats-store";
 import { retainedBackendTiming } from "../server-timing";
 import { trace } from "../worker-tracing";
+import { searchInProcess, TRANSPORT_ORIGIN } from "../transport/search-serving-slot";
 import { askTwice, SecondAsks, type Answer, type Try } from "./ask-twice";
 import { z } from "zod";
 
@@ -169,8 +170,12 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
     const extra = scopeParams(scope).toString();
     const backendUrl = `${env.SEARCH_BACKEND_URL}/search?q=${encodeURIComponent(term)}&limit=${limit}${extra ? `&${extra}` : ""}`;
     const parsedBackend = new URL(backendUrl);
-    backendRouteClass = parsedBackend.origin === "https://typeahead-search-transport.n8-3e9.workers.dev" ? "routed"
+    backendRouteClass = parsedBackend.origin === TRANSPORT_ORIGIN ? "routed"
       : parsedBackend.hostname.endsWith(".fly.dev") ? "direct" : "other";
+    const { SEARCH_CONTROL, ROUTE_AUTHORITY, SEARCH_TRANSPORT } = env;
+    const ask = backendRouteClass === "routed" && SEARCH_CONTROL && ROUTE_AUTHORITY
+      ? (init: { signal: AbortSignal; headers: Record<string, string> }) => searchInProcess(backendUrl, init, { SEARCH_CONTROL, ROUTE_AUTHORITY }, ctx)
+      : (init: RequestInit) => SEARCH_TRANSPORT ? SEARCH_TRANSPORT.fetch(backendUrl, init) : fetch(backendUrl, init);
     const backendStart = Date.now();
     const answer = await askTwice(async (signal): Promise<Answer> => {
       const tried: Try = { ms: 0, status: null, error: null, fly_request_id: null };
@@ -178,9 +183,7 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
       tries.push(tried);
       try {
         const init = { signal, headers: { "X-Typeahead-Request-Id": requestId } };
-        const res = await trace(ctx.tracing, "search.transport.headers", () => env.SEARCH_TRANSPORT
-          ? env.SEARCH_TRANSPORT.fetch(backendUrl, init)
-          : fetch(backendUrl, init));
+        const res = await trace(ctx.tracing, "search.transport.headers", () => ask(init));
         tried.status = res.status;
         tried.fly_request_id = res.headers.get("fly-request-id");
         if (res.ok || res.status === 400) return { response: res };
