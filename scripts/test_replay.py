@@ -26,7 +26,7 @@ class ReplayTest(unittest.TestCase):
         serving = {'x-typeahead-machine-id': 'b'}
         self.assertIsNone(replay.check_target('https://slot-a.test', {'x-typeahead-machine-id': 'a'}, serving))
         self.assertIn('serving', replay.check_target('https://slot-b.test', {'x-typeahead-machine-id': 'b'}, serving))
-        self.assertIn('serving', replay.check_target(replay.TRANSPORT + '/', {'x-typeahead-machine-id': 'a'}, serving))
+        self.assertIn('serving', replay.check_target(replay.PUBLIC + '/', {'x-typeahead-machine-id': 'a'}, serving))
         self.assertIn('machine', replay.check_target('https://slot-a.test', {}, serving))
 
     def test_engine_time_is_read_from_server_timing(self):

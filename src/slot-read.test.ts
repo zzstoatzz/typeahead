@@ -10,7 +10,7 @@ function slot(answer: (url: string) => Response | Promise<Response>) {
     },
   };
   // SAFETY: the reads use the binding only through fetch(url, init).
-  const env: SlotEnv = { SEARCH_BACKEND_URL: "https://transport.test", SEARCH_TRANSPORT: transport as Fetcher };
+  const env: SlotEnv = { SEARCH_BACKEND_URL: "https://transport.test", SEARCH_BACKEND: transport as Fetcher };
   return { env, asked };
 }
 

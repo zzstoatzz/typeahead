@@ -21,13 +21,14 @@ export interface Env {
   RATE_LIMITER_ALLOWED: RateLimit;
   /// Comma-separated IPs of servers that call for many people. See docs/operating.md.
   RATE_LIMIT_ALLOWLIST?: string;
-  SEARCH_BACKEND_URL?: string;
-  /// The transport Worker, for reads of the serving slot that are not searches.
-  SEARCH_TRANSPORT?: Fetcher;
-  /// The route record's bucket and the object that keeps a fresh copy of it.
-  /// With both, a search finds the serving slot in this Worker.
+  /// The route record's bucket and the object that keeps a fresh copy of it:
+  /// how this Worker finds the serving slot.
   SEARCH_CONTROL?: R2Bucket;
   ROUTE_AUTHORITY?: DurableObjectNamespace<RouteAuthority>;
+  /// A search engine to ask when there is no route record, for local runs and
+  /// tests, and what to reach it with instead of fetch.
+  SEARCH_BACKEND_URL?: string;
+  SEARCH_BACKEND?: Fetcher;
   SEARCH_CACHE_GENERATION?: string;
   PDS_SEARCH_DISABLED?: string;
   PDS_UI_ENABLED?: string;

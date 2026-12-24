@@ -265,7 +265,7 @@ def outside():
     b += text("name", 40, 52, "Cloudflare") + text("note", 140, 52, "everything except the accounts")
     for i, (glyph, name, sub) in enumerate((
         ("worker", "Public Worker", "API, pages, limits, cache"),
-        ("transport", "Search transport", "a fixed URL for the slot"),
+        ("transport", "Search transport", "keeps a fresh route copy"),
         ("route", "Route record", "R2: which slot serves"),
         ("control", "Control database", "D1: policy, index requests"),
         ("stats", "Statistics", "D1 and KV: usage counts"),

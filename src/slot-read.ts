@@ -1,10 +1,11 @@
 import { z } from "zod";
 import type { Env } from "./types";
+import { readServingSlot } from "./transport/search-serving-slot";
 
 /** Reads of the routed store slot that are not searches: stored actors and
  *  corpus counts, on the search engine's public listener. They go the way a
- *  search does, through the transport, which follows the routing record and
- *  refuses an answer that does not carry the routed slot's identity. */
+ *  search does: to the slot the route record names, and an answer that does
+ *  not carry that slot's identity is refused. */
 
 const actorSchema = z.object({
   did: z.string(),
@@ -58,16 +59,27 @@ export class SlotReadError extends Error {
   }
 }
 
-export type SlotEnv = Pick<Env, "SEARCH_BACKEND_URL" | "SEARCH_TRANSPORT">;
+export type SlotEnv = Pick<Env, "SEARCH_CONTROL" | "ROUTE_AUTHORITY" | "SEARCH_BACKEND_URL" | "SEARCH_BACKEND">;
+
+/** whether this Worker has any way to a slot */
+export const slotConfigured = (env: SlotEnv): boolean => Boolean((env.SEARCH_CONTROL && env.ROUTE_AUTHORITY) || env.SEARCH_BACKEND_URL);
+
+/** The serving slot's answer on `path`: 503 when it gives none that counts,
+ *  a rejection when there is none in time. */
+export async function askSlot(env: SlotEnv, path: string, timeoutMs: number): Promise<Response> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  const { SEARCH_CONTROL, ROUTE_AUTHORITY, SEARCH_BACKEND_URL, SEARCH_BACKEND } = env;
+  if (SEARCH_CONTROL && ROUTE_AUTHORITY) return readServingSlot(path, { SEARCH_CONTROL, ROUTE_AUTHORITY }, signal);
+  if (!SEARCH_BACKEND_URL) throw new SlotReadError(null, "no search backend is configured");
+  return SEARCH_BACKEND ? SEARCH_BACKEND.fetch(SEARCH_BACKEND_URL + path, { signal }) : fetch(SEARCH_BACKEND_URL + path, { signal });
+}
 
 async function slotGet<T>(env: SlotEnv, path: string, schema: z.ZodType<T>): Promise<T> {
-  if (!env.SEARCH_BACKEND_URL) throw new SlotReadError(null, "no search backend is configured");
-  const url = `${env.SEARCH_BACKEND_URL}${path}`;
-  const init = { signal: AbortSignal.timeout(SLOT_READ_TIMEOUT_MS) };
   let response: Response;
   try {
-    response = env.SEARCH_TRANSPORT ? await env.SEARCH_TRANSPORT.fetch(url, init) : await fetch(url, init);
+    response = await askSlot(env, path, SLOT_READ_TIMEOUT_MS);
   } catch (error) {
+    if (error instanceof SlotReadError) throw error;
     throw new SlotReadError(null, error instanceof Error ? error.name : "fetch failed");
   }
   if (!response.ok) {

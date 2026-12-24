@@ -1,5 +1,6 @@
 import type { Env } from "../types";
 import { json } from "../utils";
+import { askSlot, slotConfigured } from "../slot-read";
 
 /** How stale the serving path is, measured end to end.
  *
@@ -31,20 +32,19 @@ export type Freshness = {
 };
 
 export async function measureFreshness(env: Env): Promise<Freshness> {
-  const base = env.SEARCH_BACKEND_URL;
   const out: Freshness = {
     ok: true, stale: false,
     index_lag_s: null, build_id: null, probe_ok: null,
     reasons: [],
   };
-  if (!base) {
-    out.reasons.push("no SEARCH_BACKEND_URL configured");
+  if (!slotConfigured(env)) {
+    out.reasons.push("no search backend is configured");
     return out;
   }
 
   const get = async <T>(path: string): Promise<T | null> => {
     try {
-      const r = await fetch(base + path, { signal: AbortSignal.timeout(5000) });
+      const r = await askSlot(env, path, 5000);
       return r.ok ? await r.json<T>() : null;
     } catch {
       return null;

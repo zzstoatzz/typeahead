@@ -28,7 +28,7 @@ test("/first renders live, keeps today's first places once, and keeps nothing fo
   if (!built.success) throw new Error(built.logs.join("\n"));
   const mf = new Miniflare({ workers: [
     { name: "public", modules: true, script: await built.outputs[0]!.text(), compatibilityDate: "2026-10-29", d1Databases: ["STATS_DB"],
-      bindings: { SEARCH_BACKEND_URL: "https://backend.test", SEARCH_CACHE_GENERATION: "test-1", STATS_WINDOW_MS: "0" }, serviceBindings: { SEARCH_TRANSPORT: "engine" }, outboundService: "bluesky" },
+      bindings: { SEARCH_BACKEND_URL: "https://backend.test", SEARCH_CACHE_GENERATION: "test-1", STATS_WINDOW_MS: "0" }, serviceBindings: { SEARCH_BACKEND: "engine" }, outboundService: "bluesky" },
     { name: "engine", modules: true, script: ENGINE },
     { name: "bluesky", modules: true, script: BLUESKY },
   ] });

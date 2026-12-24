@@ -55,7 +55,7 @@ from pathlib import Path
 
 ROUTE_KEY = 'control/search-routing.json'
 ADMISSION_PREFIX = 'control/store-slot-admissions/'
-TRANSPORT = 'https://typeahead-search-transport.n8-3e9.workers.dev'
+SERVING_ROUTE = 'https://typeahead.waow.tech/slot/route'
 PUBLIC_SEARCH = 'https://typeahead.waow.tech/xrpc/tech.waow.typeahead.searchActors'
 FORMAT = 'tantivy-0.27-f32-did-expiry-v4'
 STORE_POLICY = 'store-change-log-v1'
@@ -583,28 +583,37 @@ def acknowledges(headers, target):
 
 
 def routed(target, get=http_get):
-    """'yes' once the transport names `target` and searches through it and through
-    the public Worker acknowledge that identity, 'rejected' if the transport
-    cannot use the record at all."""
+    """'yes' once the public Worker names `target` and a search through it
+    acknowledges that identity, 'rejected' if it cannot use the record at all."""
     try:
-        status, _, raw = get(TRANSPORT + '/route')
-        # /route reads R2 on every request, so this is the transport's verdict on
+        status, _, raw = get(SERVING_ROUTE)
+        # this reads R2 on every request, so it is the public Worker's verdict on
         # the record just written: it does not parse it, or cannot read it.
         if status == 503:
             return 'rejected'
         if status != 200 or json.loads(raw) != target:
             return 'pending'
-        status, headers, _ = get(TRANSPORT + '/search?q=zzstoatzz.io&limit=1')
-        if status != 200 or not acknowledges(headers, target):
-            return 'pending'
-        # The public Worker reads the record itself, with its own copy of the
-        # accepted origins. The query is new each time, so no cache answers it.
+        # the query is new each time, so no cache answers it
         status, headers, _ = get(f'{PUBLIC_SEARCH}?q=route{time.time_ns()}&limit=1')
+        # with EMERGENCY_PROXY_BSKY set, Bluesky answers and no slot is named: ask the slot
+        if status == 200 and 'x-typeahead-engine' not in headers:
+            status, headers, _ = get(target['origin'] + '/search?q=zzstoatzz.io&limit=1')
     except (OSError, ValueError, http.client.HTTPException):
         return 'pending'
-    # with EMERGENCY_PROXY_BSKY set, Bluesky answers and no slot is named
-    proxied = 'x-typeahead-engine' not in headers
-    return 'yes' if status == 200 and (proxied or acknowledges(headers, target)) else 'pending'
+    return 'yes' if status == 200 and acknowledges(headers, target) else 'pending'
+
+
+def refuse_unwatchable(before, get):
+    """Refuse to write a record that this tool could not then see followed.
+    A 503 is allowed: the public Worker cannot use the record there now, and
+    writing a good one is the repair."""
+    try:
+        status, _, raw = get(SERVING_ROUTE)
+        watchable = status == 503 or (status == 200 and json.loads(raw) == before['current'])
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        raise Refused(f'{SERVING_ROUTE} could not be read ({type(error).__name__}), so a flip could not be checked; nothing was written') from error
+    if not watchable:
+        raise Refused(f'{SERVING_ROUTE} answered {status} and does not name the current slot, so a flip could not be checked; nothing was written')
 
 
 def put_record(store, record, etag, sleep):
@@ -660,20 +669,21 @@ def restore(store, before, written, sleep):
     try:
         put_record(store, before, written, sleep)
     except Conflict:
-        raise Refused(f'the record changed again before the prior one could be restored: see {TRANSPORT}/route for the slot that serves', written=None) from None
+        raise Refused(f'the record changed again before the prior one could be restored: see {SERVING_ROUTE} for the slot that serves', written=None) from None
     except (Unanswered, Refused) as error:
-        raise Refused(f'the new record was not confirmed, and R2 did not confirm restoring the prior one ({error}): see {TRANSPORT}/route for the slot that serves', written=None) from error
+        raise Refused(f'the new record was not confirmed, and R2 did not confirm restoring the prior one ({error}): see {SERVING_ROUTE} for the slot that serves', written=None) from error
 
 
 def switch(store, etag, before, after, *, get=http_get, sleep=time.sleep, clock=time.monotonic):
-    """Write `after` over `before`, then put `before` back unless the transport is seen to follow."""
+    """Write `after` over `before`, then put `before` back unless the public Worker is seen to follow."""
+    refuse_unwatchable(before, get)
     with Held() as held:
         try:
             written = put_record(store, after, etag, sleep)
         except Conflict:
             raise Refused('the routing record changed while this was being decided; nothing was written') from None
         except Unanswered as error:
-            raise Refused(f'R2 did not confirm the write ({error}): see {TRANSPORT}/route for the slot that serves', written=None) from error
+            raise Refused(f'R2 did not confirm the write ({error}): see {SERVING_ROUTE} for the slot that serves', written=None) from error
         verdict = 'pending'
         try:
             deadline = clock() + VERIFY_SECONDS
@@ -681,15 +691,15 @@ def switch(store, etag, before, after, *, get=http_get, sleep=time.sleep, clock=
                 sleep(1)
         except BaseException as error:
             restore(store, before, written, sleep)
-            raise Refused(f'stopped by {type(error).__name__} before the transport was seen to follow; the prior record was restored') from error
+            raise Refused(f'stopped by {type(error).__name__} before the public Worker was seen to follow; the prior record was restored') from error
         if verdict == 'yes':
             return written
         restore(store, before, written, sleep)
         if verdict == 'rejected':
-            raise Refused('the transport cannot use the new record (is the deployed transport older than the store origin?); the prior record was restored')
+            raise Refused('the public Worker cannot use the new record (is the deployed one older than the store origin?); the prior record was restored')
         if held.stop is not None:
-            raise Refused(f'stopped by {held.stop} before the transport was seen to follow; the prior record was restored')
-        raise Refused('the transport or the public Worker did not follow the new record; the prior record was restored')
+            raise Refused(f'stopped by {held.stop} before the public Worker was seen to follow; the prior record was restored')
+        raise Refused('the public Worker did not follow the new record; the prior record was restored')
 
 
 def cutover(store, candidate_origin, binary_sha256, *, write, serving_unhealthy=False, rules_sha256=None, actor_count=None, plan_version=None, now=None, get=http_get, **timing):
@@ -731,9 +741,9 @@ def rollback(store, *, write, get=http_get, **timing):
 
 
 def serving_route(get):
-    status, _, raw = get(TRANSPORT + '/route')
+    status, _, raw = get(SERVING_ROUTE)
     if status != 200:
-        raise Refused(f'the transport answered {status} for /route')
+        raise Refused(f'{SERVING_ROUTE} answered {status}')
     return validate_target(json.loads(raw))
 
 

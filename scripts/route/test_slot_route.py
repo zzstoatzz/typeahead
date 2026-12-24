@@ -208,33 +208,30 @@ class Reports(unittest.TestCase):
 
 
 class World:
-    """The slots, the bucket, and a transport that serves whatever the bucket routes."""
+    """The slots, the bucket, and a public Worker that follows whatever the bucket routes."""
 
     def __init__(self, record=None):
         self.slots = {SLOT_A: Slot(store_status()), SLOT_B: Slot(store_b_status(), machine='d8d9947a2e0d08')}
         self.bucket = Bucket({'version': 1, 'current': SERVING, 'previous': PREVIOUS} if record is None else record)
-        self.transport_stuck_on = None
-        self.transport_origins = {SLOT_A, SLOT_B}
-        self.public_origins = {SLOT_A, SLOT_B}
+        self.stuck_on = None
+        self.accepted_origins = {SLOT_A, SLOT_B}
+        self.searching = True
         self.proxying = False
         self.clock = 0.0
 
     def get(self, url):
         for origin, slot in self.slots.items():
             if url.startswith(origin + '/'):
-                return slot.reply(url[len(origin):])
-        if url.startswith(route.TRANSPORT + '/'):
-            current = self.bucket.record()['current'] if self.transport_stuck_on is None else self.transport_stuck_on
-            if current['origin'] not in self.transport_origins:
-                return 503, {}, b'{"error":"SearchRouteUnavailable"}'
-            if url == route.TRANSPORT + '/route':
-                return 200, {}, json.dumps(current).encode()
-            return self.slots[current['origin']].reply('/health')
+                path = url[len(origin):]
+                return slot.reply('/health' if path.startswith('/search?') else path)
+        current = self.bucket.record()['current'] if self.stuck_on is None else self.stuck_on
+        accepted = current['origin'] in self.accepted_origins
+        if url == route.SERVING_ROUTE:
+            return (200, {}, json.dumps(current).encode()) if accepted else (503, {}, b'{"error":"SearchRouteUnavailable"}')
         if url.startswith(route.PUBLIC_SEARCH + '?'):
-            origin = self.bucket.record()['current']['origin']
             if self.proxying:
                 return 200, {}, b'{"actors":[]}'
-            return self.slots[origin].reply('/health') if origin in self.public_origins else (503, {}, b'{"error":"SearchUnavailable"}')
+            return self.slots[current['origin']].reply('/health') if accepted and self.searching else (503, {}, b'{"error":"SearchUnavailable"}')
         raise AssertionError('unexpected request to ' + url)
 
     def timing(self):
@@ -432,37 +429,58 @@ class Cutover(unittest.TestCase):
         self.assertIn('changed while', str(caught.exception))
         self.assertEqual(world.bucket.record(), promoted)
 
-    def test_a_transport_that_does_not_follow_gets_the_prior_record_back(self):
+    def test_a_public_worker_that_does_not_follow_gets_the_prior_record_back(self):
         world = World()
         before = world.bucket.record()
-        world.transport_stuck_on = SERVING
+        world.stuck_on = SERVING
         with self.assertRaises(route.Refused) as caught:
             world.cutover()
         self.assertIn('prior record was restored', str(caught.exception))
         self.assertEqual(world.bucket.record(), before)
         self.assertGreaterEqual(world.clock, route.VERIFY_SECONDS)
 
-    def test_a_public_worker_that_cannot_use_the_record_gets_the_prior_one_back(self):
+    def test_a_public_worker_whose_searches_fail_gets_the_prior_one_back(self):
         world = World()
         before = world.bucket.record()
-        world.public_origins = {SLOT_B}
+        world.searching = False
         with self.assertRaises(route.Refused) as caught:
             world.cutover()
         self.assertIn('public Worker did not follow', str(caught.exception))
         self.assertEqual(world.bucket.record(), before)
+
+    def test_nothing_is_written_when_the_public_worker_cannot_say_which_slot_serves(self):
+        for answer in ((404, {}, b'{}'), (200, {}, b'{"origin":"elsewhere"}'), OSError('unreachable')):
+            world = World()
+            before = world.bucket.record()
+            timing = world.timing()
+
+            def get(url):
+                if url != route.SERVING_ROUTE:
+                    return world.get(url)
+                if isinstance(answer, OSError):
+                    raise answer
+                return answer
+
+            timing['get'] = get
+            with self.assertRaises(route.Refused) as caught:
+                route.cutover(world.bucket, SLOT_A, BINARY, write=True, now=NOW, **timing)
+            self.assertIn('nothing was written', str(caught.exception))
+            self.assertIs(caught.exception.written, False)
+            self.assertEqual(world.bucket.record(), before)
+            self.assertEqual(world.clock, 0.0)
 
     def test_a_flip_goes_through_while_bluesky_answers_public_searches(self):
         world = World()
         world.proxying = True
         self.assertTrue(world.cutover()['written'])
 
-    def test_a_transport_that_breaks_off_its_replies_gets_the_prior_record_back(self):
+    def test_a_public_worker_that_breaks_off_its_replies_gets_the_prior_record_back(self):
         world = World()
         before = world.bucket.record()
         timing = world.timing()
 
         def get(url):
-            if url.startswith(route.TRANSPORT + '/') and world.bucket.record() != before:
+            if url.startswith((route.SERVING_ROUTE, route.PUBLIC_SEARCH)) and world.bucket.record() != before:
                 raise http.client.IncompleteRead(b'{')
             return world.get(url)
 
@@ -522,7 +540,7 @@ class Cutover(unittest.TestCase):
     def test_a_second_signal_does_not_stop_the_restore(self):
         world = World()
         before = world.bucket.record()
-        world.transport_stuck_on = SERVING
+        world.stuck_on = SERVING
 
         def interrupt_the_restore():
             world.bucket.before_route_put = lambda: os.kill(os.getpid(), signal.SIGINT)
@@ -538,7 +556,7 @@ class Cutover(unittest.TestCase):
             with self.subTest(moment):
                 world = World()
                 before = world.bucket.record()
-                world.transport_stuck_on = SERVING
+                world.stuck_on = SERVING
 
                 def twice():
                     os.kill(os.getpid(), signal.SIGTERM)
@@ -572,7 +590,7 @@ class Cutover(unittest.TestCase):
     def test_a_restore_that_r2_rate_limits_is_sent_again_a_second_later(self):
         world = World()
         before = world.bucket.record()
-        world.transport_origins.discard(SLOT_A)
+        world.accepted_origins.discard(SLOT_A)
 
         def limit_the_restore():
             world.bucket.before_route_put = Mock(side_effect=route.Unanswered('TooManyRequests'))
@@ -586,7 +604,7 @@ class Cutover(unittest.TestCase):
 
     def test_a_refused_restore_says_the_new_record_may_serve(self):
         world = World()
-        world.transport_stuck_on = SERVING
+        world.stuck_on = SERVING
 
         def refuse_the_restore():
             world.bucket.before_route_put = Mock(side_effect=route.Refused('AccessDenied'))
@@ -630,7 +648,7 @@ class Cutover(unittest.TestCase):
 
     def test_a_restore_over_another_writers_record_leaves_it(self):
         world = World()
-        world.transport_stuck_on = SERVING
+        world.stuck_on = SERVING
         other = b'{"another":"writer"}'
 
         def write_first():
@@ -646,7 +664,7 @@ class Cutover(unittest.TestCase):
     def test_a_restore_that_landed_without_an_answer_counts(self):
         world = World()
         before = world.bucket.record()
-        world.transport_stuck_on = SERVING
+        world.stuck_on = SERVING
 
         def lose_the_next_answer():
             world.bucket.after_route_put = Mock(side_effect=route.Unanswered('connection closed'))
@@ -660,7 +678,7 @@ class Cutover(unittest.TestCase):
 
     def test_a_restore_r2_does_not_answer_says_the_new_record_may_serve(self):
         world = World()
-        world.transport_stuck_on = SERVING
+        world.stuck_on = SERVING
 
         world.bucket.after_route_put = world.bucket.unreachable
         with self.assertRaises(route.Refused) as caught:
@@ -674,7 +692,7 @@ class Cutover(unittest.TestCase):
             with self.subTest(stop=stop):
                 world = World()
                 before = world.bucket.record()
-                world.transport_stuck_on = SERVING
+                world.stuck_on = SERVING
                 timing = world.timing()
                 timing['sleep'] = Mock(side_effect=stop)
                 with self.assertRaises(route.Refused) as caught:
@@ -682,10 +700,10 @@ class Cutover(unittest.TestCase):
                 self.assertIn(type(stop).__name__, str(caught.exception))
                 self.assertEqual(world.bucket.record(), before)
 
-    def test_a_transport_deployed_before_the_store_origin_gets_the_prior_record_back_at_once(self):
+    def test_a_public_worker_deployed_before_the_store_origin_gets_the_prior_record_back_at_once(self):
         world = World()
         before = world.bucket.record()
-        world.transport_origins.discard(SLOT_A)
+        world.accepted_origins.discard(SLOT_A)
         with self.assertRaises(route.Refused) as caught:
             world.cutover()
         self.assertIn('cannot use the new record', str(caught.exception))
@@ -986,20 +1004,20 @@ class StoreToStore(unittest.TestCase):
         with self.assertRaises(route.Refused):
             world.rollback()
 
-    def test_a_transport_deployed_before_the_second_origin_gets_the_first_slot_back_at_once(self):
+    def test_a_public_worker_deployed_before_the_second_origin_gets_the_first_slot_back_at_once(self):
         world = self.world_on_a()
         on_a = world.bucket.record()
-        world.transport_origins.discard(SLOT_B)
+        world.accepted_origins.discard(SLOT_B)
         clock = world.clock
         with self.assertRaises(route.Refused) as caught:
             world.cutover(origin=SLOT_B)
         self.assertIn('cannot use the new record', str(caught.exception))
         self.assertEqual((world.bucket.record(), world.clock), (on_a, clock))
 
-    def test_a_transport_that_stays_on_the_first_slot_gets_its_record_back(self):
+    def test_a_public_worker_that_stays_on_the_first_slot_gets_its_record_back(self):
         world = self.world_on_a()
         on_a = world.bucket.record()
-        world.transport_stuck_on = on_a['current']
+        world.stuck_on = on_a['current']
         with self.assertRaises(route.Refused) as caught:
             world.cutover(origin=SLOT_B)
         self.assertIn('prior record was restored', str(caught.exception))
@@ -1142,10 +1160,10 @@ class Failover(unittest.TestCase):
         self.assertEqual((report['admission']['gates']['serving_origin'], report['admission']['gates']['compared_with_serving']), (SLOT_B, True))
         self.assertEqual((world.bucket.record()['current']['origin'], world.bucket.record()['previous']), (SLOT_A, on_b['current']))
 
-    def test_a_transport_that_does_not_follow_a_failover_gets_the_prior_record_back(self):
+    def test_a_public_worker_that_does_not_follow_a_failover_gets_the_prior_record_back(self):
         world = self.world_on_a('stopped')
         on_a = world.bucket.record()
-        world.transport_origins.discard(SLOT_B)
+        world.accepted_origins.discard(SLOT_B)
         with self.assertRaises(route.Refused) as caught:
             self.failover(world)
         self.assertIn('prior record was restored', str(caught.exception))
@@ -1162,7 +1180,7 @@ class Failover(unittest.TestCase):
 
 
 class Check(unittest.TestCase):
-    def test_check_reads_the_transport_and_writes_nowhere(self):
+    def test_check_reads_the_public_worker_and_writes_nowhere(self):
         world = World()
         report = route.check(SLOT_A, BINARY, now=NOW, get=world.get)
         self.assertEqual((report['serving'], report['target']['origin'], report['written']), (SERVING, SLOT_A, False))
@@ -1261,9 +1279,9 @@ class Standby(unittest.TestCase):
         report = self.report(world)
         self.assertEqual((report['serving']['origin'], self.only(report)['origin'], report['fit']), (SLOT_B, SLOT_A, True))
 
-    def test_a_transport_that_cannot_name_the_route_is_refused(self):
+    def test_a_public_worker_that_cannot_name_the_route_is_refused(self):
         world = self.world_on_a()
-        world.transport_origins.discard(SLOT_A)
+        world.accepted_origins.discard(SLOT_A)
         with self.assertRaises(route.Refused) as caught:
             route.standby(now=NOW, get=world.get)
         self.assertIn('503', str(caught.exception))
@@ -1281,7 +1299,7 @@ class Standby(unittest.TestCase):
         world.slots[SLOT_B].ready = False
         status, report = run(world.get)
         self.assertEqual((status, report['fit'], report['standby'][0]['origin']), (1, False, SLOT_B))
-        world.transport_origins.discard(SLOT_A)
+        world.accepted_origins.discard(SLOT_A)
         status, report = run(world.get)
         self.assertEqual((status, report['operation'], report['written']), (1, 'standby', False))
         self.assertIn('503', report['refused'][0])

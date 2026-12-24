@@ -37,7 +37,6 @@ export default defineConfig(({ mode }): CloudflareConfig => {
             PDS_UI_ENABLED: bindings.text("1"),
             SEARCH_CACHE_GENERATION: bindings.text("slots-20261114"),
             ...routeRecord,
-            SEARCH_TRANSPORT: bindings.worker({ worker: transportName }),
             IMAGE_RENDERER: bindings.worker({ worker: rendererName }),
             KV: kv,
             STATS_DB: bindings.d1({ name: "typeahead-stats", id: STATS_DB_ID }),

@@ -1,4 +1,4 @@
-import { parseRoute, ROUTE_KEY } from "./search-route";
+import { parseRoute, ROUTE_KEY, type RouteBucket } from "./search-route";
 
 export type Route = ReturnType<typeof parseRoute>;
 export type ValidatedRoute = { route: Route; validatedAt: number };
@@ -13,8 +13,6 @@ export const REFRESH_EVERY_MS = 700;
  *  pays for one R2 read and restarts it. */
 export const IDLE_AFTER_MS = 5 * 60_000;
 
-type Bucket = Pick<R2Bucket, "get">;
-
 /** The routing record as one copy shared by every transport isolate. Each
  *  isolate used to read R2 itself whenever its own copy passed one second,
  *  which put an R2 round trip (60-290 ms measured 2026-11-01) in front of
@@ -26,7 +24,7 @@ export class RouteCache {
   private reading: Promise<ValidatedRoute> | undefined;
   lastAskedAt = 0;
 
-  constructor(private readonly bucket: Bucket, private readonly now: () => number = Date.now) {}
+  constructor(private readonly bucket: RouteBucket, private readonly now: () => number = Date.now) {}
 
   /** a route validated within ROUTE_LIFETIME_MS, reading R2 only if the
    *  copy is older than that */

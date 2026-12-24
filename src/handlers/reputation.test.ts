@@ -41,13 +41,15 @@ function env(): Env {
   const transport = {
     async fetch(input: RequestInfo | URL): Promise<Response> {
       const url = new URL(String(input));
+      // the search positions and the percentile: down, like the rest
+      if (url.pathname !== "/actors") return new Response("down", { status: 503 });
       asked.push(url.pathname + url.search);
       return slotAnswer(url);
     },
   };
   // SAFETY: the handler reads CONTROL_DB and the two search settings, and
   // uses the binding only through fetch.
-  return { CONTROL_DB: d1, SEARCH_BACKEND_URL: "https://transport.test", SEARCH_TRANSPORT: transport } as Env;
+  return { CONTROL_DB: d1, SEARCH_BACKEND_URL: "https://transport.test", SEARCH_BACKEND: transport } as Env;
 }
 
 const report = (actor: string) => new Request(`https://typeahead.waow.tech/debug/reputation?actor=${encodeURIComponent(actor)}`);

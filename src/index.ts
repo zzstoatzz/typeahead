@@ -16,6 +16,7 @@ import { handleWebManifest } from "./handlers/web-manifest";
 import { handleSourceIcon } from "./handlers/source-icon";
 import { handleFreshness, measureFreshness, notifyFreshnessChange, postWebhook } from "./handlers/freshness";
 import { handleReputation } from "./handlers/reputation";
+import { currentRoute } from "./transport/search-serving-slot";
 import { handleSlotIndexRequests, handleSlotPolicy } from "./handlers/slot-control";
 import { indexPage } from "./pages/home";
 import { docsPage } from "./pages/docs";
@@ -258,6 +259,10 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, timing: 
   }
   if (pathname === "/slot/control/policy" && request.method === "GET") {
     return handleSlotPolicy(request, env);
+  }
+  // which slot serves: public, read by our scripts
+  if (pathname === "/slot/route" && request.method === "GET" && env.SEARCH_CONTROL) {
+    return currentRoute({ SEARCH_CONTROL: env.SEARCH_CONTROL });
   }
   if (pathname === "/slot/control/index-requests" && request.method === "GET") {
     return handleSlotIndexRequests(request, env);

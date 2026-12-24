@@ -8,7 +8,8 @@ import { trafficDomain } from "../stats/metrics";
 import { recordStats } from "../stats/stats-store";
 import { retainedBackendTiming } from "../server-timing";
 import { trace } from "../worker-tracing";
-import { searchInProcess, TRANSPORT_ORIGIN } from "../transport/search-serving-slot";
+import { searchInProcess } from "../transport/search-serving-slot";
+import { slotConfigured } from "../slot-read";
 import { askTwice, SecondAsks, type Answer, type Try } from "./ask-twice";
 import { z } from "zod";
 
@@ -103,7 +104,7 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
   const logUnavailable = (error: string, backend: BackendRefusal = {}) =>
     console.log(JSON.stringify({ event: "search_response_timing", outcome: "refused", status: 503, error, scoped, ingress_colo: ingressColo,
       search_ms: Date.now() - t0, attempts: tries.length, tries, ...backend }));
-  if (scoped && (env.PDS_SEARCH_DISABLED === "1" || env.EMERGENCY_PROXY_BSKY || !env.SEARCH_BACKEND_URL)) {
+  if (scoped && (env.PDS_SEARCH_DISABLED === "1" || env.EMERGENCY_PROXY_BSKY || !slotConfigured(env))) {
     logUnavailable("PdsScopeDisabled");
     return unavailable();
   }
@@ -122,7 +123,7 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
     counted("engine");
     return trace(ctx.tracing, "search.bluesky-fallback", () => blueskyFallback(term, limit));
   }
-  if (!env.SEARCH_BACKEND_URL) {
+  if (!slotConfigured(env)) {
     counted("engine");
     logUnavailable("SearchBackendUnconfigured");
     return json({ error: "SearchUnavailable", message: "Search is unavailable", cause: "SearchBackendUnconfigured" }, 503, { "Cache-Control": "no-store" });
@@ -154,7 +155,7 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
   const cacheMs = Date.now() - t0;
 
   let backendStrategy: "retained" | "proof" | "unknown" = "unknown";
-  let backendRouteClass: "routed" | "direct" | "other" = "other";
+  let backendRouteClass: "routed" | "direct" = "routed";
   const failed = (status: number | null, error: string) => trace(ctx.tracing, "search.unavailable", failure => {
     for (const s of [span, failure]) {
       s?.setAttribute("typeahead.search_failure", error);
@@ -168,14 +169,13 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
 
   try {
     const extra = scopeParams(scope).toString();
-    const backendUrl = `${env.SEARCH_BACKEND_URL}/search?q=${encodeURIComponent(term)}&limit=${limit}${extra ? `&${extra}` : ""}`;
-    const parsedBackend = new URL(backendUrl);
-    backendRouteClass = parsedBackend.origin === TRANSPORT_ORIGIN ? "routed"
-      : parsedBackend.hostname.endsWith(".fly.dev") ? "direct" : "other";
-    const { SEARCH_CONTROL, ROUTE_AUTHORITY, SEARCH_TRANSPORT } = env;
-    const ask = backendRouteClass === "routed" && SEARCH_CONTROL && ROUTE_AUTHORITY
-      ? (init: { signal: AbortSignal; headers: Record<string, string> }) => searchInProcess(backendUrl, init, { SEARCH_CONTROL, ROUTE_AUTHORITY }, ctx)
-      : (init: RequestInit) => SEARCH_TRANSPORT ? SEARCH_TRANSPORT.fetch(backendUrl, init) : fetch(backendUrl, init);
+    const path = `/search?q=${encodeURIComponent(term)}&limit=${limit}${extra ? `&${extra}` : ""}`;
+    const { SEARCH_CONTROL, ROUTE_AUTHORITY, SEARCH_BACKEND, SEARCH_BACKEND_URL } = env;
+    const routed = SEARCH_CONTROL && ROUTE_AUTHORITY;
+    backendRouteClass = routed ? "routed" : "direct";
+    const ask = routed
+      ? (init: { signal: AbortSignal; headers: Record<string, string> }) => searchInProcess(path, init, { SEARCH_CONTROL, ROUTE_AUTHORITY }, ctx)
+      : (init: RequestInit) => SEARCH_BACKEND ? SEARCH_BACKEND.fetch(SEARCH_BACKEND_URL + path, init) : fetch(SEARCH_BACKEND_URL + path, init);
     const backendStart = Date.now();
     const answer = await askTwice(async (signal): Promise<Answer> => {
       const tried: Try = { ms: 0, status: null, error: null, fly_request_id: null };

@@ -4,25 +4,22 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { actors, aliases, fingerprints, rehearsalScripts, route, transportOrigin } from "./route-rehearsal";
+import { actors, aliases, fingerprints, rehearsalScripts, route } from "./route-rehearsal";
 
 const tantivy = { engine: "tantivy", origin: "https://typeahead-slot-a.fly.dev", build_id: "b1792908655-tantivy", format: "tantivy-0.27-f32-did-expiry-v4", admission_sha256: "a".repeat(64), binary_sha256: "c".repeat(64), retrieval_strategy: "global-merge" } as const;
 const previous = { ...tantivy, origin: "https://typeahead-slot-b.fly.dev", build_id: "b1792908600-previous", admission_sha256: "b".repeat(64) } as const;
 const stats = z.object({ unexpected: z.number(), calls: z.array(z.object({ origin: z.string(), q: z.string(), pds: z.string().nullable(), preferred: z.string().nullable(), preference: z.string().nullable(), boost: z.string().nullable(), ack: z.string() })) });
 
-test.each([
-  ["the public Worker finding the slot itself", true],
-  ["the public Worker asking the transport", false],
-])("a promotion and its compensation, with %s", async (_name, inProcess) => {
+test("local public handler, route object and R2 CAS rehearse promotion and compensation", async () => {
   const started = performance.now();
   const sourceHashes = await fingerprints();
   const directory = await mkdtemp(join(tmpdir(), "typeahead-route-rehearsal-"));
   const scripts = await rehearsalScripts(directory);
   const authority = { className: "RouteAuthority", useSQLite: true };
   const mf = new Miniflare({ r2Persist: join(directory, "r2"), cachePersist: join(directory, "cache"), workers: [
-    { name: "public", modules: true, script: scripts.publicScript, compatibilityDate: "2026-10-29", d1Databases: ["DB"], bindings: { SEARCH_BACKEND_URL: transportOrigin }, serviceBindings: { SEARCH_TRANSPORT: "transport", ORIGIN: "origin" }, outboundService: "origin",
-      ...(inProcess ? { r2Buckets: { SEARCH_CONTROL: "route" }, durableObjects: { ROUTE_AUTHORITY: { ...authority, scriptName: "transport" } } } : {}) },
-    { name: "transport", modules: true, script: scripts.transportScript, compatibilityDate: "2026-10-29", r2Buckets: { SEARCH_CONTROL: "route" }, durableObjects: { ROUTE_AUTHORITY: authority }, bindings: inProcess ? { NO_SEARCHES: "1" } : {}, outboundService: "origin" },
+    { name: "public", modules: true, script: scripts.publicScript, compatibilityDate: "2026-10-29", d1Databases: ["DB"], serviceBindings: { TRANSPORT: "transport", ORIGIN: "origin" }, outboundService: "origin",
+      r2Buckets: { SEARCH_CONTROL: "route" }, durableObjects: { ROUTE_AUTHORITY: { ...authority, scriptName: "transport" } } },
+    { name: "transport", modules: true, script: scripts.transportScript, compatibilityDate: "2026-10-29", r2Buckets: { SEARCH_CONTROL: "route" }, durableObjects: { ROUTE_AUTHORITY: authority }, outboundService: "origin" },
     { name: "origin", modules: true, compatibilityDate: "2026-10-29", script: `let ack='normal',unexpected=0;const calls=[];
 const builds=${JSON.stringify({ [previous.origin]: previous.build_id, [tantivy.origin]: tantivy.build_id})};
 export default{fetch(r){const u=new URL(r.url);if(u.pathname==='/__fixture/control'){if(u.searchParams.has('ack'))ack=u.searchParams.get('ack');return Response.json({unexpected,calls})}
@@ -123,7 +120,7 @@ if(p.has('pds'))rows=rows.slice(1);else if(p.has('prefer_pds'))rows.reverse();re
     const final = await origin(); expect(final.unexpected).toBe(0);
     expect(final.calls.some(call => call.pds === "local.test")).toBe(true); expect(final.calls.some(call => call.preference === "pds_first")).toBe(true); expect(final.calls.some(call => call.preference === "boost" && call.boost === "0.25")).toBe(true);
     expect(await fingerprints()).toEqual(sourceHashes);
-    const evidence = { schema_version: 1, observed_at: new Date().toISOString(), source_sha256: sourceHashes, scope: "local-workerd-public-handler-transport-R2-CAS", in_process: inProcess, passed: true, production_contact: false, release_qualified: false, production_downtime_measured: false, aliases, components: ["handleSearch", "search-transport.fetch", "conditionalRouteUpdate", "filesystem-backed Miniflare R2", "workerd Cache API", "local D1 metrics"], fixture_only: ["public alias dispatcher and cache-generation config control", "bounded deterministic origin responses; no Rust engine", "all Worker fetch egress confined to the local origin service binding", "scope acknowledgements validated upstream by actual handler"], checks: { previous_candidate_previous_compensation: true, old_cache_identity_retained: true, transport_identity_verified_before_new_cache_generation: true, cache_generation_barrier: true, cache_hits_no_origin_work: true, hard_pds: true, pds_first_and_f32_boost: true, missing_or_wrong_scope_ack_rejected_without_cache_poisoning: true, stale_etags_rejected: true, operator_change_wins: true, external_origin_requests: final.unexpected }, wall_ms: performance.now() - started, propagation, public_requests: samples.length, intentional_scope_rejections: samples.filter(sample => sample.status === 503).length, origin_requests: final.calls.length, samples, limitations: ["One local fixture sequence with 50ms unique-key polling and a 2s test bound, not a latency benchmark or production propagation estimate", "No Cloudflare deployment/config propagation, real engines, source readiness, Fly network, release admission or downtime measured", "Alias paths enter the actual handler through a local dispatcher; production router covered separately by index tests"] };
+    const evidence = { schema_version: 1, observed_at: new Date().toISOString(), source_sha256: sourceHashes, scope: "local-workerd-public-handler-transport-R2-CAS", passed: true, production_contact: false, release_qualified: false, production_downtime_measured: false, aliases, components: ["handleSearch", "searchInProcess", "RouteAuthority", "conditionalRouteUpdate", "filesystem-backed Miniflare R2", "workerd Cache API", "local D1 metrics"], fixture_only: ["public alias dispatcher and cache-generation config control", "bounded deterministic origin responses; no Rust engine", "all Worker fetch egress confined to the local origin service binding", "scope acknowledgements validated upstream by actual handler"], checks: { previous_candidate_previous_compensation: true, old_cache_identity_retained: true, transport_identity_verified_before_new_cache_generation: true, cache_generation_barrier: true, cache_hits_no_origin_work: true, hard_pds: true, pds_first_and_f32_boost: true, missing_or_wrong_scope_ack_rejected_without_cache_poisoning: true, stale_etags_rejected: true, operator_change_wins: true, external_origin_requests: final.unexpected }, wall_ms: performance.now() - started, propagation, public_requests: samples.length, intentional_scope_rejections: samples.filter(sample => sample.status === 503).length, origin_requests: final.calls.length, samples, limitations: ["One local fixture sequence with 50ms unique-key polling and a 2s test bound, not a latency benchmark or production propagation estimate", "No Cloudflare deployment/config propagation, real engines, source readiness, Fly network, release admission or downtime measured", "Alias paths enter the actual handler through a local dispatcher; production router covered separately by index tests"] };
     if (Bun.env.TYPEAHEAD_REHEARSAL_EVIDENCE) await writeFile(Bun.env.TYPEAHEAD_REHEARSAL_EVIDENCE, JSON.stringify(evidence, null, 2) + "\n");
   } finally { await mf.dispose(); await rm(directory, { recursive: true, force: true }); }
 }, 30000);

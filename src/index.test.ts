@@ -191,6 +191,48 @@ test("OPTIONS preflights are answered without being counted", async () => {
   expect(await recorded()).toEqual([]);
 });
 
+// Production has the route record and its object, and no SEARCH_BACKEND_URL.
+test("with the route bindings, profiles, health and the route come from the slot the record names", async () => {
+  const slot = { engine: "tantivy", origin: "https://typeahead-slot-b.fly.dev", build_id: "b1792908655-fixture", format: "tantivy-0.27-f32-did-expiry-v4", admission_sha256: "a".repeat(64), binary_sha256: "c".repeat(64), retrieval_strategy: "global-merge" };
+  const realFetch = globalThis.fetch;
+  const asked: string[] = [];
+  const answer = async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    asked.push(url.origin + url.pathname);
+    const body = url.pathname === "/health" ? { ready: true, sync_lag_s: 3 }
+      : url.pathname === "/index/status" ? { build_id: slot.build_id }
+      : { actors: url.pathname === "/search" ? [{ did: "did:plc:a", handle: "zzstoatzz.io" }] : [] };
+    return Response.json(body, { headers: { "X-Typeahead-Engine": slot.engine, "X-Typeahead-Build": slot.build_id, "X-Typeahead-Format": slot.format, "X-Typeahead-Binary-Sha256": slot.binary_sha256, "X-Typeahead-Retrieval-Strategy": slot.retrieval_strategy } });
+  };
+  globalThis.fetch = Object.assign(answer, { preconnect: realFetch.preconnect });
+  const realCaches = cacheHost.caches;
+  cacheHost.caches = { default: { match: async () => undefined, put: async () => {} } };
+  let objectAsked = 0;
+  const bindings = {
+    SEARCH_CONTROL: { get: async () => ({ size: 10, json: async () => ({ version: 1, current: slot }) }) },
+    ROUTE_AUTHORITY: { idFromName: (name: string) => name, get: () => ({ current: async () => { objectAsked++; return { route: slot, validatedAt: Date.now() }; } }) },
+  };
+  try {
+    const env = Object.assign(fakeEnv({ ...ENV, RATE_LIMITER: { limit: async () => ({ success: true }) } }), bindings);
+    const { ctx: c, tasks } = ctx();
+    const get = (path: string) => worker.fetch(new Request(`https://typeahead.waow.tech${path}`, { headers: { "X-Client": "plyr.fm" } }), env, c);
+    const health = await get("/health/freshness");
+    expect(health.status).toBe(200);
+    expect(await health.text()).toContain('"probe_ok":true');
+    expect((await get("/xrpc/app.bsky.actor.getProfiles?actors=nobody.test")).status).toBe(200);
+    // last: it leaves the route remembered for a second
+    const route = await get("/slot/route");
+    expect(route.headers.get("Cache-Control")).toBe("no-store");
+    expect(await route.text()).toBe(JSON.stringify(slot));
+    await Promise.all(tasks);
+    expect(objectAsked).toBeGreaterThan(0);
+    expect(new Set(asked.filter(url => url.includes("slot")))).toEqual(new Set(["/health", "/index/status", "/search", "/actors"].map(path => slot.origin + path)));
+  } finally {
+    globalThis.fetch = realFetch;
+    cacheHost.caches = realCaches;
+  }
+});
+
 // An unreachable engine is retried, then answered with our own 503: search
 // never asks Bluesky on its own.
 test("an unreachable engine is retried and answered unavailable without asking Bluesky", async () => {

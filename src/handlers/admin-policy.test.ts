@@ -41,8 +41,8 @@ const transport = {
   },
 };
 // SAFETY: the policy handlers read ADMIN_SECRET and CONTROL_DB, and reach
-// the slot only through SEARCH_BACKEND_URL and SEARCH_TRANSPORT.fetch.
-const env = { ADMIN_SECRET: ADMIN, CONTROL_DB: d1, SEARCH_BACKEND_URL: "https://transport.test", SEARCH_TRANSPORT: transport } as Env;
+// the slot only through SEARCH_BACKEND_URL and SEARCH_BACKEND.fetch.
+const env = { ADMIN_SECRET: ADMIN, CONTROL_DB: d1, SEARCH_BACKEND_URL: "https://transport.test", SEARCH_BACKEND: transport } as Env;
 
 type Payload = { did?: string; action?: string; reason?: string; domain?: string };
 const send = (method: string, path: string, payload?: Payload, auth = `Bearer ${ADMIN}`) =>
@@ -190,7 +190,7 @@ test("with the control database out of reach an admin change answers 503 and cha
   const unmigrated = await controlStore();
   for (const table of ["mod_overrides", "blocked_domains", "control_meta", "index_requests"]) await unmigrated.d1.exec(`DROP TABLE ${table}`);
   // SAFETY: as `env` above; the second has no control binding at all.
-  const failing = [{ ...env, CONTROL_DB: unmigrated.d1 } as Env, { ADMIN_SECRET: ADMIN, SEARCH_BACKEND_URL: env.SEARCH_BACKEND_URL, SEARCH_TRANSPORT: transport } as Env];
+  const failing = [{ ...env, CONTROL_DB: unmigrated.d1 } as Env, { ADMIN_SECRET: ADMIN, SEARCH_BACKEND_URL: env.SEARCH_BACKEND_URL, SEARCH_BACKEND: transport } as Env];
   try {
     for (const down of failing) {
       const answers = [

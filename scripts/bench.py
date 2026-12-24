@@ -25,7 +25,7 @@ usage:
     ./scripts/bench.py --queries nate boorkie        # specific queries only
     ./scripts/bench.py --ranking                     # ranking mode via worker
     ./scripts/bench.py --ranking --appb-direct \
-        --url https://typeahead-search-transport.n8-3e9.workers.dev  # ranking + /debug/search
+        --url "$(just serving-slot)"                 # ranking + /debug/search
 """
 
 import argparse

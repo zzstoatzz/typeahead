@@ -3,7 +3,7 @@ import { json, computeAuthorityScoreBreakdown, avatarUrl, avatarFallbackUrl } fr
 import { BSKY_MOD_DID, MOD_HIDE_VALS, resolveHidden } from "../moderation";
 import type { Env } from "../types";
 import { controlDb } from "../control/control-store";
-import { slotActors, SlotReadError, type SlotActor } from "../slot-read";
+import { askSlot, slotActors, slotConfigured, SlotReadError, type SlotActor, type SlotEnv } from "../slot-read";
 
 interface ScorePercentile {
   cohort: "snapshot_actors";
@@ -34,16 +34,16 @@ function moderationLabels(labels: any[]) {
 /** Percentile from the attached snapshot's p0..p100 quantiles (`/index/status`).
  *  The previous version ran two COUNT(*) queries over the visible corpus per
  *  report; the quantiles are computed once per build, off the request path. */
-async function scorePercentile(searchBase: string | undefined, score: number): Promise<ScorePercentile> {
+async function scorePercentile(env: SlotEnv, score: number): Promise<ScorePercentile> {
   const none = (note: string): ScorePercentile => ({
     cohort: "snapshot_actors", percentile: null, topPercent: null, rank: null, total: 0, above: 0, belowOrEqual: 0, note,
   });
   if (score <= 0) return none("Percentile is only computed for actors with a positive stored quality_score.");
-  if (!searchBase) return none("Percentile unavailable: no search backend configured.");
+  if (!slotConfigured(env)) return none("Percentile unavailable: no search backend configured.");
 
   let status: { score_quantiles?: number[] | null; actor_count?: number } | null = null;
   try {
-    const r = await fetch(`${searchBase}/index/status`, { signal: AbortSignal.timeout(2000) });
+    const r = await askSlot(env, "/index/status", 2000);
     if (r.ok) status = await r.json();
   } catch { /* the note below says so */ }
   const quantiles = status?.score_quantiles ?? null;
@@ -66,19 +66,16 @@ async function scorePercentile(searchBase: string | undefined, score: number): P
 }
 
 async function liveSearchPosition(
-  searchBase: string | undefined,
+  env: SlotEnv,
   termRaw: string,
   did: string,
   limit = 50,
 ): Promise<{ query: string; found: boolean; position: number | null; matchedBy: string | null }> {
   const term = String(termRaw || "").trim();
   const miss = { query: term, found: false, position: null, matchedBy: null };
-  if (!term || !searchBase) return miss;
+  if (!term || !slotConfigured(env)) return miss;
   try {
-    const res = await fetch(
-      searchBase.replace(/\/$/, "") + "/search?q=" + encodeURIComponent(term) + "&limit=" + limit,
-      { signal: AbortSignal.timeout(8000), headers: { "X-Client": "typeahead/reputation" } },
-    );
+    const res = await askSlot(env, `/search?q=${encodeURIComponent(term)}&limit=${limit}`, 8000);
     if (!res.ok) return miss;
     const data = await res.json<{ actors?: { did: string }[] }>();
     const idx = (data.actors || []).findIndex((a) => a.did === did);
@@ -156,12 +153,11 @@ export async function handleReputation(request: Request, env: Env): Promise<Resp
 
   const storedScore = Number(row.quality_score) || 0;
   const handlePrefix = row.handle.split(".")[0] || row.handle.slice(0, 3);
-  const searchBase = env.SEARCH_BACKEND_URL;
   const [exactHandle, displayName, handlePrefixPosition, percentile, labelers] = await Promise.all([
-    liveSearchPosition(searchBase, row.handle, row.did),
-    row.display_name ? liveSearchPosition(searchBase, row.display_name, row.did) : Promise.resolve({ query: "", found: false, position: null, matchedBy: null }),
-    handlePrefix ? liveSearchPosition(searchBase, handlePrefix, row.did) : Promise.resolve({ query: "", found: false, position: null, matchedBy: null }),
-    scorePercentile(searchBase, storedScore),
+    liveSearchPosition(env, row.handle, row.did),
+    row.display_name ? liveSearchPosition(env, row.display_name, row.did) : Promise.resolve({ query: "", found: false, position: null, matchedBy: null }),
+    handlePrefix ? liveSearchPosition(env, handlePrefix, row.did) : Promise.resolve({ query: "", found: false, position: null, matchedBy: null }),
+    scorePercentile(env, storedScore),
     queryLabelers(row.did),
   ]);
 

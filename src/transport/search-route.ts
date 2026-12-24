@@ -74,7 +74,7 @@ export function speculativeRoute() {
 /** a source of routes already validated against R2, such as RouteAuthority */
 export type RouteSource = { current(): Promise<{ route: SearchRoute; validatedAt: number }> };
 
-type RouteBucket = { get(key: string): Promise<Pick<R2ObjectBody, "size" | "json"> | null> };
+export type RouteBucket = { get(key: string): Promise<Pick<R2ObjectBody, "size" | "json"> | null> };
 
 async function readBucketRoute(bucket: RouteBucket) {
   const object = await bucket.get(ROUTE_KEY);

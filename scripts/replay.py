@@ -24,7 +24,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
-TRANSPORT = "https://typeahead-search-transport.n8-3e9.workers.dev"
+PUBLIC = "https://typeahead.waow.tech"
 IDENTITY = ("x-typeahead-binary-sha256", "x-typeahead-build", "x-typeahead-machine-id", "x-typeahead-machine-version")
 
 ONE_WORD = (
@@ -79,8 +79,8 @@ def summarize(rows):
 
 def check_target(url, seen, serving):
     """Why this target must not be loaded, or None."""
-    if url.rstrip("/") == TRANSPORT:
-        return "the transport leads to the serving slot"
+    if url.rstrip("/") == PUBLIC:
+        return "the public Worker leads to the serving slot"
     if not seen.get("x-typeahead-machine-id"):
         return None if url.startswith("http://127.0.0.1:") else "the target does not name its machine"
     if seen["x-typeahead-machine-id"] == serving.get("x-typeahead-machine-id"):
@@ -93,6 +93,13 @@ async def identity(client, url):
     if response.status_code != 200:
         raise SystemExit(f"{url} answered {response.status_code}")
     return {key: response.headers.get(key) for key in IDENTITY}
+
+
+async def serving(client):
+    response = await client.get(PUBLIC + "/slot/route")
+    if response.status_code != 200:
+        raise SystemExit(f"{PUBLIC}/slot/route answered {response.status_code}")
+    return await identity(client, response.json()["origin"])
 
 
 async def step(client, url, rate, seconds, seed, multi_share):
@@ -126,7 +133,7 @@ async def run(args):
     async with httpx.AsyncClient(headers=headers, limits=limits, timeout=10) as client:
         async def guard():
             seen = await identity(client, url)
-            reason = check_target(url, seen, await identity(client, TRANSPORT))
+            reason = check_target(url, seen, await serving(client))
             if reason:
                 raise SystemExit(f"refusing: {reason}")
             return seen

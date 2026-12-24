@@ -18,7 +18,7 @@ trap cleanup EXIT
 trap 'exit 143' TERM INT HUP
 
 guard() {
-  curl -fsS --max-time 5 https://typeahead-search-transport.n8-3e9.workers.dev/route > route.json
+  curl -fsS --max-time 5 https://typeahead.waow.tech/slot/route > route.json
   if grep -Eq '"origin"[[:space:]]*:[[:space:]]*"https://'"$expected_app"'\.fly\.dev"' route.json; then
     printf 'refusing to experiment on the serving slot\n' >&2
     return 1

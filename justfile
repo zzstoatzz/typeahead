@@ -29,7 +29,7 @@ test-route:
     PYTHONPATH=scripts/route python3 -W error -m unittest scripts/route/test_initialize_statistics.py scripts/route/test_rekey_index.py scripts/route/test_deploy_slot.py
 
 # A flip and a rollback while a location still remembers the old slot, as the
-# public Worker searches and as the transport does. Starts workerd; no network.
+# public Worker searches and as the transport Worker does. Starts workerd; no network.
 [doc('remembered routes across a flip')]
 [group('check')]
 test-route-hint:
@@ -295,7 +295,11 @@ eval-tick-remote:
 # benchmarking" says what each layer measures and what good looks like.
 
 WORKER_URL := "https://typeahead.waow.tech"
-SEARCH_URL := "https://typeahead-search-transport.n8-3e9.workers.dev"
+
+# the serving slot's own address, which the route record names
+[group('production')]
+serving-slot:
+    @route="$(curl -fsS {{WORKER_URL}}/slot/route)" && echo "$route" | jq -er .origin
 
 # correctness gate against the public API (shape, ranking, moderation, admin)
 [group('production')]
@@ -309,20 +313,20 @@ bench *ARGS:
     ./scripts/bench.py {{ARGS}}
 
 # Extra flags pass through; a trailing `--url X` overrides the default target.
-[doc('backend latency through the active transport route, bypassing the edge cache')]
+[doc('engine latency: the serving slot asked directly, without the Worker or its cache')]
 [group('production')]
 bench-search *ARGS:
-    ./scripts/bench.py --url {{SEARCH_URL}} --appb-direct --no-stress {{ARGS}}
+    slot="$({{just_executable()}} serving-slot)" && ./scripts/bench.py --url "$slot" --appb-direct --no-stress {{ARGS}}
 
 # ranking quality against Bluesky as the oracle; non-zero exit on acceptance failure
 [group('production')]
-bench-ranking url=SEARCH_URL:
-    ./scripts/bench.py --ranking --appb-direct --url {{url}}
+bench-ranking url="":
+    slot="{{url}}"; [ -n "$slot" ] || slot="$({{just_executable()}} serving-slot)" || exit 1; ./scripts/bench.py --ranking --appb-direct --url "$slot"
 
 # corpus scale on the serving slot: build_id, actor_count, normalize_version
 [group('production')]
-index-status url=SEARCH_URL:
-    curl -sS {{url}}/index/status | jq .
+index-status url="":
+    slot="{{url}}"; [ -n "$slot" ] || slot="$({{just_executable()}} serving-slot)" || exit 1; curl -sS "$slot/index/status" | jq .
 alias search-status := index-status
 
 # every layer in order: correctness, edge, engine, ranking, scale

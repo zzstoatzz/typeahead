@@ -128,13 +128,12 @@ one command each; `just perf` runs them all in order. Results land in
 | `just bench-ranking` | **ranking quality** — canonical query set vs bluesky as oracle, with `/debug/search` score breakdowns | structural criteria pass; parity criteria are aspirational (see below) |
 | `just index-status` | **corpus scale** — `build_id`, `actor_count`, `normalize_version` | actor_count tracks the live corpus; build_id matches the route's |
 
-Defaults target prod (`typeahead.waow.tech`) and the search backend
-through the stable transport route (`typeahead-search-transport.n8-3e9.workers.dev`);
+Defaults target prod (`typeahead.waow.tech`), or for the engine the serving
+slot, which `just serving-slot` reads from `/slot/route`;
 `smoke`/`bench-ranking`/`index-status` take a
 positional url, `bench`/`bench-search` take `--url X`. Add `--quick` /
 `--no-stress` to `bench`/`bench-search` for a fast pass. `bench-search` skips stress by
-default so it doesn't hammer the serving slot. For engine-only timing, pass the
-explicit backend origin; transport timing includes the routing hop.
+default so it doesn't hammer the serving slot.
 
 **The benchmark oracle is bluesky, not a fixed number.** `scripts/bench.py` measures us
 side-by-side against `public.api.bsky.app` for the same queries every run, so the bar moves
@@ -175,9 +174,9 @@ regression is pinned). Extend it, don't prune it.
 - `just deploy-worker` — `control-ready` (the control database has its schema), lint and type-check, then
   `cf deploy` **then** the smoke suite. A deploy that breaks shape, ranking, or the admin API fails loudly
   here. `deploy-worker-only` skips smoke but still requires `control-ready`, lint and the type-check.
-- `just deploy-search-transport` deploys the transport, then runs the smoke suite. A slot's
-  origin must be in `src/transport/search-route.ts` and deployed before a route record can name it,
-  on the public Worker too: it runs the same code to send searches to the slot.
+- A slot's origin must be in `src/transport/search-route.ts` and deployed on the transport and the
+  public Worker before a route record can name it. `just deploy-search-transport` deploys the Worker that hosts the
+  `RouteAuthority` object, then runs the smoke suite.
 - `just deploy-image-renderer` deploys the private PNG renderer, then validates
   fresh public images. Keep `workers-og` and its Wasm imports exclusive to that
   Worker. Deploy the renderer before introducing its public service binding.
@@ -228,7 +227,7 @@ regression is pinned). Extend it, don't prune it.
   slot.
 - profiles, the reputation report and the corpus counts on `/stats` are read from the routed
   slot: its index serves `/actors` and `/corpus` on its public port and the Worker reaches
-  them through the transport (`src/slot-read.ts`). Anything a slot must publish goes through
+  them the way a search does (`src/slot-read.ts`). Anything a slot must publish goes through
   the index. Never refill descriptions or banners from Bluesky in bulk; the store asks
   for a profile when its account does something or is followed. Never add a pass over the
   stored accounts to keep them fresh: the request budget cannot cover the corpus.

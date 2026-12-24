@@ -64,8 +64,8 @@ function env(backend: Slot): Env {
     },
   };
   // SAFETY: the handlers reach the slot only through SEARCH_BACKEND_URL and
-  // SEARCH_TRANSPORT.fetch, and read nothing else.
-  return { SEARCH_BACKEND_URL: "https://transport.test", SEARCH_TRANSPORT: transport } as Env;
+  // SEARCH_BACKEND.fetch, and read nothing else.
+  return { SEARCH_BACKEND_URL: "https://transport.test", SEARCH_BACKEND: transport } as Env;
 }
 
 function background() {
