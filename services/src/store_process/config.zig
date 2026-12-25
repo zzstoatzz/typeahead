@@ -25,14 +25,16 @@
 //! | `ENRICH_HANDLE_BACKLOG`  | no       | such a handle queues no identity work while this many identity entries are due, default 100; `0` queues none |
 //! | `ENRICH_APPVIEW_URL`     | no       | the appview asked for profiles, default `https://public.api.bsky.app` |
 //! | `ENRICH_BLACKSKY_URL`    | no       | the appview asked about accounts Bluesky took down, default `https://api.blacksky.community` |
+//! | `ENRICH_LABELER_URL`     | no       | the labeler asked about accounts off Bluesky that its appview does not return, default `https://mod.bsky.app` |
 //! | `CORPUS_SCAN_SECONDS`    | no       | retired; only `0` is accepted, no scanner exists in this role |
 //! | `DORMANT_SWEEP_FROM`, `DORMANT_SWEEP_TO` | no | unix seconds; set, the owner walks every actor once per start and counts the live accounts with no profile field, posts, follows or followers that were last active between them and have had their profile fetched since (`owner.Dormant`). `DORMANT_SWEEP_TO` may not pass 1796332800. Unset, no sweep runs |
 //! | `DORMANT_SWEEP_APPLY`    | no       | `1` makes that sweep remove what it matches; anything else only counts |
 //! | `REVERIFY_SWEEP_BEFORE`  | no       | unix seconds; set, the owner walks every actor once per start and counts the live accounts with a handle, no profile field and no identity resolution since then (`owner.Reverify`). Unset, no sweep runs |
 //! | `REVERIFY_SWEEP_ALL`     | no       | `1` matches accounts that hold a profile too |
 //! | `REVERIFY_SWEEP_APPLY`   | no       | `1` queues what that sweep matches for identity resolution; anything else only counts |
-//! | `NAME_SWEEP_BEFORE`      | no       | unix seconds; set, the owner walks every actor once per start and counts the live accounts whose display name is their handle and whose profile was last checked before then (`owner.NameSweep`). Unset, no sweep runs |
+//! | `NAME_SWEEP_BEFORE`      | no       | unix seconds; set, the owner walks every actor once per start and counts the live accounts whose display name is their handle and whose profile was last checked before then (`owner.Refetch`). Unset, no such sweep runs |
 //! | `NAME_SWEEP_APPLY`       | no       | `1` queues what that sweep matches for a profile refresh; anything else only counts. Refused without `NAME_SWEEP_BEFORE` |
+//! | `OFFSITE_SWEEP_BEFORE`, `OFFSITE_SWEEP_APPLY` | no | the same for the live accounts hosted off Bluesky, whose refresh asks the labeler what it holds on them. One start runs one of the two sweeps; setting both is refused |
 //! | `CONTROL_URL`            | no       | the Worker's origin, `https://…`; with `SLOT_CONTROL_SECRET` it turns the control loop on: this slot pulls moderation policy and indexing requests from `/slot/control/*` there (`control.zig`). Unset, or `STORE_OFFLINE`, the loop is off and policy is whatever the store holds |
 //! | `SLOT_CONTROL_SECRET`    | no       | bearer secret for those endpoints, at least 32 bytes, the same value the Worker holds. It reads and can change nothing; never the Worker's admin secret |
 //! | `CONTROL_POLL_SECONDS`   | no       | seconds between polls, 5 to 3600, default 30; each rest is stretched by up to 20 % |
@@ -64,13 +66,13 @@ pub const Config = struct {
     dormant: ?DormantSweep = null,
     /// Null when the reverify sweep is off.
     reverify: ?ReverifySweep = null,
-    /// Null when the name sweep is off.
-    names: ?NameSweep = null,
+    /// Null when neither refetch sweep is on.
+    refetch: ?Refetch = null,
 };
 
 pub const DormantSweep = struct { from: u64, to: u64, apply: bool };
 pub const ReverifySweep = struct { before: u64, all: bool, apply: bool };
-pub const NameSweep = struct { before: u64, apply: bool };
+pub const Refetch = struct { pick: owner.Refetch.Pick, before: u64, apply: bool };
 
 pub const Control = union(enum) {
     off,
@@ -94,7 +96,7 @@ pub const Index = struct {
 pub const default_admin_url = "http://127.0.0.1:8081";
 var source_id_buf: [128]u8 = undefined;
 
-pub const Error = error{ StoreDirRequired, EmptyReadSecret, IndexNotLoopback, InvalidIndexPushInterval, InvalidIndexResyncAfter, InvalidEnrichment, InvalidCorpusScan, InvalidDormantSweep, InvalidReverifySweep, InvalidNameSweep };
+pub const Error = error{ StoreDirRequired, EmptyReadSecret, IndexNotLoopback, InvalidIndexPushInterval, InvalidIndexResyncAfter, InvalidEnrichment, InvalidCorpusScan, InvalidDormantSweep, InvalidReverifySweep, InvalidRefetch };
 
 fn flag(getenv: Getenv, comptime name: [:0]const u8) bool {
     return if (getenv(name)) |text| std.mem.eql(u8, text, "1") else false;
@@ -156,11 +158,10 @@ pub fn load(getenv: Getenv) Error!Config {
         if (before == 0) return error.InvalidReverifySweep;
         config.reverify = .{ .before = before, .all = flag(getenv, "REVERIFY_SWEEP_ALL"), .apply = flag(getenv, "REVERIFY_SWEEP_APPLY") };
     }
-    if (getenv("NAME_SWEEP_BEFORE")) |text| {
-        const before = std.fmt.parseInt(u64, text, 10) catch return error.InvalidNameSweep;
-        if (before == 0) return error.InvalidNameSweep;
-        config.names = .{ .before = before, .apply = flag(getenv, "NAME_SWEEP_APPLY") };
-    } else if (flag(getenv, "NAME_SWEEP_APPLY")) return error.InvalidNameSweep;
+    const names = try refetch(getenv, .handle_names, "NAME_SWEEP_BEFORE", "NAME_SWEEP_APPLY");
+    const offsite = try refetch(getenv, .off_bluesky, "OFFSITE_SWEEP_BEFORE", "OFFSITE_SWEEP_APPLY");
+    if (names != null and offsite != null) return error.InvalidRefetch;
+    config.refetch = names orelse offsite;
     return config;
 }
 
@@ -192,6 +193,13 @@ fn controlLoop(getenv: Getenv) Control {
     return .{ .on = options };
 }
 
+fn refetch(getenv: Getenv, pick: owner.Refetch.Pick, before_name: [*:0]const u8, comptime apply_name: [:0]const u8) Error!?Refetch {
+    const apply = flag(getenv, apply_name);
+    const text = getenv(before_name) orelse return if (apply) error.InvalidRefetch else null;
+    const before = std.fmt.parseInt(u64, text, 10) catch return error.InvalidRefetch;
+    return if (before == 0) error.InvalidRefetch else .{ .pick = pick, .before = before, .apply = apply };
+}
+
 fn whole(getenv: Getenv, name: [*:0]const u8, default: u64) Error!u64 {
     return std.fmt.parseInt(u64, getenv(name) orelse return default, 10) catch error.InvalidEnrichment;
 }
@@ -211,6 +219,7 @@ fn enrichment(getenv: Getenv) Error!enrich.Options {
     const options: enrich.Options = .{
         .appview_url = try origin(getenv, "ENRICH_APPVIEW_URL", defaults.appview_url),
         .blacksky_url = try origin(getenv, "ENRICH_BLACKSKY_URL", defaults.blacksky_url),
+        .labeler_url = try origin(getenv, "ENRICH_LABELER_URL", defaults.labeler_url),
         .requests_per_second = try fraction(getenv, "ENRICH_REQUESTS_PER_SECOND", defaults.requests_per_second),
         .jitter = try fraction(getenv, "ENRICH_JITTER", defaults.jitter),
         .lease_seconds = try whole(getenv, "ENRICH_LEASE_SECONDS", defaults.lease_seconds),
@@ -420,14 +429,18 @@ test "the reverify sweep needs a positive time and only counts unless told to ap
     try testing.expectError(error.InvalidReverifySweep, load(fakeEnv(&.{ base, .{ "REVERIFY_SWEEP_BEFORE", "soon" } })));
 }
 
-test "the name sweep needs a positive time and only counts unless told to apply" {
+test "a refetch sweep needs a positive time and only counts unless told to apply" {
     const base = [2][]const u8{ "STORE_DIR", "/d" };
-    try testing.expect((try load(fakeEnv(&.{base}))).names == null);
-    const counting = (try load(fakeEnv(&.{ base, .{ "NAME_SWEEP_BEFORE", "100" } }))).names.?;
+    try testing.expect((try load(fakeEnv(&.{base}))).refetch == null);
+    const counting = (try load(fakeEnv(&.{ base, .{ "NAME_SWEEP_BEFORE", "100" } }))).refetch.?;
     try testing.expectEqual(@as(u64, 100), counting.before);
     try testing.expect(!counting.apply);
-    try testing.expect((try load(fakeEnv(&.{ base, .{ "NAME_SWEEP_BEFORE", "100" }, .{ "NAME_SWEEP_APPLY", "1" } }))).names.?.apply);
-    try testing.expectError(error.InvalidNameSweep, load(fakeEnv(&.{ base, .{ "NAME_SWEEP_BEFORE", "0" } })));
-    try testing.expectError(error.InvalidNameSweep, load(fakeEnv(&.{ base, .{ "NAME_SWEEP_BEFORE", "soon" } })));
-    try testing.expectError(error.InvalidNameSweep, load(fakeEnv(&.{ base, .{ "NAME_SWEEP_APPLY", "1" } })));
+    try testing.expect((try load(fakeEnv(&.{ base, .{ "NAME_SWEEP_BEFORE", "100" }, .{ "NAME_SWEEP_APPLY", "1" } }))).refetch.?.apply);
+    try testing.expectError(error.InvalidRefetch, load(fakeEnv(&.{ base, .{ "NAME_SWEEP_BEFORE", "0" } })));
+    try testing.expectError(error.InvalidRefetch, load(fakeEnv(&.{ base, .{ "NAME_SWEEP_BEFORE", "soon" } })));
+    try testing.expectError(error.InvalidRefetch, load(fakeEnv(&.{ base, .{ "NAME_SWEEP_APPLY", "1" } })));
+    const offsite = (try load(fakeEnv(&.{ base, .{ "OFFSITE_SWEEP_BEFORE", "100" }, .{ "OFFSITE_SWEEP_APPLY", "1" } }))).refetch.?;
+    try testing.expect(offsite.pick == .off_bluesky and offsite.apply and counting.pick == .handle_names);
+    try testing.expectError(error.InvalidRefetch, load(fakeEnv(&.{ base, .{ "OFFSITE_SWEEP_APPLY", "1" } })));
+    try testing.expectError(error.InvalidRefetch, load(fakeEnv(&.{ base, .{ "NAME_SWEEP_BEFORE", "100" }, .{ "OFFSITE_SWEEP_BEFORE", "100" } })));
 }

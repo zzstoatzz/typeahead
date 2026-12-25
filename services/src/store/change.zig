@@ -127,7 +127,8 @@ pub const Enrichment = struct {
     /// complete list: the moderation service's are reconciled into the label
     /// range, the rest replace the actor's other labels.
     labels: ?[]const record.Label = null,
-    /// When to fetch again; null leaves the actor out of the refresh queue.
+    /// When to fetch again; null leaves that to `moderation.recheckAt`, which
+    /// is never for an account Bluesky has not taken down.
     next_refresh: ?u64 = null,
     /// The lease this fetch ran under. The queue entry is settled only while
     /// it still carries that lease: a refresh requested since stays queued.
@@ -175,8 +176,11 @@ pub const RefreshEnqueue = struct {
     due: u64,
 };
 
+/// A check that found no profile. One the store took from Blacksky earlier
+/// stays, but no longer counts as Blacksky serving the account.
 pub const RefreshComplete = struct {
     did: []const u8,
+    /// As `Enrichment.next_refresh`.
     next_due: ?u64 = null,
     /// As `Enrichment.lease`.
     lease: ?u64 = null,

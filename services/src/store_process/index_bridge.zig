@@ -103,16 +103,22 @@ pub const StoreSource = struct {
     fn actor(ptr: *anyopaque, arena: Allocator, did: []const u8) anyerror!?source.Actor {
         const self: *StoreSource = @ptrCast(@alignCast(ptr));
         const found = try self.record(arena, did) orelse return null;
-        const labels = try arena.alloc(source.Label, found.labels.len);
-        for (labels, found.labels) |*slot, label| slot.* = .{
-            .source = label.source,
-            .uri = label.uri,
-            .value = label.value,
-            .created = label.created,
-            .cid = label.cid,
-            .expires = label.expires,
-            .negated = label.negated,
-        };
+        // the index hides on every hiding label it holds, so one that does
+        // not hide this account is not sent
+        const elsewhere: store_mod.moderation.Elsewhere = .of(found);
+        var labels: std.ArrayList(source.Label) = try .initCapacity(arena, found.labels.len);
+        for (found.labels) |label| {
+            if (std.mem.eql(u8, label.source, store_mod.moderation.bsky_moderation) and elsewhere.waives(label)) continue;
+            labels.appendAssumeCapacity(.{
+                .source = label.source,
+                .uri = label.uri,
+                .value = label.value,
+                .created = label.created,
+                .cid = label.cid,
+                .expires = label.expires,
+                .negated = label.negated,
+            });
+        }
         return .{
             .status = switch (found.status) {
                 .live => .live,
@@ -134,7 +140,7 @@ pub const StoreSource = struct {
             .quality_score = found.quality_score,
             .updated_at = found.updated_at,
             .profile_checked = found.profile_checked_at > 0,
-            .labels = labels,
+            .labels = labels.items,
         };
     }
 

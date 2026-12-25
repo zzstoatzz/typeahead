@@ -753,6 +753,7 @@ pub const Batch = struct {
             .domain_blocked = moderation.domainBlocked(actor.handle, &self.store.domains),
             .source = options.moderation_source,
             .now = self.now,
+            .elsewhere = .of(actor),
         });
     }
 
@@ -992,15 +993,17 @@ pub const Batch = struct {
     }
 
     /// Take in what a resolution found. It asks for the profile only when the
-    /// handle changed or no fetch has settled yet: most resolutions confirm
+    /// handle changed, the account left Bluesky's hosts or no fetch has settled yet: most resolutions confirm
     /// what is stored, and a DID document says nothing of a profile.
     fn resolve(self: *Batch, actor: *Actor, observed_at: u64, handle: []const u8, pds: []const u8) bool {
         if (actor.identity_resolved_at > observed_at) return false;
         const renamed = handle.len > 0 and !std.mem.eql(u8, handle, actor.handle);
+        // a takedown means something else off Bluesky, and one may be missing
+        const left = moderation.offBluesky(pds) and !moderation.offBluesky(actor.pds);
         actor.handle = keep(actor.handle, handle);
         actor.pds = keep(actor.pds, pds);
         actor.identity_resolved_at = observed_at;
-        if (renamed or (actor.profile_checked_at == 0 and actor.refresh_due == 0)) self.requestRefresh(actor, false);
+        if (renamed or left or (actor.profile_checked_at == 0 and actor.refresh_due == 0)) self.requestRefresh(actor, false);
         return true;
     }
 
@@ -1073,6 +1076,12 @@ pub const Batch = struct {
         try self.putLabel(key, .{ .sequence = c.sequence, .negated = c.negated, .created = c.created, .cid = c.cid, .expires = c.expires });
         var new = old;
         try self.project(c.did, &new, null);
+        // whether it hides an account off Bluesky depends on what Blacksky
+        // answers once it has settled
+        if (!c.negated and moderation.takesDown(c.value) and new.override != .hide and moderation.offBluesky(new.pds)) {
+            const due = @max(self.now, moderation.settlesAt(c.created, self.now) orelse self.now);
+            new.refresh_due = if (new.refresh_due == 0) due else @min(new.refresh_due, due);
+        }
         return self.save(c.did, old, new, null);
     }
 
@@ -1129,7 +1138,13 @@ pub const Batch = struct {
         const old = try self.load(did) orelse return .{ .applied = true };
         var new = old;
         new.override = .none;
-        return self.save(did, old, new, null);
+        // Blacksky is not asked about an account an override hides
+        if (old.live() and moderation.takenDown(new, self.store.options.moderation_source, self.now)) self.requestRefresh(&new, false);
+        const outcome = try self.save(did, old, new, null);
+        // the index was sent the labels as they stood when it was last
+        // told, and the override may have covered a waiver since
+        try self.markChanged(did);
+        return outcome;
     }
 
     fn domainBlocked(self: *Batch, c: change.DomainBlocked) !Outcome {
@@ -1215,11 +1230,11 @@ pub const Batch = struct {
         if (c.quality_score != 0) new.quality_score = c.quality_score;
         new.profile_source = c.source;
         new.profile_checked_at = self.now;
-        if (settles(old, c.lease)) new.refresh_due = c.next_refresh orelse 0;
         if (c.labels) |list| {
             try self.reconcile(c.did, list);
             try self.project(c.did, &new, list);
         }
+        if (settles(old, c.lease)) new.refresh_due = c.next_refresh orelse self.recheckAt(new);
         var outcome = try self.save(c.did, old, new, queue);
         outcome.handle = verdict;
         return outcome;
@@ -1307,8 +1322,13 @@ pub const Batch = struct {
         if (!old.live()) return .{};
         var new = old;
         new.profile_checked_at = self.now;
-        if (settles(old, c.lease)) new.refresh_due = c.next_due orelse 0;
+        if (new.profile_source == .blacksky) new.profile_source = .none;
+        if (settles(old, c.lease)) new.refresh_due = c.next_due orelse self.recheckAt(new);
         return self.save(c.did, old, new, null);
+    }
+
+    fn recheckAt(self: *const Batch, actor: Actor) u64 {
+        return moderation.recheckAt(actor, self.store.options.moderation_source, self.now);
     }
 
     fn settles(old: Actor, lease: ?u64) bool {

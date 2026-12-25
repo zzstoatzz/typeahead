@@ -145,15 +145,13 @@ pub const Reverify = struct {
     }
 };
 
-/// The name sweep's rule: a live account whose display name is its handle,
-/// whose profile was last checked before `before` (seconds) and which is not
-/// already queued for a refresh. Bluesky's app writes a new account's handle
-/// as its display name and blanks it when signup finishes; until 2026-11-20
-/// the store kept the handle. Some accounts do use their handle as their
-/// name, so a match is fetched again, never blanked here. A fetch moves the
-/// check time, so a second walk passes over what the first one settled. With
-/// `apply` false the sweep only counts.
-pub const NameSweep = struct {
+/// The refetch sweep's rule: a live account that `pick` picks, whose profile
+/// was last checked before `before` (seconds) and which is not already queued
+/// for a refresh. A match is fetched again, never changed here. A fetch moves
+/// the check time, so a second walk passes over what the first one settled.
+/// With `apply` false the sweep only counts.
+pub const Refetch = struct {
+    pick: Pick,
     before: u64,
     apply: bool = false,
     /// Actor records one step examines, and how many refreshes may be due
@@ -162,9 +160,25 @@ pub const NameSweep = struct {
     scan: usize = 2000,
     max_backlog: usize = 200,
 
-    pub fn matches(self: NameSweep, actor: store_mod.Actor) bool {
-        return actor.live() and actor.display_name.len > 0 and std.ascii.eqlIgnoreCase(actor.display_name, actor.handle) and
-            actor.refresh_due == 0 and actor.profile_checked_at < self.before;
+    pub const Pick = enum {
+        /// Its display name is its handle. Bluesky's app writes a new
+        /// account's handle as its display name and blanks it when signup
+        /// finishes; until 2026-11-20 the store kept the handle. Some
+        /// accounts do use their handle as their name.
+        handle_names,
+        /// It is hosted off Bluesky and no override hides it. The label
+        /// stream was followed from 2026-11-01, and a label for an account
+        /// the store did not hold yet was dropped, so a takedown can be
+        /// missing. The refresh asks the labeler (`enrich.zig`).
+        off_bluesky,
+    };
+
+    pub fn matches(self: Refetch, actor: store_mod.Actor) bool {
+        if (!actor.live() or actor.refresh_due != 0 or actor.profile_checked_at >= self.before) return false;
+        return switch (self.pick) {
+            .handle_names => actor.display_name.len > 0 and std.ascii.eqlIgnoreCase(actor.display_name, actor.handle),
+            .off_bluesky => actor.override != .hide and store_mod.moderation.offBluesky(actor.pds),
+        };
     }
 };
 
@@ -198,8 +212,8 @@ pub const Options = struct {
     dormant: ?Dormant = null,
     /// Run the reverify sweep with this rule. Null is off.
     reverify: ?Reverify = null,
-    /// Run the name sweep with this rule. Null is off.
-    names: ?NameSweep = null,
+    /// Run the refetch sweep with this rule. Null is off.
+    refetch: ?Refetch = null,
     /// Tombstones older than this are pruned; the Worker's cron keeps 7 days.
     tombstone_retention_seconds: u64 = 7 * 86_400,
     prune_seconds: u64 = 60,
@@ -312,11 +326,11 @@ pub const Counters = struct {
     reverify_matched: std.atomic.Value(u64) = .init(0),
     reverify_no_profile: std.atomic.Value(u64) = .init(0),
     reverify_queued: std.atomic.Value(u64) = .init(0),
-    /// Actors the name sweep examined, those its rule matched and those it
+    /// Actors the refetch sweep examined, those its rule matched and those it
     /// queued for a profile refresh.
-    names_examined: std.atomic.Value(u64) = .init(0),
-    names_matched: std.atomic.Value(u64) = .init(0),
-    names_queued: std.atomic.Value(u64) = .init(0),
+    refetch_examined: std.atomic.Value(u64) = .init(0),
+    refetch_matched: std.atomic.Value(u64) = .init(0),
+    refetch_queued: std.atomic.Value(u64) = .init(0),
     expiry_passes: std.atomic.Value(u64) = .init(0),
     domain_sweeps: std.atomic.Value(u64) = .init(0),
     changes_trimmed: std.atomic.Value(u64) = .init(0),
@@ -363,7 +377,7 @@ pub const Health = struct {
     reencode_running: bool = false,
     dormant: DormantState = .off,
     reverify: DormantState = .off,
-    names: DormantState = .off,
+    refetch: DormantState = .off,
     tombstones: ?u64 = null,
     /// Legacy field; observational queue enumeration is disabled.
     counts_capped: bool = false,
@@ -433,9 +447,9 @@ pub const Owner = struct {
     reverify: DormantState = .off,
     reverify_position: scan.Position = .{},
     reverify_logged: u64 = 0,
-    names: DormantState = .off,
-    names_position: scan.Position = .{},
-    names_logged: u64 = 0,
+    refetch: DormantState = .off,
+    refetch_position: scan.Position = .{},
+    refetch_logged: u64 = 0,
     next_prune: u64 = 0,
     next_expiry: u64 = 0,
     next_trim: u64 = 0,
@@ -490,7 +504,7 @@ pub const Owner = struct {
         self.reencode_position.deinit(self.gpa);
         self.dormant_position.deinit(self.gpa);
         self.reverify_position.deinit(self.gpa);
-        self.names_position.deinit(self.gpa);
+        self.refetch_position.deinit(self.gpa);
         self.queue.deinit(self.gpa);
         self.group.deinit(self.gpa);
         self.scratch.deinit();
@@ -697,7 +711,7 @@ pub const Owner = struct {
         if (self.options.reencode and self.reencode != .done) try self.reencodeStep(at);
         if (self.options.dormant) |rule| if (self.dormant != .done) try self.dormantStep(at, rule);
         if (self.options.reverify) |rule| if (self.reverify != .done) try self.reverifyStep(at, rule);
-        if (self.options.names) |rule| if (self.names != .done) try self.namesStep(at, rule);
+        if (self.options.refetch) |rule| if (self.refetch != .done) try self.refetchStep(at, rule);
         if (at >= self.next_prune) {
             try self.prune(at);
             self.next_prune = at + self.options.prune_seconds;
@@ -1184,13 +1198,13 @@ pub const Owner = struct {
         }
     }
 
-    const NamesFound = struct {
+    const RefetchFound = struct {
         arena: std.mem.Allocator,
-        rule: NameSweep,
+        rule: Refetch,
         examined: u64 = 0,
         dids: std.ArrayList([]const u8) = .empty,
 
-        pub fn entry(self: *NamesFound, key: []const u8, value: []const u8) !void {
+        pub fn entry(self: *RefetchFound, key: []const u8, value: []const u8) !void {
             self.examined += 1;
             const actor = try store_mod.record.Actor.decode(self.arena, value);
             if (!self.rule.matches(actor)) return;
@@ -1206,39 +1220,39 @@ pub const Owner = struct {
     /// due. A step that stages nothing ends in a commit, which writes nothing;
     /// an abort would clear the store's `Seen` and `Sources` on every turn of
     /// a wait that lasts days.
-    fn namesStep(self: *Owner, at: u64, rule: NameSweep) !void {
+    fn refetchStep(self: *Owner, at: u64, rule: Refetch) !void {
         _ = self.scratch.reset(.retain_capacity);
         const bounds = keys.Prefix.actor.bounds();
-        if (self.names == .off) {
-            try self.names_position.reset(self.gpa, &bounds[0]);
-            self.names = .running;
-            log.info("name sweep starts: checked before {d}, {s}", .{ rule.before, if (rule.apply) "queueing" else "counting only" });
+        if (self.refetch == .off) {
+            try self.refetch_position.reset(self.gpa, &bounds[0]);
+            self.refetch = .running;
+            log.info("{s} sweep starts: checked before {d}, {s}", .{ @tagName(rule.pick), rule.before, if (rule.apply) "queueing" else "counting only" });
         }
         const batch = try self.store.begin(at);
         errdefer batch.abort();
         if (rule.apply and try batch.refreshBacklog(rule.max_backlog) >= rule.max_backlog) return batch.commit();
         // a step whose commit fails is walked again once the store reopens
-        const from = try self.scratch.allocator().dupe(u8, self.names_position.next.items);
-        errdefer self.names_position.reset(self.gpa, from) catch {
-            self.names = .off;
+        const from = try self.scratch.allocator().dupe(u8, self.refetch_position.next.items);
+        errdefer self.refetch_position.reset(self.gpa, from) catch {
+            self.refetch = .off;
         };
-        var found: NamesFound = .{ .arena = self.scratch.allocator(), .rule = rule };
-        _ = try scan.run(self.gpa, self.store.db(), &self.names_position, &bounds[1], .{ .limit = rule.scan }, &found);
+        var found: RefetchFound = .{ .arena = self.scratch.allocator(), .rule = rule };
+        _ = try scan.run(self.gpa, self.store.db(), &self.refetch_position, &bounds[1], .{ .limit = rule.scan }, &found);
         var queued: u64 = 0;
         if (rule.apply) {
             for (found.dids.items) |did| queued += @intFromBool((try batch.apply(.{ .refresh_enqueue = .{ .did = did, .due = at } })).applied);
         }
         try batch.commit();
         const c = &self.counters;
-        const examined = c.names_examined.fetchAdd(found.examined, .monotonic) + found.examined;
-        const matched = c.names_matched.fetchAdd(found.dids.items.len, .monotonic) + found.dids.items.len;
-        const sent = c.names_queued.fetchAdd(queued, .monotonic) + queued;
-        if (self.names_position.done) {
-            self.names = .done;
-            log.info("name sweep done: {d} examined, {d} matched, {d} queued", .{ examined, matched, sent });
-        } else if (examined - self.names_logged >= 500_000) {
-            self.names_logged = examined;
-            log.info("name sweep: {d} examined, {d} matched, {d} queued", .{ examined, matched, sent });
+        const examined = c.refetch_examined.fetchAdd(found.examined, .monotonic) + found.examined;
+        const matched = c.refetch_matched.fetchAdd(found.dids.items.len, .monotonic) + found.dids.items.len;
+        const sent = c.refetch_queued.fetchAdd(queued, .monotonic) + queued;
+        if (self.refetch_position.done) {
+            self.refetch = .done;
+            log.info("{s} sweep done: {d} examined, {d} matched, {d} queued", .{ @tagName(rule.pick), examined, matched, sent });
+        } else if (examined - self.refetch_logged >= 500_000) {
+            self.refetch_logged = examined;
+            log.info("{s} sweep: {d} examined, {d} matched, {d} queued", .{ @tagName(rule.pick), examined, matched, sent });
         }
     }
 
@@ -1298,7 +1312,7 @@ pub const Owner = struct {
         fresh.reencode_running = self.reencode == .running;
         fresh.dormant = self.dormant;
         fresh.reverify = self.reverify;
-        fresh.names = self.names;
+        fresh.refetch = self.refetch;
         fresh.maintenance = self.store.stats();
     }
 

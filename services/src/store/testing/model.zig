@@ -118,7 +118,7 @@ pub const Model = struct {
     fn hiddenFor(self: *const Model, actor: Actor) bool {
         if (actor.override == .show) return false;
         if (actor.override == .hide) return true;
-        if (moderation.labelsHide(actor.labels, self.source, self.now)) return true;
+        if (moderation.labelsHide(actor.labels, self.source, self.now, .of(actor))) return true;
         if (actor.handle.len > 0) if (self.flagged) |flagged| if (flagged(actor.handle)) return true;
         return self.domainBlocked(actor.handle);
     }
@@ -200,11 +200,12 @@ pub const Model = struct {
     fn resolved(self: *const Model, actor: *Actor, observed_at: u64, handle: []const u8, pds: []const u8) bool {
         if (actor.identity_resolved_at > observed_at) return false;
         const before = actor.handle;
+        const left = moderation.offBluesky(pds) and !moderation.offBluesky(actor.pds);
         actor.handle = orKeep(actor.handle, handle);
         actor.pds = orKeep(actor.pds, pds);
         actor.identity_resolved_at = observed_at;
         const never_asked = actor.profile_checked_at == 0 and actor.refresh_due == 0;
-        if (never_asked or !std.mem.eql(u8, before, actor.handle)) self.wantRefresh(actor, false);
+        if (never_asked or left or !std.mem.eql(u8, before, actor.handle)) self.wantRefresh(actor, false);
         return true;
     }
 
@@ -368,6 +369,10 @@ pub const Model = struct {
                 }
                 self.setRow(c.did, .{ .source = c.source, .value = c.value, .subject = c.subject, .stored = .{ .sequence = c.sequence, .negated = c.negated, .created = c.created, .cid = c.cid, .expires = c.expires } });
                 actor.labels = self.projected(c.did, actor.labels);
+                if (!c.negated and moderation.takesDown(c.value) and actor.override != .hide and moderation.offBluesky(actor.pds)) {
+                    const due = @max(self.now, moderation.settlesAt(c.created, self.now) orelse self.now);
+                    if (actor.refresh_due == 0 or actor.refresh_due > due) actor.refresh_due = due;
+                }
                 return @intFromBool(self.put(c.did, actor));
             },
             .labels_reconciled => |c| {
@@ -387,7 +392,10 @@ pub const Model = struct {
                 _ = self.overrides.orderedRemove(did);
                 var actor = self.actors.get(did) orelse return 0;
                 actor.override = .none;
-                return @intFromBool(self.put(did, actor));
+                if (actor.status == .live and moderation.takenDown(actor, self.source, self.now)) self.wantRefresh(&actor, false);
+                const altered = self.put(did, actor);
+                self.noteChanged(did);
+                return @intFromBool(altered);
             },
             .domain_blocked => |c| {
                 var buf: [keys.max_domain]u8 = undefined;
@@ -418,11 +426,11 @@ pub const Model = struct {
                 if (c.quality_score != 0) actor.quality_score = c.quality_score;
                 actor.profile_source = c.source;
                 actor.profile_checked_at = self.now;
-                if (c.lease == null or c.lease.? == actor.refresh_due) actor.refresh_due = c.next_refresh orelse 0;
                 if (c.labels) |list| {
                     self.reconcile(c.did, list);
                     actor.labels = self.projected(c.did, list);
                 }
+                if (c.lease == null or c.lease.? == actor.refresh_due) actor.refresh_due = c.next_refresh orelse moderation.recheckAt(actor, self.source, self.now);
                 return @intFromBool(self.put(c.did, actor));
             },
             .identity_enqueue => |c| {
@@ -495,7 +503,8 @@ pub const Model = struct {
             .refresh_complete => |c| {
                 var actor = self.liveActor(c.did) orelse return 0;
                 actor.profile_checked_at = self.now;
-                if (c.lease == null or c.lease.? == actor.refresh_due) actor.refresh_due = c.next_due orelse 0;
+                if (actor.profile_source == .blacksky) actor.profile_source = .none;
+                if (c.lease == null or c.lease.? == actor.refresh_due) actor.refresh_due = c.next_due orelse moderation.recheckAt(actor, self.source, self.now);
                 return @intFromBool(self.put(c.did, actor));
             },
             .refresh_lease => |c| {

@@ -69,6 +69,12 @@ policy: labels, domain blocks and operator overrides decide whether the
 account is shown. The index bridge then sends the account to the search
 engine.
 
+Bluesky's labels hide an account wherever it is hosted, with one exception. An
+account hosted off Bluesky that Bluesky took down or suspended is shown while
+Blacksky's app still serves it. Blacksky copies Bluesky's takedowns within
+hours and leaves out the ones it disagrees with, so the store asks it a day
+after the takedown, and every week for as long as the answer is yes.
+
 A new account is created from something the account does: it signs up or is
 reactivated, writes a record the store follows, or is asked for with the
 button. An identity change alone, on the relay or in the PLC directory, only

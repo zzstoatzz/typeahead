@@ -462,6 +462,17 @@ operator sets. Both are rows in the control database, and every slot pulls the
 whole policy from the Worker every 30 seconds. A change is in force in search
 within about a minute. The public cache holds an answer for 60 seconds more.
 
+The labels are Bluesky's `!hide`, `!takedown`, `!suspend` and `spam`. A
+`!takedown` or `!suspend` does not hide an account whose PDS is not
+Bluesky's while Blacksky's appview serves it. The store decides this from its
+own record: the profile came from Blacksky (`profile_source` is `blacksky`)
+and was checked a day or more after the label was created. It asks when the
+label is a day old and, for as long as the answer is yes, every seven days.
+After a no it asks again only with the account's next ordinary refresh. If
+Blacksky does not answer, the account stays as it is and is asked about again
+an hour later; only an answer that names an error counts as a no. The index is not sent a label that does
+not hide, so search results leave it out; the store's `/actor` shows it.
+
 The admin endpoints take the Worker's admin secret, which `.env` holds as
 `ADMIN_SECRET`. Load it into the shell first:
 
@@ -993,7 +1004,11 @@ and `queued`. If `matched` is what you expect, deploy again with
 the standby and flip as for the dormant sweep. Like that sweep it keeps no
 position, and a deploy without the variables turns it off.
 
-## Name sweep
+## Refetch sweeps
+
+Two sweeps queue accounts for a profile refresh. A start runs one of them.
+
+### Name sweep
 
 Bluesky's app writes a new account's handle as its display name and blanks it
 when signup finishes. Until 2026-11-20 a slot kept the handle, and an account
@@ -1013,7 +1028,7 @@ just deploy-slot <standby app> -e NAME_SWEEP_BEFORE=1795305600
 fly ssh console -a <standby app> -C "curl -s localhost:8082/health"
 ```
 
-`names` in `/health` reports `state`, `examined`, `matched` and `queued`. If
+`refetch` in `/health` reports `rule`, `state`, `examined`, `matched` and `queued`. If
 `matched` is what you expect, deploy again with both variables, naming the
 commit the standby runs:
 
@@ -1030,6 +1045,29 @@ the flip needs no `--actor-count`. The other slot has its own copy of every
 profile and needs the same run. The sweep keeps no position, but a restart
 passes over what was already fetched. A deploy without the variables turns it
 off, so finish with one on each slot.
+
+### Off-Bluesky sweep
+
+A slot has followed the label stream since 2026-11-01, and until the
+off-Bluesky rule above shipped it dropped a label for an account it did not
+hold yet. So it can be missing older takedowns. The refresh of an account that
+Bluesky no longer returns asks the labeler for its current labels, then
+Blacksky. This sweep queues every live account hosted off Bluesky whose
+profile was last checked before `OFFSITE_SWEEP_BEFORE`:
+
+```sh
+just deploy-slot <standby app> -e OFFSITE_SWEEP_BEFORE=<now, unix seconds>
+just deploy-slot <standby app> -e OFFSITE_SWEEP_BEFORE=<the same time> -e OFFSITE_SWEEP_APPLY=1 -e ENRICH_REQUESTS_PER_SECOND=5 --override-commit <commit>
+```
+
+On 2026-12-25 there were about 474,000 such accounts, 30,000 of them taken
+down. That is about 19,000 requests for profiles, up to as many to the labeler and
+one to three for each account taken down: two to three days at the default 0.5
+a second, four to seven hours at 5. Nothing in the route tool knows a sweep is
+running. Flip only when `state` is `done`, `refresh_due_since` is current and
+`unanswered` has not risen for over an hour. Finish with a deploy without the variables. `enrichment` in `/health`
+counts `labels_asked` and `unanswered`; the second is accounts put off because
+the labeler or Blacksky did not answer.
 
 ## Edge configuration
 

@@ -205,9 +205,10 @@ pub const HealthBody = struct {
     /// The sweep that sends never-resolved handles back through identity
     /// resolution (`owner.Reverify`), since this process started.
     reverify: struct { state: []const u8, examined: u64, matched: u64, no_profile: u64, queued: u64 },
-    /// The sweep that asks again for the profile of an account whose display
-    /// name is its handle (`owner.NameSweep`), since this process started.
-    names: struct { state: []const u8, examined: u64, matched: u64, queued: u64 },
+    /// The sweep that asks again for the profiles its rule picks
+    /// (`owner.Refetch`), since this process started. `rule` is `off` when
+    /// none is set.
+    refetch: struct { rule: []const u8, state: []const u8, examined: u64, matched: u64, queued: u64 },
     identity: struct { leased: u64, lease_failed: u64, verified: u64, unverified: u64, no_handle: u64, did_failed: u64, retried: u64, commit_failed: u64 },
     plc: struct { pages: u64, operations: u64, failed: u64 },
     labels: struct { frames: u64, adopted: u64, malformed: u64, ignored: u64, commits: u64, commit_failed: u64, cursor: i64, newest_cts: i64 },
@@ -326,6 +327,8 @@ pub const EnrichmentBody = struct {
     changed: u64,
     /// Entries rescheduled after a request that taught nothing.
     retried: u64,
+    unanswered: u64,
+    labels_asked: u64,
     requests: u64,
     failed: u64,
     rate_limited: u64,
@@ -371,6 +374,8 @@ pub fn enrichmentBody(enricher: *enrich.Enricher) EnrichmentBody {
         .not_found = load(&s.not_found),
         .changed = load(&s.changed),
         .retried = load(&s.retried),
+        .unanswered = load(&s.unanswered),
+        .labels_asked = load(&s.labels_asked),
         .requests = load(&s.requests),
         .failed = load(&s.failed),
         .rate_limited = load(&s.rate_limited),
@@ -576,11 +581,12 @@ pub fn healthBody(ctx: *const Context, arena: Allocator) !HealthBody {
             .no_profile = load(&c.reverify_no_profile),
             .queued = load(&c.reverify_queued),
         },
-        .names = .{
-            .state = @tagName(health.names),
-            .examined = load(&c.names_examined),
-            .matched = load(&c.names_matched),
-            .queued = load(&c.names_queued),
+        .refetch = .{
+            .rule = if (ctx.owner.options.refetch) |rule| @tagName(rule.pick) else "off",
+            .state = @tagName(health.refetch),
+            .examined = load(&c.refetch_examined),
+            .matched = load(&c.refetch_matched),
+            .queued = load(&c.refetch_queued),
         },
         .housekeeping = .{
             .hidden_refreshed = load(&c.hidden_refreshed),

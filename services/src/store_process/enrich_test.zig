@@ -14,6 +14,7 @@ const testing = std.testing;
 
 const appview = "https://appview.test";
 const blacksky = "https://blacksky.test";
+const labeler = "https://labeler.test";
 const mod = store_mod.moderation.bsky_moderation;
 
 const Request = struct { url: []const u8, at_ms: i64 };
@@ -33,6 +34,13 @@ const World = struct {
     /// Answers for the next `getProfiles` calls, before the map is consulted.
     scripted: std.ArrayList(enrich.Response) = .empty,
     probe_status: u16 = 400,
+    /// Label JSON by subject URI, and a status that replaces the answer.
+    labels: std.StringHashMapUnmanaged([]const u8) = .empty,
+    labeler_status: u16 = 200,
+    black_status: u16 = 200,
+    /// Set, it is the body whatever the status.
+    black_body: []const u8 = "",
+    black_retry_after: ?u64 = null,
     /// A DID whose presence makes `getProfiles` answer 400.
     refused: []const u8 = "",
 
@@ -91,7 +99,24 @@ const World = struct {
             const reason = self.refusals.get(did) orelse "InvalidRequest";
             return .{ .status = 400, .body = self.arena.print("{{\"error\":\"{s}\",\"message\":\"no\"}}", .{reason}) catch @panic("out of memory") };
         }
+        if (std.mem.startsWith(u8, url, labeler ++ "/xrpc/com.atproto.label.queryLabels?")) {
+            if (self.labeler_status != 200) return .{ .status = self.labeler_status };
+            var body: std.ArrayList(u8) = .empty;
+            body.appendSlice(self.arena, "{\"cursor\":\"9\",\"labels\":[") catch @panic("out of memory");
+            var parts = std.mem.splitScalar(u8, url[std.mem.findScalar(u8, url, '?').? + 1 ..], '&');
+            var held: usize = 0;
+            while (parts.next()) |part| {
+                if (!std.mem.startsWith(u8, part, "uriPatterns=")) continue;
+                const found = self.labels.get(self.decoded(part["uriPatterns=".len..])) orelse continue;
+                if (held > 0) body.append(self.arena, ',') catch @panic("out of memory");
+                body.appendSlice(self.arena, found) catch @panic("out of memory");
+                held += 1;
+            }
+            body.appendSlice(self.arena, "]}") catch @panic("out of memory");
+            return .{ .status = 200, .body = body.items };
+        }
         if (std.mem.startsWith(u8, url, blacksky ++ "/xrpc/app.bsky.actor.getProfile?")) {
+            if (self.black_status != 200 or self.black_body.len > 0) return .{ .status = self.black_status, .body = self.black_body, .retry_after_seconds = self.black_retry_after };
             const found = self.black.get(self.parameter(url, "actor")) orelse return .{ .status = 400, .body = "{\"error\":\"InvalidRequest\"}" };
             return .{ .status = 200, .body = found };
         }
@@ -125,6 +150,7 @@ const Rig = struct {
         var with_hosts = options;
         with_hosts.appview_url = appview;
         with_hosts.blacksky_url = blacksky;
+        with_hosts.labeler_url = labeler;
         self.* = .{ .f = f, .world = world, .enricher = .{
             .gpa = testing.allocator,
             .owner = f.owner,
@@ -282,12 +308,12 @@ test "a DID the appview leaves out goes to Blacksky, then its PDS" {
     const urls = rig.world.requests.items;
     var order: std.ArrayList(u8) = .empty;
     for (urls) |request| {
-        const kind: []const u8 = if (std.mem.find(u8, request.url, "getProfiles") != null) "batch" else if (std.mem.startsWith(u8, request.url, blacksky)) "blacksky" else if (std.mem.find(u8, request.url, "sh.tangled") != null) "tangled" else if (std.mem.find(u8, request.url, "getRecord") != null) "record" else "probe";
-        const subject = rig.world.parameter(request.url, if (std.mem.find(u8, request.url, "getRecord") != null) "repo" else if (std.mem.eql(u8, kind, "batch")) "actors" else "actor");
+        const kind: []const u8 = if (std.mem.find(u8, request.url, "getProfiles") != null) "batch" else if (std.mem.startsWith(u8, request.url, labeler)) "labels" else if (std.mem.startsWith(u8, request.url, blacksky)) "blacksky" else if (std.mem.find(u8, request.url, "sh.tangled") != null) "tangled" else if (std.mem.find(u8, request.url, "getRecord") != null) "record" else "probe";
+        const subject = rig.world.parameter(request.url, if (std.mem.find(u8, request.url, "getRecord") != null) "repo" else if (std.mem.eql(u8, kind, "batch")) "actors" else if (std.mem.eql(u8, kind, "labels")) "uriPatterns" else "actor");
         try order.print(a, "{s}:{s} ", .{ kind, subject[subject.len - 1 ..] });
     }
     try testing.expectEqualStrings(
-        "batch:1 probe:1 blacksky:1 probe:2 blacksky:2 record:2 probe:3 blacksky:3 record:3 tangled:3 blacksky:4 probe:6 probe:7 blacksky:7 record:7 tangled:7 probe:9 blacksky:9 ",
+        "batch:1 labels:1 probe:1 blacksky:1 probe:2 blacksky:2 record:2 probe:3 blacksky:3 record:3 tangled:3 blacksky:4 probe:6 probe:7 blacksky:7 record:7 tangled:7 probe:9 blacksky:9 ",
         order.items,
     );
 
@@ -884,4 +910,221 @@ test "Blacksky and a PDS record clear only what they are trusted to say" {
         try testing.expectEqualStrings("bafkreiavatar", actor.avatar);
         try testing.expectEqualStrings("about", actor.description);
     }
+}
+
+/// Bluesky takes `subject` down: its appview refuses the account, and its
+/// labeler, when `listed`, holds a takedown created at `created`.
+fn takeDown(rig: *Rig, subject: []const u8, created: []const u8, listed: bool) !void {
+    const a = rig.f.arena.allocator();
+    try rig.world.refusals.put(a, subject, "AccountTakedown");
+    if (listed) try rig.world.labels.put(a, subject, try a.print("{{\"src\":\"{s}\",\"uri\":\"{s}\",\"val\":\"!takedown\",\"cts\":\"{s}\"}}", .{ mod, subject, created }));
+}
+
+const long_ago = "2026-10-01T00:00:00.000Z";
+
+test "a takedown the store never heard of is asked for, and hides unless Blacksky serves the account" {
+    const rig = try Rig.create(quiet);
+    defer rig.destroy();
+    const a = rig.f.arena.allocator();
+    const kept = try rig.seed(1);
+    const gone = try rig.seed(2);
+    const hosted = rig.did(3);
+    _ = try rig.f.commit(&.{.{ .profile = .{ .did = hosted, .handle = "hosted.test", .pds = "https://morel.us-east.host.bsky.network" } }}, null);
+    for ([_][]const u8{ kept, gone, hosted }) |subject| try takeDown(rig, subject, long_ago, true);
+    try rig.world.black.put(a, kept, try a.print("{{\"did\":\"{s}\",\"displayName\":\"Kept\",\"labels\":[]}}", .{kept}));
+    _ = try rig.drain();
+
+    // Bluesky's own app is not asked why once its labeler has said so
+    try testing.expectEqual(@as(usize, 1), rig.world.count("queryLabels"));
+    try testing.expectEqual(@as(usize, 1), rig.world.count("app.bsky.actor.getProfile?actor=did%3Aplc%3A000000000000000000000001"));
+    try testing.expectEqual(@as(u64, 2), rig.load(&rig.enricher.stats.labels_asked));
+
+    const shown = try rig.f.live(kept);
+    try testing.expectEqual(@as(usize, 1), shown.labels.len);
+    try testing.expect(!shown.hidden);
+    try testing.expectEqual(rig.f.now() / 86_400, (shown.refresh_due - store_mod.moderation.recheck_seconds) / 86_400);
+    const hidden = try rig.f.live(gone);
+    try testing.expectEqual(@as(usize, 1), hidden.labels.len);
+    try testing.expect(hidden.hidden and hidden.refresh_due == 0);
+    try testing.expectEqual(@as(usize, 0), (try rig.f.live(hosted)).labels.len);
+
+    // the index is not told of the takedown that does not hide
+    var source = try index_bridge.StoreSource.open(testing.allocator, rig.f.owner);
+    defer source.close();
+    _ = try source.interface().cursors();
+    const sent = (try source.interface().actor(a, kept)).?;
+    try testing.expect(!sent.hidden and sent.labels.len == 0);
+    try testing.expectEqual(@as(usize, 1), (try source.interface().actor(a, gone)).?.labels.len);
+
+    // a week later Blacksky has taken it down too
+    _ = rig.world.black.remove(kept);
+    _ = World.sleepMs(rig.world, 8 * 86_400 * 1000);
+    _ = try rig.drain();
+    const dropped = try rig.f.live(kept);
+    try testing.expect(dropped.hidden and dropped.refresh_due == 0);
+    try testing.expectEqualStrings("Kept", dropped.display_name);
+}
+
+test "a fresh takedown hides at once and Blacksky's answer counts from the next day" {
+    const rig = try Rig.create(quiet);
+    defer rig.destroy();
+    const a = rig.f.arena.allocator();
+    const subject = try rig.seed(1);
+    try rig.known(subject, counts);
+    _ = try rig.drain();
+    try testing.expect(!(try rig.f.live(subject)).hidden);
+
+    _ = rig.world.bsky.remove(subject);
+    try takeDown(rig, subject, "2026-11-12T00:00:00.000Z", true);
+    try rig.world.black.put(a, subject, try a.print("{{\"did\":\"{s}\",\"displayName\":\"Copied Late\"}}", .{subject}));
+    const label_at = store_mod.time.parseMs("2026-11-12T00:00:00.000Z").?;
+    const label_seconds: u64 = @intCast(@divFloor(label_at, 1000));
+    if (label_seconds > rig.f.now()) _ = World.sleepMs(rig.world, (label_seconds - rig.f.now()) * 1000);
+    _ = try rig.f.commit(&.{.{ .label = .{ .did = subject, .source = mod, .value = "!takedown", .created = "2026-11-12T00:00:00.000Z", .sequence = 9 } }}, null);
+    var actor = try rig.f.live(subject);
+    try testing.expect(actor.hidden);
+    try testing.expectEqual(label_seconds + store_mod.moderation.settle_seconds, actor.refresh_due);
+
+    // asked early, for another reason: still served there, still hidden
+    try refreshNow(rig, subject);
+    _ = try rig.drain();
+    actor = try rig.f.live(subject);
+    try testing.expectEqual(store_mod.record.ProfileSource.blacksky, actor.profile_source);
+    try testing.expect(actor.hidden);
+    try testing.expectEqual(label_seconds + store_mod.moderation.settle_seconds, actor.refresh_due);
+
+    _ = World.sleepMs(rig.world, (store_mod.moderation.settle_seconds + 60) * 1000);
+    _ = try rig.drain();
+    actor = try rig.f.live(subject);
+    try testing.expect(!actor.hidden);
+    try testing.expectEqual(@as(usize, 1), actor.labels.len);
+}
+
+test "an outage at Blacksky or the labeler changes nothing and does not pause the loop" {
+    const rig = try Rig.create(quiet);
+    defer rig.destroy();
+    const a = rig.f.arena.allocator();
+    const subject = try rig.seed(1);
+    try takeDown(rig, subject, long_ago, true);
+    try rig.world.black.put(a, subject, try a.print("{{\"did\":\"{s}\",\"displayName\":\"Kept\"}}", .{subject}));
+    _ = try rig.drain();
+    const before = try rig.f.live(subject);
+    try testing.expect(!before.hidden);
+
+    for ([_]struct { labeler: u16, black: u16 }{ .{ .labeler = 200, .black = 503 }, .{ .labeler = 200, .black = 403 }, .{ .labeler = 200, .black = 0 }, .{ .labeler = 502, .black = 200 }, .{ .labeler = 429, .black = 200 } }) |down| {
+        rig.world.labeler_status = down.labeler;
+        rig.world.black_status = down.black;
+        try refreshNow(rig, subject);
+        _ = try rig.drain();
+        const actor = try rig.f.live(subject);
+        try testing.expect(!actor.hidden);
+        try testing.expectEqual(before.profile_checked_at, actor.profile_checked_at);
+        try testing.expectEqual(@as(usize, 1), actor.labels.len);
+        try testing.expect(actor.refresh_due > rig.f.now() and actor.refresh_due <= rig.f.now() + rig.enricher.options.unanswered_seconds);
+        try testing.expectEqual(@as(u64, 0), rig.load(&rig.enricher.stats.consecutive_failures));
+    }
+    try testing.expectEqual(@as(u64, 5), rig.load(&rig.enricher.stats.unanswered));
+
+    rig.world.labeler_status = 200;
+    rig.world.black_status = 200;
+    _ = World.sleepMs(rig.world, 3700 * 1000);
+    _ = try rig.drain();
+    try testing.expect((try rig.f.live(subject)).profile_checked_at > before.profile_checked_at);
+}
+
+test "a takedown that Bluesky lifts leaves with Bluesky's next answer" {
+    const rig = try Rig.create(quiet);
+    defer rig.destroy();
+    const subject = try rig.seed(1);
+    try takeDown(rig, subject, long_ago, true);
+    _ = try rig.drain();
+    try testing.expect((try rig.f.live(subject)).hidden);
+
+    try rig.known(subject, counts);
+    try refreshNow(rig, subject);
+    _ = try rig.drain();
+    const actor = try rig.f.live(subject);
+    try testing.expect(!actor.hidden and actor.labels.len == 0);
+}
+
+test "clearing a show override leaves an account Blacksky serves visible, in the index too" {
+    const rig = try Rig.create(quiet);
+    defer rig.destroy();
+    const a = rig.f.arena.allocator();
+    const subject = try rig.seed(1);
+    _ = try rig.f.commit(&.{.{ .override_set = .{ .did = subject, .action = .show } }}, null);
+    try takeDown(rig, subject, long_ago, true);
+    try rig.world.black.put(a, subject, try a.print("{{\"did\":\"{s}\",\"displayName\":\"Kept\"}}", .{subject}));
+    _ = try rig.drain();
+    const next = rig.f.owner.store.next_change;
+    _ = try rig.f.commit(&.{.{ .override_cleared = subject }}, null);
+    try testing.expect(!(try rig.f.live(subject)).hidden);
+    try testing.expectEqual(next + 1, rig.f.owner.store.next_change);
+}
+
+const bluesky_host = "https://morel.us-east.host.bsky.network";
+
+fn moveTo(rig: *Rig, subject: []const u8, pds: []const u8) !void {
+    _ = try rig.f.commit(&.{.{ .identity_resolved = .{ .did = subject, .observed_at = rig.f.now(), .pds = pds } }}, null);
+}
+
+test "an account that leaves Bluesky's hosts is asked about at once, whatever is known of it" {
+    const rig = try Rig.create(quiet);
+    defer rig.destroy();
+    const a = rig.f.arena.allocator();
+    const dropped = rig.did(1);
+    const unheard = rig.did(2);
+    const kept = rig.did(3);
+    for ([_][]const u8{ dropped, unheard, kept }, 1..) |subject, n| {
+        _ = try rig.f.commit(&.{.{ .profile = .{ .did = subject, .handle = try a.print("user{d}.test", .{n}), .pds = bluesky_host } }}, null);
+        try takeDown(rig, subject, long_ago, true);
+    }
+    for ([_][]const u8{ dropped, kept }) |subject| {
+        try rig.world.black.put(a, subject, try a.print("{{\"did\":\"{s}\",\"displayName\":\"Kept\"}}", .{subject}));
+        _ = try rig.f.commit(&.{.{ .label = .{ .did = subject, .source = mod, .value = "!takedown", .created = long_ago, .sequence = 9 } }}, null);
+    }
+    _ = try rig.drain();
+    try testing.expect((try rig.f.live(dropped)).hidden and (try rig.f.live(kept)).hidden);
+    try testing.expect(!(try rig.f.live(unheard)).hidden);
+
+    _ = rig.world.black.remove(dropped);
+    for ([_][]const u8{ dropped, unheard, kept }) |subject| {
+        try moveTo(rig, subject, "https://pds.test");
+        try testing.expect((try rig.f.live(subject)).refresh_due != 0);
+    }
+    _ = try rig.drain();
+    try testing.expect((try rig.f.live(dropped)).hidden and (try rig.f.live(unheard)).hidden);
+    try testing.expect(!(try rig.f.live(kept)).hidden);
+
+    // from one host to another there is nothing new to learn
+    const due = (try rig.f.live(dropped)).refresh_due;
+    try moveTo(rig, dropped, "https://other.test");
+    try testing.expectEqual(due, (try rig.f.live(dropped)).refresh_due);
+}
+
+test "a takedown the store learns of while Blacksky is down waits for its answer, and Blacksky is left alone meanwhile" {
+    const rig = try Rig.create(quiet);
+    defer rig.destroy();
+    for (1..4) |n| try takeDown(rig, try rig.seed(n), long_ago, true);
+    for ([_]struct { u16, []const u8 }{ .{ 429, "" }, .{ 200, "{\"message\":\"maintenance\"}" } }) |answer| {
+        rig.world.black_status = answer[0];
+        rig.world.black_body = answer[1];
+        rig.world.black_retry_after = 600;
+        const asked = rig.world.count(blacksky);
+        const at = rig.world.ms;
+        _ = try rig.drain();
+        try testing.expectEqual(asked + 1, rig.world.count(blacksky));
+        try testing.expect(rig.world.ms - at < 60_000);
+        for (1..4) |n| {
+            const actor = try rig.f.live(rig.did(n));
+            try testing.expect(!actor.hidden and actor.labels.len == 0 and actor.refresh_due > rig.f.now());
+        }
+        try testing.expect(rig.enricher.blacksky_host.blocked_until_ms >= at + 600_000);
+        _ = World.sleepMs(rig.world, 3700 * 1000);
+    }
+    rig.world.black_status = 200;
+    rig.world.black_body = "";
+    _ = try rig.drain();
+    for (1..4) |n| try testing.expect((try rig.f.live(rig.did(n))).hidden);
+    try testing.expectEqual(@as(i64, 0), rig.enricher.blacksky_host.blocked_until_ms);
 }

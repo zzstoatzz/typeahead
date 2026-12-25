@@ -26,6 +26,15 @@
 //!    Anything else (deactivated,
 //!    suspended, never indexed) changes nothing and is stamped as checked.
 //!    Nothing is deleted here: account removal arrives on the relay.
+//!
+//!    Whether Blacksky serves an account hosted off Bluesky decides if a
+//!    Bluesky takedown hides it (`store/moderation.zig`). So for those that
+//!    did not come back the labeler is asked first, all in one request, and
+//!    its answer is stored: the label stream only reaches accounts the store
+//!    already held. One it has taken down goes straight to Blacksky. When
+//!    either cannot answer, the account keeps what is stored and is asked
+//!    about again in `unanswered_seconds`. The host that did not answer is
+//!    left alone for a while and the loop goes on.
 //! 5. The results are one submission. A request that taught nothing (429,
 //!    5xx, no connection, a body without `profiles`) reschedules its entries
 //!    and backs the whole loop off.
@@ -40,9 +49,10 @@
 //! is queued while a hundred identity entries are due. A PDS record carries
 //! no handle.
 //!
-//! Three more things differ from the cron on purpose. A PDS record carries
-//! no labels, so that source keeps the stored ones; the cron wrote an empty
-//! list and so unhid a taken-down account. A failed takedown probe retries
+//! Three more things differ from the cron on purpose. Only a profile from
+//! Bluesky replaces the stored labels. A PDS record carries none, and
+//! Blacksky's answer leaves out Bluesky's; the cron wrote an empty list and
+//! so unhid a taken-down account. A failed takedown probe retries
 //! the DID; the cron read it as "not taken down". And a 400 for a batch is
 //! split until the DID the appview refuses is alone, so one bad DID cannot
 //! hold twenty-four others back.
@@ -69,9 +79,14 @@ const Value = std.json.Value;
 const log = std.log.scoped(.enrich);
 
 pub const get_profiles_max = 25;
+/// Labels the labeler gives at once, and how many such pages are read for one
+/// batch. An account rarely holds more than a handful.
+pub const labels_page = 250;
+const labels_pages_max = 8;
 pub const Options = struct {
     appview_url: []const u8 = "https://public.api.bsky.app",
     blacksky_url: []const u8 = "https://api.blacksky.community",
+    labeler_url: []const u8 = "https://mod.bsky.app",
     /// The ceiling on requests from this process, to any host.
     requests_per_second: f64 = 0.5,
     /// Each gap between requests is stretched by up to this fraction.
@@ -79,6 +94,9 @@ pub const Options = struct {
     lease_seconds: u64 = 300,
     backoff_seconds: u64 = 30,
     backoff_max_seconds: u64 = 900,
+    /// How long an account waits when the labeler or Blacksky could not be
+    /// asked about it.
+    unanswered_seconds: u64 = 3600,
     /// How long the loop waits when nothing is due.
     idle_seconds: u64 = 5,
     /// When a reported handle that differs from the stored one sends its
@@ -125,6 +143,10 @@ pub const Stats = struct {
     handle_settled: std.atomic.Value(u64) = .init(0),
     /// or was passed over because `handle_check.backlog_limit` were due.
     handle_deferred: std.atomic.Value(u64) = .init(0),
+    /// Entries rescheduled because the labeler or Blacksky did not answer.
+    unanswered: std.atomic.Value(u64) = .init(0),
+    /// Accounts the labeler was asked about and answered for.
+    labels_asked: std.atomic.Value(u64) = .init(0),
     /// Entries rescheduled because a request taught nothing.
     retried: std.atomic.Value(u64) = .init(0),
     requests: std.atomic.Value(u64) = .init(0),
@@ -200,12 +222,27 @@ const Found = struct {
     about: bool = false,
 };
 
+/// A host this loop can do without for a while. After a request it did not
+/// answer it is left alone, twice as long each time, or for as long as it asks.
+const Host = struct {
+    blocked_until_ms: i64 = 0,
+    failures: u32 = 0,
+};
+
 const Verdict = union(enum) {
     found: Found,
     /// No profile anywhere: settle the entry as checked.
     absent,
     /// The appview could not be asked: leave the entry for a later attempt.
     unknown,
+    /// The labeler or Blacksky could not be asked: the same, later still.
+    unanswered,
+};
+
+const Served = union(enum) {
+    profile: Value,
+    no,
+    unanswered,
 };
 
 pub const Step = enum { idle, worked };
@@ -222,6 +259,8 @@ pub const Enricher = struct {
     next_request_ms: i64 = 0,
     blocked_until_ms: i64 = 0,
     failures: u32 = 0,
+    blacksky_host: Host = .{},
+    labeler_host: Host = .{},
 
     fn now(self: *Enricher) i64 {
         return self.timer.now_ms(self.timer.context);
@@ -247,13 +286,27 @@ pub const Enricher = struct {
         return status == 0 or status == 429 or status >= 500;
     }
 
+    fn pauseSeconds(self: *const Enricher, failures: u32, response: Response) u64 {
+        const doubled = std.math.shl(u64, self.options.backoff_seconds, failures - 1);
+        const seconds = @min(self.options.backoff_max_seconds, @max(self.options.backoff_seconds, doubled));
+        return if (response.retry_after_seconds) |asked| @min(self.options.backoff_max_seconds, @max(seconds, asked)) else seconds;
+    }
+
+    /// `host` did not answer. The loop goes on without it.
+    fn unanswered(self: *Enricher, host: *Host, name: []const u8, response: Response) void {
+        _ = self.stats.failed.fetchAdd(1, .monotonic);
+        if (response.status == 429) _ = self.stats.rate_limited.fetchAdd(1, .monotonic);
+        host.failures +|= 1;
+        const seconds = self.pauseSeconds(host.failures, response);
+        host.blocked_until_ms = self.now() + self.stretch(@floatFromInt(seconds * 1000));
+        log.warn("{s} did not answer (HTTP {d}), leaving it alone for {d} s (failure {d})", .{ name, response.status, seconds, host.failures });
+    }
+
     fn failed(self: *Enricher, response: Response) void {
         _ = self.stats.failed.fetchAdd(1, .monotonic);
         if (response.status == 429) _ = self.stats.rate_limited.fetchAdd(1, .monotonic);
         self.failures +|= 1;
-        const doubled = std.math.shl(u64, self.options.backoff_seconds, self.failures - 1);
-        var seconds = @min(self.options.backoff_max_seconds, @max(self.options.backoff_seconds, doubled));
-        if (response.retry_after_seconds) |asked| seconds = @min(self.options.backoff_max_seconds, @max(seconds, asked));
+        const seconds = self.pauseSeconds(self.failures, response);
         self.blocked_until_ms = self.now() + self.stretch(@floatFromInt(seconds * 1000));
         self.stats.backoff_until.store(@intCast(@divFloor(self.blocked_until_ms, 1000)), .monotonic);
         self.stats.consecutive_failures.store(self.failures, .monotonic);
@@ -299,12 +352,54 @@ pub const Enricher = struct {
         return true;
     }
 
-    fn blacksky(self: *Enricher, arena: Allocator, did: []const u8) !?Value {
+    /// Only an answer that names an error means Blacksky does not serve the
+    /// account. An outage or a proxy's refusal says nothing about it.
+    fn blacksky(self: *Enricher, arena: Allocator, did: []const u8) !Served {
+        if (self.now() < self.blacksky_host.blocked_until_ms) return .unanswered;
         const url = try arena.print("{s}/xrpc/app.bsky.actor.getProfile?actor={s}", .{ self.options.blacksky_url, try encoded(arena, did) });
         const response = self.request(arena, url);
-        if (response.status != 200) return null;
-        const body = parsed(arena, response.body) orelse return null;
-        return if (std.mem.eql(u8, string(member(body, "did")), did)) body else null;
+        const body = parsed(arena, response.body) orelse .null;
+        const about = string(member(body, "did"));
+        const refused = (response.status == 400 or response.status == 404) and string(member(body, "error")).len > 0;
+        if (!refused and (response.status != 200 or about.len == 0)) {
+            self.unanswered(&self.blacksky_host, "Blacksky", response);
+            return .unanswered;
+        }
+        self.blacksky_host = .{};
+        return if (!refused and std.mem.eql(u8, about, did)) .{ .profile = body } else .no;
+    }
+
+    /// The labeler's current labels on `dids`, accounts and profile records,
+    /// or null when it did not give all of them.
+    fn labeled(self: *Enricher, arena: Allocator, dids: []const []const u8) !?[]const store_mod.record.Label {
+        if (self.now() < self.labeler_host.blocked_until_ms) return null;
+        var query: std.ArrayList(u8) = .empty;
+        try query.print(arena, "{s}/xrpc/com.atproto.label.queryLabels?limit={d}", .{ self.options.labeler_url, labels_page });
+        for (dids) |did| {
+            for ([_]store_mod.keys.Subject{ .account, .profile }) |subject| {
+                try query.print(arena, "&uriPatterns={s}", .{try encoded(arena, try store_mod.change.subjectUri(arena, did, subject))});
+            }
+        }
+        var out: std.ArrayList(store_mod.record.Label) = .empty;
+        var url: []const u8 = query.items;
+        for (0..labels_pages_max) |_| {
+            const response = self.request(arena, url);
+            const body = parsed(arena, response.body) orelse .null;
+            const list = member(body, "labels") orelse .null;
+            if (response.status != 200 or list != .array) {
+                self.unanswered(&self.labeler_host, "the labeler", response);
+                return null;
+            }
+            self.labeler_host = .{};
+            try out.appendSlice(arena, try profile.labels(arena, body));
+            const cursor = string(member(body, "cursor"));
+            if (list.array.items.len < labels_page or cursor.len == 0) {
+                _ = self.stats.labels_asked.fetchAdd(dids.len, .monotonic);
+                return out.items;
+            }
+            url = try arena.print("{s}&cursor={s}", .{ query.items, try encoded(arena, cursor) });
+        }
+        return null;
     }
 
     /// `fetchProfileFromPds`: the object the Worker builds from a profile
@@ -336,10 +431,16 @@ pub const Enricher = struct {
         return null;
     }
 
-    /// What to do about a DID `getProfiles` left out.
-    fn fallback(self: *Enricher, arena: Allocator, job: RefreshJob, now_ms: i64) !Verdict {
+    /// Whether the labeler decides anything about a DID `getProfiles` left out.
+    fn asksLabeler(job: RefreshJob) bool {
+        return job.override != .hide and store_mod.moderation.offBluesky(job.pds);
+    }
+
+    /// What to do about a DID `getProfiles` left out. `taken_down` when the
+    /// labeler just said why.
+    fn fallback(self: *Enricher, arena: Allocator, job: RefreshJob, now_ms: i64, taken_down: bool) !Verdict {
         if (job.pds.len == 0 or job.override == .hide) return .absent;
-        if (job.override != .show) {
+        if (job.override != .show and !taken_down) {
             const url = try arena.print("{s}/xrpc/app.bsky.actor.getProfile?actor={s}", .{ self.options.appview_url, try encoded(arena, job.did) });
             const response = self.request(arena, url);
             if (taughtNothing(response.status)) {
@@ -351,7 +452,11 @@ pub const Enricher = struct {
             const reason = string(member(parsed(arena, response.body) orelse .null, "error"));
             if (!std.mem.eql(u8, reason, "AccountTakedown")) return .absent;
         }
-        if (try self.blacksky(arena, job.did)) |found| return .{ .found = .{ .fields = try profile.extract(arena, found, now_ms), .source = .blacksky } };
+        switch (try self.blacksky(arena, job.did)) {
+            .profile => |found| return .{ .found = .{ .fields = try profile.extract(arena, found, now_ms), .source = .blacksky } },
+            .no => {},
+            .unanswered => return .unanswered,
+        }
         if (try self.record(arena, job.did, job.pds)) |found| return .{ .found = .{ .fields = try profile.extract(arena, found.profile, now_ms), .source = .pds, .names = found.whole } };
         return .absent;
     }
@@ -374,9 +479,16 @@ pub const Enricher = struct {
             .follows_count = f.follows_count,
             .posts_count = f.posts_count,
             .quality_score = authority.stored(f.quality_score),
-            .labels = if (found.source == .pds) null else f.labels,
+            .labels = if (found.source == .bsky) f.labels else null,
             .lease = job.lease,
         } };
+    }
+
+    /// The labels in `all` that are on `did` itself or its profile record.
+    fn labelsOf(arena: Allocator, all: []const store_mod.record.Label, did: []const u8) ![]const store_mod.record.Label {
+        var out: std.ArrayList(store_mod.record.Label) = .empty;
+        for (all) |label| if (store_mod.change.subjectOf(did, label.uri) != null) try out.append(arena, label);
+        return out.items;
     }
 
     fn said(whole: bool, field: []const u8) ?[]const u8 {
@@ -404,16 +516,34 @@ pub const Enricher = struct {
         const report = try Submission.create(self.gpa);
         defer report.destroy();
         const out = report.arena.allocator();
-        const changes = try out.alloc(Change, jobs.len);
-        var tally: struct { enriched: u64 = 0, blacksky: u64 = 0, pds: u64 = 0, absent: u64 = 0, retried: u64 = 0 } = .{};
-        for (changes, jobs) |*slot, job| {
+        var changes: std.ArrayList(Change) = try .initCapacity(out, 2 * jobs.len);
+
+        var asked: std.ArrayList([]const u8) = .empty;
+        if (answered) for (jobs) |job| {
+            if (!returned.contains(job.did) and asksLabeler(job)) try asked.append(arena, job.did);
+        };
+        const labels = if (asked.items.len > 0) try self.labeled(arena, asked.items) else null;
+
+        var tally: struct { enriched: u64 = 0, blacksky: u64 = 0, pds: u64 = 0, absent: u64 = 0, retried: u64 = 0, unanswered: u64 = 0 } = .{};
+        for (jobs) |job| {
+            var taken_down = false;
+            var own: ?[]const store_mod.record.Label = null;
+            const wants_labels = answered and !returned.contains(job.did) and asksLabeler(job);
+            if (wants_labels) if (labels) |all| {
+                own = try labelsOf(out, all, job.did);
+                for (own.?) |label| taken_down = taken_down or (!label.negated and std.mem.eql(u8, label.uri, job.did) and store_mod.moderation.takesDown(label.value));
+            };
             const verdict: Verdict = if (returned.get(job.did)) |found|
                 .{ .found = .{ .fields = try profile.extract(arena, found, now_ms), .source = .bsky, .names = true, .about = true } }
             else if (!answered)
                 .unknown
+            else if (wants_labels and labels == null)
+                .unanswered
             else
-                try self.fallback(arena, job, now_ms);
-            slot.* = switch (verdict) {
+                try self.fallback(arena, job, now_ms, taken_down);
+            // a takedown is not taken in before Blacksky has answered for it
+            if (verdict != .unanswered) if (own) |list| changes.appendAssumeCapacity(.{ .labels_reconciled = .{ .did = job.did, .labels = list } });
+            changes.appendAssumeCapacity(switch (verdict) {
                 .found => |found| blk: {
                     switch (found.source) {
                         .blacksky => tally.blacksky += 1,
@@ -431,9 +561,13 @@ pub const Enricher = struct {
                     const wait_ms = @max(self.blocked_until_ms - now_ms, @as(i64, @intCast(self.options.backoff_seconds * 1000)));
                     break :blk .{ .refresh_retry = .{ .did = job.did, .lease = job.lease, .due = @intCast(@divFloor(now_ms + wait_ms, 1000) + 1) } };
                 },
-            };
+                .unanswered => blk: {
+                    tally.unanswered += 1;
+                    break :blk .{ .refresh_retry = .{ .did = job.did, .lease = job.lease, .due = @as(u64, @intCast(@divFloor(now_ms, 1000))) + self.options.unanswered_seconds } };
+                },
+            });
         }
-        report.changes = changes;
+        report.changes = changes.items;
         self.owner.call(report) catch |err| {
             _ = self.stats.commit_failed.fetchAdd(1, .monotonic);
             return err;
@@ -443,6 +577,7 @@ pub const Enricher = struct {
         _ = self.stats.from_pds.fetchAdd(tally.pds, .monotonic);
         _ = self.stats.not_found.fetchAdd(tally.absent, .monotonic);
         _ = self.stats.retried.fetchAdd(tally.retried, .monotonic);
+        _ = self.stats.unanswered.fetchAdd(tally.unanswered, .monotonic);
         _ = self.stats.changed.fetchAdd(report.summary.changed, .monotonic);
         const handles = report.summary.handles;
         _ = self.stats.handle_queued.fetchAdd(handles.get(.queued), .monotonic);
