@@ -19,6 +19,7 @@ import { handleReputation } from "./handlers/reputation";
 import { currentRoute } from "./transport/search-serving-slot";
 import { handleSlotIndexRequests, handleSlotPolicy } from "./handlers/slot-control";
 import { indexPage } from "./pages/home";
+import { architecturePage } from "./pages/architecture";
 import { docsPage } from "./pages/docs";
 import { llmsTxt } from "./pages/llms";
 import { reputationPage } from "./pages/reputation";
@@ -155,7 +156,7 @@ export default {
 };
 
 const HEAD_AS_GET = new Set([
-  "/", "/docs", "/llms.txt", "/robots.txt", "/sitemap.xml", "/eval", "/reputation", "/wrapped", "/wrapped/", WRAPPED_OG_PATH,
+  "/", "/docs", "/architecture", "/llms.txt", "/robots.txt", "/sitemap.xml", "/eval", "/reputation", "/wrapped", "/wrapped/", WRAPPED_OG_PATH,
   "/favicon.ico", "/favicon.svg", "/apple-touch-icon.png", "/site.webmanifest",
 ]);
 
@@ -231,6 +232,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, timing: 
   }
   if (pathname === "/docs" && request.method === "GET") {
     return html(docsPage());
+  }
+  if (pathname === "/architecture" && request.method === "GET") {
+    return html(architecturePage());
   }
   if ((pathname === "/eval" || pathname === "/eval/data.json") && request.method === "GET") {
     return handleEval(request, env);

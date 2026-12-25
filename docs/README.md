@@ -1,6 +1,7 @@
 # Documentation
 
-- [How it works](how-it-works.md): the running system in five pictures.
+- [How it works](how-it-works.md): the running system in five pictures. The site has an
+  [interactive map](https://typeahead.waow.tech/architecture) of the same system.
 - [Operating](operating.md): upgrade a slot, flip the route, roll back,
   moderation, index requests, statistics and what each alert means.
 - [Development](development.md): local setup, tests and deploy commands.

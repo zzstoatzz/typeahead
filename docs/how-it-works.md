@@ -2,7 +2,10 @@
 
 Typeahead answers account search for AT Protocol apps: someone types a few
 letters and gets matching accounts back. This page explains the running system
-in five pictures. Procedures are in [operating](operating.md).
+in five pictures. Procedures are in [operating](operating.md). The site has an
+[interactive map](https://typeahead.waow.tech/architecture) of the same system,
+written in [`src/pages/architecture.ts`](../src/pages/architecture.ts): change
+both together.
 
 ## A search request
 

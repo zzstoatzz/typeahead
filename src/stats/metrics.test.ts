@@ -23,6 +23,7 @@ test("endpointLabel: known routes get stable labels, everything else is 'other'"
   expect(endpointLabel("/apple-touch-icon.png")).toBe("page");
   expect(endpointLabel("/site.webmanifest")).toBe("page");
   expect(endpointLabel("/wrapped")).toBe("page");
+  expect(endpointLabel("/architecture")).toBe("page");
   expect(endpointLabel("/wrapped/og.png")).toBe("page");
   expect(endpointLabel("/favicon.ico")).toBe("other");
   for (const probe of ["/wp-admin", "/.env", "/xrpc/com.atproto.nope", "/admin", "/search"]) {

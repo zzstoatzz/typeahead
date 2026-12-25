@@ -68,7 +68,7 @@ def test_page_scripts(base_url: str):
     import re
     import subprocess
     print("\n--- page script syntax ---")
-    for path in ("/", "/reputation", "/stats", "/docs"):
+    for path in ("/", "/reputation", "/stats", "/docs", "/architecture"):
         try:
             req = urllib.request.Request(base_url + path, headers={"User-Agent": "typeahead-smoke/1.0"})
             with urllib.request.urlopen(req, timeout=15) as resp:

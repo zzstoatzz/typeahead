@@ -52,7 +52,7 @@ export function endpointLabel(pathname: string): string {
   if (pathname.startsWith("/slot/")) return "slot-control";
   if (pathname.startsWith("/health/")) return "health";
   if (pathname.startsWith("/debug/")) return "debug";
-  if (pathname === "/" || pathname === "/stats" || pathname === "/docs" ||
+  if (pathname === "/" || pathname === "/stats" || pathname === "/docs" || pathname === "/architecture" ||
       pathname === "/reputation" || pathname === "/llms.txt" || pathname === "/eval" || pathname === "/eval/data.json" ||
       pathname === "/og-image" || pathname === "/og-image/first" || pathname === "/.well-known/atproto-did" ||
       pathname === "/favicon.svg" || pathname === "/apple-touch-icon.png" ||

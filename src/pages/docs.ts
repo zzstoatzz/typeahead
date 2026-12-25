@@ -59,7 +59,7 @@ export function docsPage(): string {
     </header>
     <p class="intro">Search AT Protocol accounts from your app. Public API, no authentication required.</p>
     <nav aria-label="On this page">
-      <a href="#search">search</a><a href="#sign-in">sign-in</a><a href="#pds">PDS filters</a><a href="#profiles">profiles</a><a href="#behavior">behavior</a>
+      <a href="#search">search</a><a href="#sign-in">sign-in</a><a href="#pds">PDS filters</a><a href="#profiles">profiles</a><a href="#behavior">behavior</a><a href="/architecture">how it works</a>
     </nav>
 
     <section id="search">
