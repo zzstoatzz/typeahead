@@ -52,7 +52,7 @@ export function score(observations: Observation[], weights: Weights = DEFAULT_WE
       }
       const measured = d.id === "speed" ? home?.providers.find(p => p.provider === provider) : undefined;
       const points = measured ? measured.points : mean([...byQuery.values()].flatMap(values => { const v = mean(values); return v === null ? [] : [v]; }));
-      return { ...d, points, queries: measured && home ? home.questions / measured.asks.length : byQuery.size, weight: weights[d.id], share: totalWeight ? 100 * weights[d.id] / totalWeight : 0, contribution: points === null || !totalWeight ? null : points * weights[d.id] / totalWeight };
+      return { ...d, points, queries: measured && home ? home.questions / measured.asks.length : byQuery.size, weight: weights[d.id], contribution: points === null || !totalWeight ? null : points * weights[d.id] / totalWeight };
     });
     const ready = totalWeight > 0 && dimensions.every(d => d.weight === 0 || d.points !== null);
     return { provider, dimensions, total: ready ? dimensions.reduce((sum, d) => sum + (d.contribution ?? 0), 0) : null };

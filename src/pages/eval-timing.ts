@@ -1,34 +1,44 @@
 import { escHtml as esc } from "../utils";
-import { cacheState, type Report } from "../eval/model";
+import { cacheState, mean, reportProviders, type Report } from "../eval/model";
 import { timingSummary } from "../eval/timing";
-import { amount } from "./eval-charts";
 
-const ms = (n: number | null) => n === null ? "not captured" : amount(n, " ms", n < 10 ? 1 : 0);
-const LABELS = { outside: "Outside our Worker", cache: "Cache lookup", backend: "Waiting on the search slot", workerOther: "Rest of the Worker", unknown: "Unattributed" };
+const ms = (n: number | null) => n === null ? "not captured" : `${n.toLocaleString("en-US", { maximumFractionDigits: 1 })} ms`;
+
+export const EVAL_TIMING_CSS = `
+.timing-view{font:16px/1.5 system-ui,sans-serif}.timing-view h3{font-size:16px;font-weight:500;margin:0}.timing-pick{display:flex;align-items:end;gap:8px;margin:0 0 20px}.timing-pick label{display:flex;flex-direction:column;gap:4px;flex:1;min-width:0}.timing-pick select{width:100%}.timing-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:12px 0 6px}.timing-head strong{font-size:26px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap}.timing-stack{display:flex;height:76px;overflow:hidden;background:var(--panel-2);border-radius:3px}.timing-part{display:flex;align-items:center;justify-content:center;flex-direction:column;min-width:0;color:var(--bright);font-size:17px;overflow:hidden}.timing-part span{font-size:13px}.timing-outside{background:color-mix(in srgb,var(--violet) 30%,var(--panel))}.timing-cache{background:color-mix(in srgb,var(--amber) 55%,var(--panel))}.timing-backend{background:color-mix(in srgb,var(--accent) 35%,var(--panel))}.timing-workerOther{background:var(--line-2)}.timing-unknown{background:repeating-linear-gradient(135deg,var(--line-2),var(--line-2) 3px,var(--panel) 3px,var(--panel) 9px)}.timing-reference{height:24px;background:color-mix(in srgb,var(--blue) 45%,var(--panel));border-radius:3px}.timing-legend{display:flex;gap:8px 20px;flex-wrap:wrap;margin:12px 0 20px}.timing-key{font-size:14px;color:var(--text)}.timing-dot{display:inline-block;width:10px;height:10px;margin-right:6px}.timing-axis{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-top:4px}.timing-nested{margin-top:24px}.timing-interval{margin:12px 0}.timing-interval-label{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:15px}.timing-interval-label span{font-variant-numeric:tabular-nums;white-space:nowrap}.timing-interval-label small{color:var(--muted);font-size:12px}.timing-lane{height:22px;background:var(--panel-2);margin-top:5px}.timing-lane>div{height:100%;background:color-mix(in srgb,var(--accent) 55%,var(--panel))}.timing-note{font-size:14px;color:var(--muted);margin:8px 0}.timing-basis{margin-top:18px}.timing-basis summary{min-height:44px;padding:10px 0;font-size:14px}.timing-basis p{font-size:14px;color:var(--muted);margin:8px 0}.timing-path{font-size:14px;margin:12px 0;color:var(--text)}.timing-basis code,.timing-raw{overflow-wrap:anywhere}.timing-view a{min-height:44px;display:inline-flex;align-items:center}
+@media(max-width:600px){.timing-head strong{font-size:24px}.timing-stack{height:88px}.timing-part span{font-size:12px}.timing-legend{gap:8px 14px}.timing-interval-label{font-size:14px}.timing-interval-label small{display:block}.timing-pick button{flex:none}.timing-path{line-height:1.8}}
+`;
 
 export function evalTiming(report: Report, params: URLSearchParams): string {
   const whole = timingSummary(report.observations);
   const chosen = whole.samples.find(s => s.observation.id === params.get("sample"));
   const current = chosen ? timingSummary([chosen.observation]) : whole;
   const total = current.total;
+  // timed from inside our own network, so not a comparison once speed is measured elsewhere
+  const references = (report.speed ? [] : reportProviders(report)).filter(provider => provider !== "typeahead").map(provider => ({
+    name: provider === "tern" ? "Tern" : "Bluesky",
+    provider,
+    ms: mean(report.observations.filter(o => o.provider === provider && o.outcome === "ok" && (!chosen || (o.q === chosen.observation.q && o.round === chosen.observation.round))).flatMap(o => o.ms === null ? [] : [o.ms])),
+  }));
+  const max = Math.max(total ?? 0, ...references.map(p => p.ms ?? 0), 1);
   const hasBackend = current.samples.some(s => s.unknown === 0 && (s.values.has("origin") || cacheState(s.observation) === "hit"));
   const backend = hasBackend ? current.components.find(c => c.key === "backend")?.ms ?? null : null;
   const insideMax = Math.max(backend ?? 0, ...current.inside.map(c => c.ms ?? 0), 1);
-  const share = total && backend !== null ? Math.round(backend / total * 100) : null;
+  const fraction = total && backend !== null ? Math.round(backend / total * 100) : null;
   const logged = current.samples.filter(s => s.logged).length;
   const hidden = [...params].filter(([key]) => !["view", "sample"].includes(key)).map(([key, value]) => `<input type="hidden" name="${esc(key)}" value="${esc(value)}">`).join("");
-  const parts = current.components.filter(c => c.ms !== null && c.ms > 0);
-  return `<section id="timing"><div class="lead"><h2>Where typeahead’s time goes</h2>
-    <p>${share === null ? "This selection has no complete breakdown." : `${share}% of ${chosen ? "this search" : "the average search"} is spent waiting on the slot that holds the index.`}</p>
-    <p class="note">${report.speed ? "Timed by our collector on Cloudflare, not from a home connection, so these are lower than the speeds above and not in the score." : `Timed from ${esc(report.location)}.`}${chosen ? "" : " Averages, not medians."}</p></div>
-  <div><form class="pick" action="/eval#timing" method="get">${hidden}<input type="hidden" name="view" value="timing"><label for="timing-sample">Search</label><select id="timing-sample" name="sample"><option value="mean">average of ${whole.samples.length}</option>${whole.samples.map(s => `<option value="${esc(s.observation.id)}"${chosen?.observation.id === s.observation.id ? " selected" : ""}>${esc(s.observation.q)}${s.observation.round ? `, pass ${s.observation.round + 1}` : ""} · ${ms(s.total)}</option>`).join("")}</select><button>Show</button></form>
-  ${total === null ? "<p>No successful typeahead searches of our own in this run.</p>" : `<p class="total"><b>${ms(total)}</b> in all${chosen ? `, cache ${cacheState(chosen.observation)}` : ""}</p>
-  <div class="stack" aria-hidden="true">${parts.map(c => `<i class="part-${c.key}" style="flex:${c.ms} 1 0"></i>`).join("")}</div>
-  <dl class="parts">${parts.map(c => `<div><dt><i class="swatch part-${c.key}" aria-hidden="true"></i>${LABELS[c.key]}</dt><dd>${ms(c.ms)}</dd></div>`).join("")}</dl>
-  <details${chosen ? " open" : ""}><summary>Inside the wait on the slot</summary>
-    ${current.inside.map(c => `<div class="meter wide"><span>${c.label}${c.n && c.n < current.samples.length ? `<small>${c.n} of ${current.samples.length} searches</small>` : ""}</span><b>${ms(c.ms)}</b><i class="typeahead"><i style="width:${100 * (c.ms ?? 0) / insideMax}%"></i></i></div>`).join("")}
-    <p class="note">These overlap, so don’t add them up. Checking the route can run alongside the request to Fly, and the engine’s time is inside it. A missing timing is unknown, not zero.</p>
-    <p class="note">Times cover the full answer. The stages come from saved Server-Timing headers. <a href="https://github.com/zzstoatzz/typeahead/blob/main/docs/evaluation.md#where-time-goes">How this is worked out</a>${logged ? ` · <a href="https://github.com/zzstoatzz/typeahead/blob/main/data/eval/timing-evidence/2026-11-16T07-25-35.153Z.json">matched logs (${logged})</a>` : ""}</p>
-    ${chosen ? `<p class="note raw">Saved header: ${esc(chosen.observation.headers["server-timing"] ?? "not captured")}</p>` : ""}</details>`}
-  </div></section>`;
+  const components = current.components.filter(c => c.ms !== null && c.ms > 0);
+  return `<details class="drill" id="timing"${params.get("view") === "timing" ? " open" : ""}><summary>where time goes <span class="hint">${fraction === null ? "timing evidence" : `${fraction}% in the backend round trip`}</span></summary><div class="drill-content timing-view">
+  <form class="timing-pick" action="/eval#timing" method="get">${hidden}<input type="hidden" name="view" value="timing"><label for="timing-sample">measurement<select id="timing-sample" name="sample"><option value="mean">whole run · mean of ${whole.samples.length} successful requests</option>${whole.samples.map(s => `<option value="${esc(s.observation.id)}"${chosen?.observation.id === s.observation.id ? " selected" : ""}>${esc(s.observation.q)} · pass ${s.observation.round + 1} · ${ms(s.total)}</option>`).join("")}</select></label><button>inspect</button></form>
+  ${total === null ? '<p class="timing-note">No successful native typeahead requests in this selection.</p>' : `
+  <div class="timing-head"><h3>typeahead</h3><strong>${ms(total)}</strong></div>
+  <div class="timing-stack" style="width:${100 * total / max}%" role="img" aria-label="${esc(components.map(c => `${c.label}: ${ms(c.ms)}`).join("; "))}">${components.map(c => `<div class="timing-part timing-${c.key}" style="width:${total ? 100 * (c.ms ?? 0) / total : 0}%">${(c.ms ?? 0) / max >= .22 ? `<span>${c.key === "backend" ? "backend" : c.key === "outside" ? "outside Worker" : c.label}</span><b>${ms(c.ms)}</b>` : ""}</div>`).join("")}</div>
+  <div class="timing-legend">${components.map(c => `<span class="timing-key"><i class="timing-dot timing-${c.key}" aria-hidden="true"></i>${c.label} <b>${ms(c.ms)}</b></span>`).join("")}</div>
+  ${references.map(p => `<div class="timing-head"><h3>${p.name}</h3><strong>${ms(p.ms)}</strong></div>${p.ms === null ? "" : `<div class="timing-reference" role="img" aria-label="${p.name} total ${ms(p.ms)}" style="width:${100 * p.ms / max}%;background:var(--${p.provider === "tern" ? "tern-color" : "blue"})"></div>`}`).join("")}<div class="timing-axis" aria-hidden="true"><span>0 ms</span><span>${ms(max)}</span></div>
+  <p class="timing-note">${chosen ? `Pass ${chosen.observation.round + 1} · cache ${cacheState(chosen.observation)}` : `${current.samples.length} successful typeahead requests · arithmetic means`} · same scale.${report.speed ? " From the collector, not a home connection, and not scored." : ""} Components show duration, not chronological order.</p>
+  <section class="timing-nested" aria-label="backend timing detail"><div class="timing-head"><h3>inside the backend round trip</h3><strong>${ms(backend)}</strong></div><div class="timing-path">public Worker → Fly → Tantivy</div>
+  ${current.inside.map(c => `<div class="timing-interval"><div class="timing-interval-label"><span>${c.label}</span><span>${ms(c.ms)}${c.n ? `<small> · ${c.n} / ${current.samples.length} requests</small>` : ""}</span></div>${c.ms === null ? "" : `<div class="timing-lane" role="img" aria-label="${esc(c.label)} ${ms(c.ms)}; duration scale up to ${ms(insideMax)}"><div style="width:${100 * c.ms / insideMax}%"></div></div>`}</div>`).join("")}
+  <p class="timing-note">These intervals overlap. Route validation can run alongside the Fly request; engine time is inside it. Do not add the bars. Missing timings are unknown, not zero.</p></section>`}
+  <details class="timing-basis"><summary>source data</summary><p>Elapsed time covers the full response body. Internal stages come from saved Server-Timing headers. Missing stages remain unattributed.</p><p>${esc(report.location)} · ${esc(report.run)} · <a href="/eval/data.json?run=${encodeURIComponent(report.run)}">download run</a> · <a href="https://github.com/zzstoatzz/typeahead/blob/main/docs/evaluation.md#where-time-goes">timing method</a>${logged ? ` · <a href="https://github.com/zzstoatzz/typeahead/blob/main/data/eval/timing-evidence/2026-11-16T07-25-35.153Z.json">matched logs (${logged})</a>` : ""}</p>${chosen ? `<p class="timing-raw"><b>Saved header</b> ${esc(chosen.observation.headers["server-timing"] ?? "not captured")}</p>` : ""}</details>
+  </div></details>`;
 }
