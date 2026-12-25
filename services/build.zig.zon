@@ -5,8 +5,8 @@
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .zat = .{
-            .url = "https://tangled.org/zat.dev/zat/archive/v0.7.0-alpha.4.tar.gz",
-            .hash = "zat-0.7.0-alpha.4-5PuC7mUrDgCLjeycpxdZfRcUj45mYLDab6IvV6PgcApK",
+            .url = "https://tangled.org/zat.dev/zat/archive/v0.7.0-beta.7.tar.gz",
+            .hash = "zat-0.7.0-beta.7-5PuC7tIdFgAeAgtRv6GCCcxPUS49VvVrnFW99VvYqm7P",
         },
         .logfire = .{
             .url = "https://tangled.org/zzstoatzz.io/logfire-zig/archive/v0.4.0.tar.gz",
