@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 748" role="img" aria-labelledby="outside-title outside-desc" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif">
   <title id="outside-title">What runs where</title>
-  <desc id="outside-desc">Cloudflare holds the public Worker, the search transport, the route record in R2, the control database in D1, statistics in D1 and KV, and the image renderer. Fly holds the two slots, each a store process and a search engine. The relay, the PLC directory, the labeler and the Bluesky AppView are run by others and only read.</desc>
+  <desc id="outside-desc">Cloudflare holds the public Worker, the route record in R2 and one fresh copy of it, the control database in D1, statistics in D1 and KV, and the image renderer. Fly holds the two slots, each a store process and a search engine. The relay, the PLC directory, the labeler and the Bluesky AppView are run by others and only read.</desc>
   <style>
     svg { --fg: #1f2328; --muted: #59636e; --line: #8c959f; --panel: #f6f8fa; --accent: #0969da; --accent-soft: #ddf4ff; --bg: #ffffff; }
     @media (prefers-color-scheme: dark) {
@@ -34,8 +34,8 @@
   <text class="sub" x="94" y="123.0">API, pages, limits, cache</text>
   <rect class="box" x="310" y="72" width="250" height="68" rx="10"/>
   <g class="icon" transform="translate(324 92.0) scale(1.167)"><path d="M3 12h6l5-6h6M9 12l5 6h6"/><path d="M17.5 3.5 20 6l-2.5 2.5M17.5 15.5 20 18l-2.5 2.5"/></g>
-  <text class="name" x="364" y="103.0">Search transport</text>
-  <text class="sub" x="364" y="123.0">keeps a fresh route copy</text>
+  <text class="name" x="364" y="103.0">Fresh route copy</text>
+  <text class="sub" x="364" y="123.0">one object, at most 1 s old</text>
   <rect class="box" x="40" y="156" width="250" height="68" rx="10"/>
   <g class="icon" transform="translate(54 176.0) scale(1.167)"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 13h6M9 17h4"/></g>
   <text class="name" x="94" y="187.0">Route record</text>

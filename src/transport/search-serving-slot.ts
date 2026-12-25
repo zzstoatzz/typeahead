@@ -7,13 +7,13 @@ import { trace } from "../worker-tracing";
 function routeSource(env: SearchTransportEnv) {
   const authority = env.ROUTE_AUTHORITY;
   // An object stays where it was first created. "route" was created with the
-  // enam hint and landed in MIA, ~35 ms from the transport's IAD placement;
+  // enam hint and landed in MIA, ~35 ms from its callers in IAD;
   // created without a hint, an object is placed near its first caller.
   return authority?.get(authority.idFromName("route-2"));
 }
 
-/** Sends one `/search` to the slot the route record names. The public Worker
- *  runs this for searches, the transport Worker for callers of its own URL. `signal`, when given, also stops the slot request. */
+/** Sends one `/search` to the slot the route record names. `signal`, when
+ *  given, also stops the slot request. */
 export function searchServingSlot(request: Request, env: SearchTransportEnv, ctx: ExecutionContext, span?: Span, signal?: AbortSignal): Promise<Response> {
   const url = new URL(request.url);
   const current = trace(ctx.tracing, "transport.route.validate", () => readRoute(env.SEARCH_CONTROL, true, routeSource(env), ctx));

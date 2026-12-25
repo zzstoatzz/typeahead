@@ -2,7 +2,7 @@
 
 ## The Workers
 
-The public API and website, the search transport, the image renderer and the
+The public API and website, the image renderer and the
 eval collector are Cloudflare Workers in `src/`. Install [Bun](https://bun.sh/)
 [Node.js](https://nodejs.org/) 22.18 or newer, [uv](https://docs.astral.sh/uv/)
 and [just](https://just.systems/):
@@ -16,7 +16,7 @@ just check
 `just check` is what CI runs: type-check, lint, `bun test`, the route tool's
 tests, the slot supervisor's tests, the smoke suite's and the release script's
 own tests, and a dry-run
-build of the four production Workers. The checks also need `jq` and bash 5.2 or newer
+build of the three production Workers. The checks also need `jq` and bash 5.2 or newer
 (on macOS, `brew install bash`). It contacts nothing remote.
 
 For preview cards and PNG icons locally, run the renderer in another terminal.
@@ -33,19 +33,18 @@ contains any new state.
 
 ## Where Worker code lives
 
-The four production Worker modes share [cloudflare.config.ts](../cloudflare.config.ts).
+The three production Worker modes share [cloudflare.config.ts](../cloudflare.config.ts).
 `cf` drives development, builds and deploys. Wrangler supplies the bundler
 and reads [wrangler.config.ts](../wrangler.config.ts) for build settings.
 
 | path | what it holds | deployed by |
 | --- | --- | --- |
 | `src/worker.ts`, `src/index.ts`, `src/handlers/`, `src/pages/` | the public Worker: its entrypoint, routes, the cron, endpoint handlers and HTML pages | default mode |
-| `src/transport/` | finding the serving slot: route record, route cache and Durable Object, validated search. The public Worker runs it; the transport Worker hosts the object | default and `transport` modes |
+| `src/transport/` | finding the serving slot: route record, route cache and Durable Object, validated search | part of the public Worker |
 | `src/image-renderer/` | the PNG renderer, the only code that imports `workers-og` | `renderer` mode |
 | `src/eval/` | the eval collector and the report model the `/eval` page and `scripts/eval/` share | `collector` mode |
 | `src/stats/` | everything that reads or writes the `typeahead-stats` database | part of the public Worker |
 | `src/control/` | everything that reads or writes the `typeahead-control` database | part of the public Worker |
-| `src/experiments/` | the Worker placement probes | `deploy/placement-probe/` |
 
 The rest of `src/` is flat on purpose: modules more than one of those use
 (`types.ts`, `utils.ts`, `db.ts`, `slot-read.ts`, tracing and timing), and
@@ -87,7 +86,6 @@ docker build --platform linux/amd64 -f deploy/slot/Dockerfile -t typeahead-slot:
 ```sh
 just release                  # deploy the Workers that changed, then tag the commit
 just deploy-worker            # public Worker, then smoke
-just deploy-search-transport  # transport, then smoke
 just deploy-image-renderer    # renderer, then image smoke
 just deploy-eval-collector    # eval collector
 just deploy-slot <standby app>

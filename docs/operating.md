@@ -8,7 +8,6 @@ parts; read it first.
 | part | where | name |
 | --- | --- | --- |
 | public Worker | Cloudflare | `typeahead`, at `typeahead.waow.tech`; hosts the `RouteAuthority` object, the fresh copy of the route record |
-| search transport | Cloudflare | `typeahead-search-transport`, which nothing uses any more and is about to be deleted |
 | image renderer | Cloudflare | `typeahead-image-renderer`, no public route |
 | route record | R2 | `control/search-routing.json` in the `typeahead-index` bucket |
 | control database | D1 | `typeahead-control` |
@@ -587,12 +586,12 @@ just changelog        # commits since the last release
 ```
 
 `just release` refuses anything but a clean checkout of `origin/main`. It
-builds all four Worker modes from that commit and the frozen lockfile in a
+builds all three Worker modes from that commit and the frozen lockfile in a
 temporary project. It compares each complete Build Output with the latest
 release tag's digest, then deploys only the changed artifacts using
-`cf deploy --prebuilt`. The order is transport, renderer, eval collector,
-public Worker. The first release from a tag without digests deploys all four
-to establish the baseline. `--all` forces all four through the same gates.
+`cf deploy --prebuilt`. The order is renderer, eval collector,
+public Worker. The first release from a tag without digests deploys all three
+to establish the baseline. `--all` forces all three through the same gates.
 
 The tag is pushed after all selected deploys and their gates pass. If a
 deploy or smoke gate fails, production may have changed and no new tag is
@@ -614,7 +613,6 @@ out-of-band production changes.
 
 ```sh
 just deploy-worker            # public Worker, then the API and image smoke suites
-just deploy-search-transport  # transport, then the API smoke suite
 just deploy-image-renderer    # renderer, then the image smoke suite
 just deploy-eval-collector    # eval collector; it has no HTTP surface to smoke
 ```
@@ -632,9 +630,7 @@ policy change fails and no indexing request is logged.
 
 Deploy the renderer before a public Worker that changes how it calls it. The
 public Worker accepts only the slot origins listed in `src/transport/search-route.ts`; a
-new slot's origin has to be deployed there before a record can name it. The
-transport's `RouteAuthority` checks the record against its own copy of the
-list, so deploy both, the transport first, as `just release` does.
+new slot's origin has to be deployed there before a record can name it.
 
 The public Worker hosts the `RouteAuthority` object, which keeps the fresh copy
 of the route record. It moved here from the transport Worker with a Cloudflare
@@ -806,15 +802,17 @@ Route validation and Fly fetch can overlap; never add their durations.
 The [eval timing disclosure](evaluation.md#where-time-goes) documents the
 timer boundaries and displays saved measurements without running probes.
 
-The public Worker and transport export native Cloudflare traces to Logfire's
+The public Worker exports native Cloudflare traces to Logfire's
 `waow/apps` project (shared, filter on `service_name`; `waow/typeahead` before
 2026-11-22) through `logfire-typeahead-traces`. Custom spans cover
 handler execution, cache, transport headers/body, route validation and Fly
 requests. Use the explicit handler spans to exclude background `waitUntil`
 work, and follow parent spans rather than adding overlapping durations.
-Since 2026-12-24 the `transport.*` and `route.*` spans and the
-`search_transport_timing` log of a public search belong to service
-`typeahead`. `typeahead-search-transport` keeps the object's own spans.
+The `transport.*` and `route.*` spans, the `search_transport_timing` log and
+the object's own calls and alarms belong to service `typeahead`. The alarms,
+about 116,000 a day, are most of its log lines. Before 2026-12-24 they were in
+`typeahead-search-transport`, a second Worker that found the slot; it is
+deleted.
 [Worker serving traces](investigations/2026-11-16-worker-tracing.md) lists the
 boundaries, export configuration and runtime limitations.
 

@@ -265,7 +265,7 @@ def outside():
     b += text("name", 40, 52, "Cloudflare") + text("note", 140, 52, "everything except the accounts")
     for i, (glyph, name, sub) in enumerate((
         ("worker", "Public Worker", "API, pages, limits, cache"),
-        ("transport", "Search transport", "keeps a fresh route copy"),
+        ("transport", "Fresh route copy", "one object, at most 1 s old"),
         ("route", "Route record", "R2: which slot serves"),
         ("control", "Control database", "D1: policy, index requests"),
         ("stats", "Statistics", "D1 and KV: usage counts"),
@@ -286,7 +286,7 @@ def outside():
     )):
         b += node(glyph, 40 + (i % 2) * 270, 564 + (i // 2) * 76, 250, name, sub)
     write("outside", 748, "What runs where",
-          "Cloudflare holds the public Worker, the search transport, the route record in R2, the control "
+          "Cloudflare holds the public Worker, the route record in R2 and one fresh copy of it, the control "
           "database in D1, statistics in D1 and KV, and the image renderer. Fly holds the two slots, each a "
           "store process and a search engine. The relay, the PLC directory, the labeler and the Bluesky "
           "AppView are run by others and only read.", b)

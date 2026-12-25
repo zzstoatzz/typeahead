@@ -115,7 +115,7 @@ deploy to the other.
 
 ## What runs where
 
-<img src="diagrams/outside.svg" alt="Cloudflare holds the public Worker, the search transport, the route record, the control database, statistics and the image renderer. Fly holds the two slots. The relay, the PLC directory, the labeler and the Bluesky AppView are run by others." width="600" />
+<img src="diagrams/outside.svg" alt="Cloudflare holds the public Worker, the route record and its fresh copy, the control database, statistics and the image renderer. Fly holds the two slots. The relay, the PLC directory, the labeler and the Bluesky AppView are run by others." width="600" />
 
 The accounts and the search index live only on the slots. Cloudflare holds
 everything around them: the Workers, the route record, the control database

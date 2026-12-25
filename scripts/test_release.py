@@ -11,7 +11,7 @@ from unittest import mock
 
 from scripts import release
 
-TRANSPORT, RENDERER, COLLECTOR, PUBLIC = release.WORKERS
+RENDERER, COLLECTOR, PUBLIC = release.WORKERS
 
 DIGESTS = {worker.name: hashlib.sha256(worker.name.encode()).hexdigest() for worker in release.WORKERS}
 
@@ -171,11 +171,11 @@ class RepositoryTest(unittest.TestCase):
 
     def test_deploys_only_workers_whose_inputs_changed(self):
         self.release_tag('2026.1101.000000')
-        self.commit({'src/transport/route-cache.ts': '1\n'})
-        self.digests[TRANSPORT.name] = 'a' * 64
+        self.commit({'src/image-renderer/og.ts': '1\n'})
+        self.digests[RENDERER.name] = 'a' * 64
         plan = self.plan()
         self.assertEqual(plan.previous, '2026.1101.000000')
-        self.assertEqual(plan.workers, (TRANSPORT,))
+        self.assertEqual(plan.workers, (RENDERER,))
         self.assertEqual(plan.slot_paths, ())
         self.assertEqual(len(plan.commits), 1)
 
@@ -183,8 +183,13 @@ class RepositoryTest(unittest.TestCase):
         self.release_tag('2026.1101.000000')
         self.commit({'src/shared.ts': '1\n'})
         self.digests[PUBLIC.name] = 'a' * 64
-        self.digests[TRANSPORT.name] = 'b' * 64
-        self.assertEqual(self.plan().workers, (TRANSPORT, PUBLIC))
+        self.digests[RENDERER.name] = 'b' * 64
+        self.assertEqual(self.plan().workers, (RENDERER, PUBLIC))
+
+    def test_a_tag_that_names_a_retired_worker_is_still_a_baseline(self):
+        self.release_tag('2026.1101.000000', digests={**DIGESTS, 'typeahead-retired': 'c' * 64})
+        self.commit({'docs/operating.md': '1\n'})
+        self.assertEqual(self.plan().workers, ())
 
     def test_measures_from_the_newest_release_tag(self):
         self.release_tag('2026.1101.000000')
@@ -217,9 +222,9 @@ class RepositoryTest(unittest.TestCase):
         self.assertEqual(self.origin_tags(), [])
 
     def test_a_failed_deploy_stops_the_release_untagged(self):
-        status, deployed, output = self.run_main('--yes', deploys=lambda worker: worker is not RENDERER)
+        status, deployed, output = self.run_main('--yes', deploys=lambda worker: worker is not COLLECTOR)
         self.assertEqual(status, 1)
-        self.assertEqual(deployed, [TRANSPORT.name, RENDERER.name])
+        self.assertEqual(deployed, [RENDERER.name, COLLECTOR.name])
         self.assertIn('nothing is tagged', output)
         self.assertEqual(release.git(self.root, 'tag'), '')
         self.assertEqual(self.origin_tags(), [])
@@ -253,13 +258,13 @@ class RepositoryTest(unittest.TestCase):
 
     def test_retry_redeploys_a_worker_attempted_since_the_baseline_even_after_revert(self):
         self.release_tag('2026.1101.000000')
-        self.digests[TRANSPORT.name] = 'a' * 64
-        self.digests[RENDERER.name] = 'b' * 64
-        status, deployed, _ = self.run_main('--yes', deploys=lambda worker: worker is not RENDERER)
-        self.assertEqual((status, deployed), (1, [TRANSPORT.name, RENDERER.name]))
+        self.digests[RENDERER.name] = 'a' * 64
+        self.digests[COLLECTOR.name] = 'b' * 64
+        status, deployed, _ = self.run_main('--yes', deploys=lambda worker: worker is not COLLECTOR)
+        self.assertEqual((status, deployed), (1, [RENDERER.name, COLLECTOR.name]))
         self.digests.update(DIGESTS)
         status, deployed, _ = self.run_main('--yes', deploys=lambda _worker: True)
-        self.assertEqual((status, deployed), (0, [TRANSPORT.name, RENDERER.name]))
+        self.assertEqual((status, deployed), (0, [RENDERER.name, COLLECTOR.name]))
         self.assertFalse((self.root / '.git/typeahead-release-pending.json').exists())
 
     def test_a_rejected_tag_push_leaves_the_previous_baseline(self):

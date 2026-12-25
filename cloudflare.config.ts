@@ -5,17 +5,12 @@ export const STATS_DB_ID = "624dc8c4-2a82-42f5-920c-6489466f7b7e";
 export const KV_ID = "af614e8f42a44543920f7aad0ae7b70a";
 
 const publicName = "typeahead";
-const transportName = "typeahead-search-transport";
 const rendererName = "typeahead-image-renderer";
 const collectorName = "typeahead-eval-collector";
 const appTraces = {
   enabled: true,
   headSamplingRate: 1,
   traces: { enabled: true, headSamplingRate: 0.05, destinations: ["logfire-typeahead-traces"] },
-};
-const routeRecord = {
-  SEARCH_CONTROL: bindings.r2({ name: "typeahead-index" }),
-  ROUTE_AUTHORITY: bindings.durableObject({ worker: publicName, exportName: "RouteAuthority" }),
 };
 const kv = bindings.kv({ id: KV_ID });
 
@@ -37,7 +32,8 @@ export default defineConfig(({ mode }): CloudflareConfig => {
             SERVICE_DID: bindings.text("did:plc:y6kywgnb7xletjpa5hhxmd4k"),
             PDS_UI_ENABLED: bindings.text("1"),
             SEARCH_CACHE_GENERATION: bindings.text("slots-20261114"),
-            ...routeRecord,
+            SEARCH_CONTROL: bindings.r2({ name: "typeahead-index" }),
+            ROUTE_AUTHORITY: bindings.durableObject({ worker: publicName, exportName: "RouteAuthority" }),
             IMAGE_RENDERER: bindings.worker({ worker: rendererName }),
             KV: kv,
             STATS_DB: bindings.d1({ name: "typeahead-stats", id: STATS_DB_ID }),
@@ -48,19 +44,6 @@ export default defineConfig(({ mode }): CloudflareConfig => {
             RATE_LIMITER_ALLOWED: bindings.rateLimit({ namespace: "1", simple: { limit: 1200, period: 60 } }),
           },
           exports: { RouteAuthority: exports.durableObject({ storage: "sqlite" }) },
-        },
-      };
-    case "transport":
-      return {
-        worker: {
-          name: transportName,
-          entrypoint: "src/transport/search-transport.ts",
-          compatibilityDate: "2024-12-01",
-          workersDev: true,
-          previewUrls: false,
-          observability: appTraces,
-          env: routeRecord,
-          exports: { RouteAuthority: exports.durableObject({ state: "transferred", transferredTo: publicName }) },
         },
       };
     case "renderer":

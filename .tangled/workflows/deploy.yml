@@ -64,7 +64,6 @@ steps:
       # a hung test run fails here, not at the spindle's 4-hour limit
       timeout 900 bun test
       node_modules/.bin/cf deploy --dry-run --no-provision
-      node_modules/.bin/cf deploy --dry-run --no-provision --mode transport
       node_modules/.bin/cf deploy --dry-run --no-provision --mode renderer
       node_modules/.bin/cf deploy --dry-run --no-provision --mode collector
 

@@ -167,16 +167,16 @@ regression is pinned). Extend it, don't prune it.
 
 - `just release` compares each Worker's `cf` Build Output with the last release tag and
   deploys the changed artifacts through the recipes below. It tags the commit
-  `YYYY.MMDD.HHMMSS` (UTC) with all four digests and pushes the tag after the gates pass.
+  `YYYY.MMDD.HHMMSS` (UTC) with all three digests and pushes the tag after the gates pass.
   A Worker release never deploys a slot. Every Worker deploy recipe requires a clean
   checkout of `origin/main`.
   [Release](docs/operating.md#release) has the details.
 - `just deploy-worker` — `control-ready` (the control database has its schema), lint and type-check, then
   `cf deploy` **then** the smoke suite. A deploy that breaks shape, ranking, or the admin API fails loudly
   here. `deploy-worker-only` skips smoke but still requires `control-ready`, lint and the type-check.
-- A slot's origin must be in `src/transport/search-route.ts` and deployed on the transport and the
-  public Worker before a route record can name it. `just deploy-search-transport` deploys the Worker that hosts the
-  `RouteAuthority` object, then runs the smoke suite.
+- A slot's origin must be in `src/transport/search-route.ts` and deployed on the public Worker
+  before a route record can name it. That Worker hosts the `RouteAuthority` object: keep the class exported from
+  `src/worker.ts` and its `exports` entry in `cloudflare.config.ts`; removing either breaks releases or loses the object.
 - `just deploy-image-renderer` deploys the private PNG renderer, then validates
   fresh public images. Keep `workers-og` and its Wasm imports exclusive to that
   Worker. Deploy the renderer before introducing its public service binding.

@@ -4,7 +4,7 @@ export type Route = ReturnType<typeof parseRoute>;
 export type ValidatedRoute = { route: Route; validatedAt: number };
 
 /** How old a route may be when a search relies on it: the same one second
- *  the transport has always allowed between R2 reads. */
+ *  always allowed between R2 reads. */
 export const ROUTE_LIFETIME_MS = 1000;
 /** The refresher re-reads R2 this often, well inside the lifetime, so a
  *  search rarely waits for R2 even when one read is slow. */
@@ -13,7 +13,7 @@ export const REFRESH_EVERY_MS = 700;
  *  pays for one R2 read and restarts it. */
 export const IDLE_AFTER_MS = 5 * 60_000;
 
-/** The routing record as one copy shared by every transport isolate. Each
+/** The routing record as one copy shared by every Worker isolate. Each
  *  isolate used to read R2 itself whenever its own copy passed one second,
  *  which put an R2 round trip (60-290 ms measured 2026-11-01) in front of
  *  most uncached searches and grew R2 reads with traffic. One reader keeps

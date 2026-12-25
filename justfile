@@ -29,11 +29,10 @@ test-route:
     PYTHONPATH=scripts/route python3 -W error -m unittest scripts/route/test_initialize_statistics.py scripts/route/test_rekey_index.py scripts/route/test_deploy_slot.py
 
 # A flip and a rollback while a location still remembers the old slot, as the
-# public Worker searches and as the transport Worker does. Starts workerd; no network.
+# public Worker searches. Starts workerd; no network.
 [doc('remembered routes across a flip')]
 [group('check')]
 test-route-hint:
-    node scripts/route/test_shared_route_hint.mjs --in-process
     node scripts/route/test_shared_route_hint.mjs
 
 # Restarts, backoff and the stop, against stand-in processes. Needs bash 5.2
@@ -70,7 +69,6 @@ check: typecheck lint test test-route test-supervise test-smoke test-release che
 [group('check')]
 check-worker-builds:
     node_modules/.bin/cf deploy --dry-run --no-provision
-    node_modules/.bin/cf deploy --dry-run --no-provision --mode transport
     node_modules/.bin/cf deploy --dry-run --no-provision --mode renderer
     node_modules/.bin/cf deploy --dry-run --no-provision --mode collector
 
@@ -203,13 +201,6 @@ deploy-worker url=WORKER_URL: published control-ready lint typecheck
 deploy-image-renderer url=WORKER_URL: published lint typecheck
     just cf-deploy renderer
     just smoke-images {{url}}
-
-# Deploy it before a public Worker that adds or changes its binding.
-[doc('the search transport, then the API smoke suite')]
-[group('deploy')]
-deploy-search-transport url=WORKER_URL: published lint typecheck
-    just cf-deploy transport
-    just smoke {{url}}
 
 # It has no HTTP surface, so nothing can smoke it; read its next cron tick.
 [doc('the eval collector')]

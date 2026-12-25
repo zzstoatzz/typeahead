@@ -4,17 +4,17 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
-test("a route write is conditional, and the transport follows the record through isolated filesystem-backed R2", async () => {
+test("a route write is conditional, and searches follow the record through isolated filesystem-backed R2", async () => {
   const directory = await mkdtemp(join(tmpdir(), "typeahead-engine-route-"));
   const entry = join(directory, "worker.ts");
-  await writeFile(entry, `import transport from ${JSON.stringify(resolve("src/transport/search-transport.ts"))}; import {ROUTE_KEY} from ${JSON.stringify(resolve("src/transport/search-route.ts"))};import {conditionalRouteUpdate} from ${JSON.stringify(resolve("scripts/route/route-write-fixture.ts"))};export default {async fetch(r,e,c){if(new URL(r.url).pathname==='/__control'){if(r.method==='POST'){const ok=await conditionalRouteUpdate(e.SEARCH_CONTROL,r.headers.get('If-Match'),await r.json());return Response.json({ok},{status:ok?200:409})}const x=await e.SEARCH_CONTROL.get(ROUTE_KEY);return x?new Response(x.body,{headers:{ETag:x.etag}}):new Response(null,{status:404})}const u=new URL(r.url);u.protocol="https:";u.host="typeahead-search-transport.n8-3e9.workers.dev";u.port="";return transport.fetch(new Request(u,r),e,c)}}`);
+  await writeFile(entry, `import {currentRoute,searchServingSlot} from ${JSON.stringify(resolve("src/transport/search-serving-slot.ts"))}; import {ROUTE_KEY} from ${JSON.stringify(resolve("src/transport/search-route.ts"))};import {conditionalRouteUpdate} from ${JSON.stringify(resolve("scripts/route/route-write-fixture.ts"))};export default {async fetch(r,e,c){if(new URL(r.url).pathname==='/__control'){if(r.method==='POST'){const ok=await conditionalRouteUpdate(e.SEARCH_CONTROL,r.headers.get('If-Match'),await r.json());return Response.json({ok},{status:ok?200:409})}const x=await e.SEARCH_CONTROL.get(ROUTE_KEY);return x?new Response(x.body,{headers:{ETag:x.etag}}):new Response(null,{status:404})}return new URL(r.url).pathname==='/route'?currentRoute(e):searchServingSlot(r,e,c)}}`);
   const built = await Bun.build({ entrypoints: [entry], target: "browser", external: ["cloudflare:workers"] });
   if (!built.success) throw new Error(built.logs.join("\n"));
   const mf = new Miniflare({ r2Persist: join(directory, "r2"), workers: [
     { name: "transport", script: await built.outputs[0].text(), modules: true, compatibilityDate: "2026-10-29", r2Buckets: ["SEARCH_CONTROL"], outboundService: "origin" },
     { name: "origin", modules: true, script: `export default {fetch(r){const u=new URL(r.url);if(r.method==='POST')return Response.json({error:'auth-fixture'},{status:401});const h=new Headers({'Content-Type':'application/json'});if(u.hostname==='typeahead-slot-a.fly.dev'&&u.searchParams.get('q')!=='wrong'){h.set('X-Typeahead-Engine','tantivy');h.set('X-Typeahead-Build','b1792908655-test');h.set('X-Typeahead-Format','tantivy-0.27-f32-did-expiry-v4');h.set('X-Typeahead-Binary-Sha256',(u.searchParams.get('q')==='wrongbinary'?'d':'c').repeat(64));h.set('X-Typeahead-Retrieval-Strategy',u.searchParams.get('q')==='wrongstrategy'?'global-merge':'per-segment')}return new Response(JSON.stringify({origin:u.origin,actors:[]}),{headers:h})}}` },
   ] });
-  const base = "https://typeahead-search-transport.n8-3e9.workers.dev";
+  const base = "https://slot-fixture.test";
   const retired = { origin: "https://typeahead-startup-20261024.fly.dev", build_id: "b1792908655-test", source_watermark: 1792908650, machine_id: "8e3d79b70dd748", volume_id: "vol_fixture", legacy_build_id: "b1792908655-legacy" };
   const candidate = { engine: "tantivy", origin: "https://typeahead-slot-a.fly.dev", build_id: "b1792908655-test", format: "tantivy-0.27-f32-did-expiry-v4", admission_sha256: "a".repeat(64), binary_sha256: "c".repeat(64), retrieval_strategy: "per-segment" };
   const slotB = { ...candidate, origin: "https://typeahead-slot-b.fly.dev", admission_sha256: "e".repeat(64) };
@@ -39,8 +39,6 @@ test("a route write is conditional, and the transport follows the record through
     const search = await mf.dispatchFetch(`${base}/search?q=a`); expect(search.status).toBe(200); expect(search.headers.get("X-Typeahead-Engine")).toBe("tantivy"); expect(await search.json()).toMatchObject({ origin: candidate.origin });
     const mismatch = await mf.dispatchFetch(`${base}/search?q=wrong`); expect(mismatch.status).toBe(503); expect(await mismatch.json()).toEqual({ error: "SearchBackendIdentityMismatch" });
     for(const q of ["wrongbinary","wrongstrategy"]) {const bad=await mf.dispatchFetch(`${base}/search?q=${q}`);expect(bad.status).toBe(503);expect(await bad.json()).toEqual({error:"SearchBackendIdentityMismatch"});}
-    expect((await mf.dispatchFetch(`${base}/admin/refresh`, { method: "POST", body: "{}" })).status).toBe(404);
-    expect((await mf.dispatchFetch(`${base}/debug/index`)).status).toBe(404);
     await bucket.put("control/search-routing.json", JSON.stringify({ ...promoted.value, previous: slotB, native_rollback: retired }));
     const anchored = await control();
     expect(await (await mf.dispatchFetch(`${base}/route`)).json()).toEqual(candidate);

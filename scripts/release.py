@@ -48,10 +48,8 @@ class Worker:
     recipe: str
 
 
-# Deploy order: the transport and the renderer go before the public Worker
-# that binds them.
+# Deploy order: the renderer goes before the public Worker that binds it.
 WORKERS = (
-    Worker('typeahead-search-transport', 'transport', 'deploy-search-transport'),
     Worker('typeahead-image-renderer', 'renderer', 'deploy-image-renderer'),
     Worker('typeahead-eval-collector', 'collector', 'deploy-eval-collector'),
     Worker('typeahead', None, 'deploy-worker'),
@@ -148,7 +146,8 @@ def released_digests(root: Path, previous: str | None) -> dict[str, str]:
         if match is None or match[1] in digests:
             raise Refused(f'invalid Worker build digests on release tag {previous}')
         digests[match[1]] = match[2]
-    if set(digests) != {worker.name for worker in WORKERS}:
+    # a tag from before a Worker was retired still names it
+    if not {worker.name for worker in WORKERS} <= set(digests):
         raise Refused(f'incomplete Worker build digests on release tag {previous}')
     return digests
 

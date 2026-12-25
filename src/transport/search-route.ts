@@ -39,12 +39,6 @@ export function responseMatchesRoute(route: SearchRoute, response: Response): bo
   );
 }
 
-export function allowedRoute(request: Request) {
-  const path = new URL(request.url).pathname;
-  return request.method === "GET"
-    && ["/search", "/health", "/ready", "/index/status", "/debug/search", "/actors", "/corpus", "/route"].includes(path);
-}
-
 /** How long a route may be used to start a fetch early. The fetch's answer is
  *  only used once the route has been validated within the last second, so an
  *  old hint can cost a discarded request, never a wrong answer. A location

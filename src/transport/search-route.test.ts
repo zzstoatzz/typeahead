@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { allowedRoute, parseRoute, routeIdentity, responseMatchesRoute } from "./search-route";
+import { parseRoute, routeIdentity, responseMatchesRoute } from "./search-route";
 
 test("routing records accept only store slot targets and ignore retired envelope fields", () => {
   const current = { engine: "tantivy", origin: "https://typeahead-slot-b.fly.dev", build_id: "b1793463173-cp-fixture", format: "tantivy-0.27-f32-did-expiry-v4", admission_sha256: "a".repeat(64), binary_sha256: "c".repeat(64), retrieval_strategy: "global-merge" } as const;
@@ -64,14 +64,4 @@ test("either store slot is routable, and the record's previous never changes the
   expect(routeIdentity(parseRoute({ version: 1, current: slotA }))).toBe(routeIdentity(serving));
   expect(routeIdentity(parseRoute({ version: 1, current: slotB, previous: slotA }))).not.toBe(routeIdentity(serving));
   expect(() => parseRoute({ version: 1, current: managed, previous: slotA })).toThrow();
-});
-
-test("router exposes only backend read paths", () => {
-  const base = "https://typeahead-search-transport.n8-3e9.workers.dev";
-  for (const path of ["/search", "/ready", "/health", "/index/status", "/debug/search", "/actors", "/corpus", "/route"]) {
-    expect(allowedRoute(new Request(base + path))).toBe(true);
-  }
-  for (const [path, method] of [["/admin/refresh", "POST"], ["/admin/refresh", "GET"], ["/search", "POST"], ["/actors", "POST"], ["/admin/corpus", "POST"], ["/admin/delete", "POST"], ["/debug/index", "GET"], ["/other", "GET"]]) {
-    expect(allowedRoute(new Request(base + path, { method }))).toBe(false);
-  }
 });

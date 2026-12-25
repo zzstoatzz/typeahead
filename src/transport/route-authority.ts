@@ -2,8 +2,8 @@ import type { SearchTransportEnv } from "./search-transport-env";
 import { DurableObject } from "cloudflare:workers";
 import { REFRESH_EVERY_MS, RouteCache, type ValidatedRoute } from "./route-cache";
 
-/** One instance, created by the transport so it sits near it and R2 in eastern North
- *  America. It serves the routing record from memory and re-reads R2 every
+/** One instance, in eastern North America near R2 and the slots, where it was
+ *  first created. It serves the routing record from memory and re-reads R2 every
  *  REFRESH_EVERY_MS while searches arrive, then goes idle. */
 export class RouteAuthority extends DurableObject<SearchTransportEnv> {
   private readonly cache = new RouteCache(this.env.SEARCH_CONTROL);
