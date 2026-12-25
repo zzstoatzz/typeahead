@@ -1,6 +1,6 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { currentRoute, readServingSlot } from "./search-serving-slot";
-import type { RouteBucket } from "./search-route";
+import { readRoute, type RouteBucket } from "./search-route";
 import type { SearchTransportEnv } from "./search-transport-env";
 
 const slot = { engine: "tantivy", origin: "https://typeahead-slot-b.fly.dev", build_id: "b1792908655-fixture", format: "tantivy-0.27-f32-did-expiry-v4", admission_sha256: "a".repeat(64), binary_sha256: "c".repeat(64), retrieval_strategy: "global-merge" };
@@ -19,8 +19,10 @@ const answering = (answer: (url: string, init?: RequestInit) => Promise<Response
 };
 
 test("a read gives up at its deadline while the route cannot be read, and says so when it is missing", async () => {
-  // Test files share the module, and it remembers a route for a second: let one from an earlier file lapse.
-  await Bun.sleep(1000);
+  // Test files share the module and some run under a future clock, so it may still remember a route. Replace it with a lapsed one.
+  setSystemTime(Date.now() - 5000);
+  await readRoute(fresh.SEARCH_CONTROL, false);
+  setSystemTime();
   const started = Date.now();
   await expect(readServingSlot("/actors?actor=a", env(never), AbortSignal.timeout(100))).rejects.toThrow();
   expect(Date.now() - started).toBeLessThan(1000);
