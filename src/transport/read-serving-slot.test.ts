@@ -18,8 +18,9 @@ const answering = (answer: (url: string, init?: RequestInit) => Promise<Response
   globalThis.fetch = Object.assign((url: RequestInfo | URL, init?: RequestInit) => answer(String(url), init), { preconnect: realFetch.preconnect });
 };
 
-// First, before any test leaves a route remembered in the module.
 test("a read gives up at its deadline while the route cannot be read, and says so when it is missing", async () => {
+  // Test files share the module, and it remembers a route for a second: let one from an earlier file lapse.
+  await Bun.sleep(1000);
   const started = Date.now();
   await expect(readServingSlot("/actors?actor=a", env(never), AbortSignal.timeout(100))).rejects.toThrow();
   expect(Date.now() - started).toBeLessThan(1000);
