@@ -7,8 +7,8 @@ parts; read it first.
 
 | part | where | name |
 | --- | --- | --- |
-| public Worker | Cloudflare | `typeahead`, at `typeahead.waow.tech` |
-| search transport | Cloudflare | `typeahead-search-transport`, which hosts the `RouteAuthority` object: the fresh copy of the route record |
+| public Worker | Cloudflare | `typeahead`, at `typeahead.waow.tech`; hosts the `RouteAuthority` object, the fresh copy of the route record |
+| search transport | Cloudflare | `typeahead-search-transport`, which nothing uses any more and is about to be deleted |
 | image renderer | Cloudflare | `typeahead-image-renderer`, no public route |
 | route record | R2 | `control/search-routing.json` in the `typeahead-index` bucket |
 | control database | D1 | `typeahead-control` |
@@ -636,9 +636,12 @@ new slot's origin has to be deployed there before a record can name it. The
 transport's `RouteAuthority` checks the record against its own copy of the
 list, so deploy both, the transport first, as `just release` does.
 
-The transport hosts the `RouteAuthority` object, which keeps the fresh copy of
-the route record. The public Worker calls that same object. Deleting or
-renaming the transport Worker would delete it.
+The public Worker hosts the `RouteAuthority` object, which keeps the fresh copy
+of the route record. It moved here from the transport Worker with a Cloudflare
+transfer, so the public Worker can't be rolled back to a version from before
+that: undo a change with a new commit that keeps the class and its `exports`
+entry. Each release restarts the object, and searches read the record from R2
+until it answers again.
 
 The public Worker's settings are in `cloudflare.config.ts`. Profiles, the
 reputation page and the account counts on `/stats` are read from the serving
