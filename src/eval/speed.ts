@@ -138,6 +138,8 @@ export function speedSummary(samples: readonly SpeedSample[], providers: readonl
   const matched = [...grouped.values()].filter(rows => rows.length === providers.length && rows.every(usable));
   return {
     questions: matched.length, excluded: grouped.size - matched.length,
+    /** The timings behind the figures, so a chart shows exactly what was counted. */
+    samples: matched.flat(),
     providers: providers.map(provider => {
       const rows = matched.flatMap(group => group.filter(s => s.provider === provider));
       const asks = Array.from({ length: ASKS }, (_, i) => {

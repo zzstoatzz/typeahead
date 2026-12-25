@@ -105,7 +105,7 @@ test("/eval reads only saved observations, and both eval routes count as pages",
   const c = ctx();
   const page = await worker.fetch(new Request("https://typeahead.waow.tech/eval"), env, c.ctx);
   expect(page.status).toBe(200);
-  expect(await page.text()).toContain("no sample collected yet");
+  expect(await page.text()).toContain("No sample collected yet");
   const data = await worker.fetch(new Request("https://typeahead.waow.tech/eval/data.json"), env, c.ctx);
   expect(await data.json()).toBeNull();
   await Promise.all(c.tasks);

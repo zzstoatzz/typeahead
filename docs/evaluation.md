@@ -1,12 +1,18 @@
 # Actor-search evaluation
 
-`/eval` compares typeahead, Bluesky and Tern. The first view is a weighted benchmark
-score, with dimensions, raw metrics and the test set available as drill-downs.
-The website reads saved snapshots; it never starts collection.
-The score's “method” disclosure explains the sample, timing, current normalized
-weights, field denominators and collection policy. It uses the compact method
-pattern from relay-eval and Typeahead's shared theme; Tern uses amber, distinct
-from Bluesky's blue, throughout the score, query charts and timing comparison.
+`/eval` compares typeahead, Bluesky and Tern. The website reads saved snapshots;
+it never starts collection.
+
+The page is one column of open sections, in the order a reader asks. The headline
+and the line under it are written from the selected run's own figures: who answers
+fastest, where typeahead comes, and which part of the score separates the services.
+Then come the scores, every timing as a dot on one scale, agreement with the other
+two, the first account each service returned for every test query, the profile
+details that come with an account, typeahead's own time, the editable weights and the
+method. Long tables sit behind a disclosure, and `?view=` opens one of them. The
+charts are server-rendered HTML and need no script; the script adds the readout
+under a pointer, and the tables hold the same values. Typeahead is teal, Bluesky blue
+and Tern amber throughout.
 
 Initially deployed unlisted on 2026-11-16 at [typeahead.waow.tech/eval](https://typeahead.waow.tech/eval)
 from commit `2e41970`, Worker version `aaf2ce60-05f9-4e56-97b6-9397d0f6d89c`.
@@ -200,11 +206,10 @@ use the same idempotent path.
 
 ## Where time goes
 
-The collapsed timing disclosure preserves the main score view. Open
-`/eval?view=timing#timing` for a duration breakdown, then select an individual
+`/eval#timing` shows a duration breakdown. Select an individual
 request or the whole-run arithmetic mean. The outer stack partitions elapsed
 time into outside-Worker, cache lookup, backend round trip, remaining Worker
-time and unattributed time. Bluesky's total uses the same scale. Nested
+time and unattributed time. Nested
 transport and engine intervals overlap and are shown separately, with their
 own coverage counts. Missing measurements are unknown, not zero. This view
 does not change scores or the immutable observations.
@@ -252,8 +257,7 @@ silently redistributing weight. All-zero weights also produce no score.
 This is an explicitly weighted service benchmark, not a relevance score.
 Agreement with the other services is measured separately, below; extra returned
 accounts and profile decoration do not earn points. Score definitions are versioned independently from raw reports; changing
-weights requires no recollection. Query filters affect only the test-set
-inspection, so narrowing a drill-down does not change the headline score.
+weights requires no recollection.
 
 ## Relevance
 

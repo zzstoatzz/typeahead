@@ -1,21 +1,17 @@
 import type { RunEntry } from "../eval/archive";
 import { HISTORY_QUERIES, type Report } from "../eval/model";
-import { RELEVANCE_VERSION, agreementPoints, relevance, relevancePoints, type Agreement } from "../eval/relevance";
+import { RELEVANCE_VERSION, agreementPoints, relevance, relevancePoints } from "../eval/relevance";
+import { amount, day, lineChart, swatch } from "./eval-charts";
 
-const whole = (value: number | null | undefined, suffix = "") => value === null || value === undefined ? "—" : `${Math.round(value)}${suffix}`;
+const whole = (value: number | null | undefined, suffix = "") => amount(value, suffix, 0);
 const LINES = [
-  { key: "bluesky", name: "vs Bluesky", className: "bluesky" },
-  { key: "tern", name: "vs Tern", className: "tern" },
-  { key: "between", name: "Tern vs Bluesky", className: "between" },
+  { key: "bluesky", name: "with Bluesky", className: "bluesky" },
+  { key: "tern", name: "with Tern", className: "tern" },
+  { key: "between", name: "each other", className: "between" },
 ] as const;
-
-export const EVAL_RELEVANCE_CSS = `
-  #relevance h2{margin-top:20px}.relevance-plot{display:grid;grid-template-columns:auto 1fr;gap:6px 10px;margin:16px 0 8px;font-size:.7rem;color:var(--muted)}.relevance-plot svg{width:100%;height:160px;overflow:visible}.relevance-scale{display:flex;flex-direction:column;justify-content:space-between;text-align:right;margin:-.6em 0}.relevance-days{grid-column:2;display:flex;justify-content:space-between}.relevance-grid{stroke:var(--line);vector-effect:non-scaling-stroke}
-  .relevance-line{vector-effect:non-scaling-stroke;fill:none;stroke-width:2;stroke-linejoin:round}.relevance-line.bluesky{stroke:var(--blue)}.relevance-line.tern{stroke:var(--tern-color)}.relevance-line.between{stroke:var(--muted);stroke-dasharray:4 4}
-  .relevance-key{display:flex;gap:8px 20px;flex-wrap:wrap;font-size:.75rem;margin-top:16px}.relevance-key .between-text{color:var(--muted)}.relevance-key i{display:inline-block;width:18px;border-top:2px solid currentColor;margin-right:6px;vertical-align:middle}.relevance-key .between-text i{border-top-style:dashed}
-  .relevance-runs summary{min-height:44px;padding:12px 0;font-size:.75rem;color:var(--muted)}
-  @media(max-width:600px){#relevance .table-scroll table{min-width:0}#relevance th,#relevance td{padding:8px 4px}}
-`;
+const HEADS = {
+  bluesky: `${swatch("bluesky")}us and Bluesky`, tern: `${swatch("tern")}us and Tern`, between: `${swatch("between")}Tern and Bluesky`,
+};
 
 /** Runs that answered every query of the first test set, oldest first. */
 function comparable(runs: RunEntry[]) {
@@ -24,38 +20,28 @@ function comparable(runs: RunEntry[]) {
     .sort((a, b) => a.startedAt - b.startedAt);
 }
 
-function history(runs: RunEntry[]): string {
+function history(runs: RunEntry[], open: boolean): string {
   const rows = comparable(runs);
   if (rows.length < 2) return "";
-  const first = rows[0].startedAt, span = Math.max(1, rows[rows.length - 1].startedAt - first);
-  const day = (at: number) => new Date(at).toISOString().slice(0, 10);
-  const lines = LINES.map(line => ({ ...line, points: rows.flatMap(row => {
-    const points = agreementPoints(row.saved[line.key]);
-    return points === null ? [] : [{ at: row.startedAt, points }];
-  }) }));
-  const values = lines.flatMap(l => l.points.map(p => p.points));
-  const low = Math.max(0, Math.floor(Math.min(...values) / 10) * 10 - 10), high = Math.min(100, low + Math.max(20, Math.ceil((Math.max(...values) - low) / 20) * 20));
-  const x = (at: number) => 100 * (at - first) / span;
-  const y = (points: number) => 100 * (high - points) / (high - low);
-  return `<h2>across runs</h2><div class="relevance-key">${LINES.map(l => `<span class="${l.className}-text"><i aria-hidden="true"></i>${l.name}</span>`).join("")}</div>
-  <div class="relevance-plot"><div class="relevance-scale" aria-hidden="true"><span>${high}</span><span>${(high + low) / 2}</span><span>${low}</span></div>
-  <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="agreement points across ${rows.length} runs, from ${day(first)} to ${day(first + span)}; the table below has every value">
-    ${[0, 50, 100].map(v => `<line class="relevance-grid" x1="0" x2="100" y1="${v}" y2="${v}"/>`).join("")}
-    ${lines.map(l => `<polyline class="relevance-line ${l.className}" points="${l.points.map(p => `${x(p.at).toFixed(2)},${y(p.points).toFixed(2)}`).join(" ")}"/>`).join("")}
-  </svg><div class="relevance-days" aria-hidden="true"><span>${day(first)}</span><span>${day(first + span)}</span></div></div>
-  <details class="relevance-runs"><summary>every run · the ${HISTORY_QUERIES.length} queries they all asked</summary><div class="table-scroll"><table><thead><tr><th>run</th><th>relevance</th>${LINES.map(l => `<th>${l.name}</th>`).join("")}</tr></thead><tbody>${[...rows].reverse().map(row => `<tr><th scope="row"><a href="/eval?run=${encodeURIComponent(row.run)}&amp;view=relevance#relevance">${day(row.startedAt)}</a></th><td>${whole(relevancePoints(row.saved))}</td>${LINES.map(l => `<td>${whole(agreementPoints(row.saved[l.key]))}</td>`).join("")}</tr>`).join("")}</tbody></table></div></details>`;
+  const at = rows.map(row => row.startedAt);
+  const lines = LINES.map(line => ({ name: line.name, className: line.className, values: rows.map(row => agreementPoints(row.saved[line.key])) }));
+  const low = Math.max(0, Math.floor(Math.min(...lines.flatMap(l => l.values.flatMap(v => v === null ? [] : [v]))) / 10) * 10 - 10);
+  return `<h3>Agreement over ${rows.length} runs <span>out of 100${low ? `, scale starts at ${low}` : ""}</span></h3>
+  ${lineChart({ at, lines, low, label: `Agreement points across ${rows.length} runs, ${day(at[0])} to ${day(at[at.length - 1])}. The table below has every value.` })}
+  <details${open ? " open" : ""}><summary>Every run</summary><div class="scroll"><table><thead><tr><th scope="col">Run</th><th scope="col">Overall</th>${LINES.map(l => `<th scope="col">${HEADS[l.key]}</th>`).join("")}</tr></thead><tbody>${[...rows].reverse().map(row => `<tr><th scope="row"><a href="/eval?run=${encodeURIComponent(row.run)}&amp;view=relevance#relevance">${day(row.startedAt)}</a></th><td>${whole(relevancePoints(row.saved))}</td>${LINES.map(l => `<td>${whole(agreementPoints(row.saved[l.key]))}</td>`).join("")}</tr>`).join("")}</tbody></table></div></details>`;
 }
 
 export function evalRelevance(report: Report, runs: RunEntry[], open: boolean): string {
   const current = relevance(report.observations);
   const points = relevancePoints(current);
-  const columns: (Agreement | null)[] = [current.bluesky, current.tern, current.between];
-  const asked = Math.max(0, ...columns.map(c => c?.queries ?? 0));
-  return `<details class="drill" id="relevance"${open ? " open" : ""}><summary>relevance <span class="hint">${points === null ? "needs answers from both services" : `${whole(points)} / 100 agreement with Bluesky and Tern`}</span></summary><div class="drill-content">
-  <div class="table-scroll"><table><thead><tr><th>${asked} ${asked === 1 ? "query" : "queries"}</th>${LINES.map(l => `<th class="${l.className}-text">${l.name}</th>`).join("")}</tr></thead><tbody>
-  <tr><th scope="row">their accounts in the answer</th>${columns.map(c => `<td>${whole(c?.overlap, "%")}</td>`).join("")}</tr>
-  <tr><th scope="row">their first in the top 3</th>${columns.map(c => `<td>${whole(c?.first, "%")}</td>`).join("")}</tr>
-  <tr><th scope="row">points, the mean of both</th>${columns.map(c => `<td>${whole(agreementPoints(c))}</td>`).join("")}</tr></tbody></table></div>
-  <div class="rules"><p>Relevance is the mean of the first two columns and is not part of the score. The last column is how far the two agree with each other.</p></div>
-  ${history(runs)}</div></details>`;
+  const columns = LINES.flatMap(l => { const value = current[l.key]; return value ? [{ ...l, value }] : []; });
+  const measures = [
+    { label: "Accounts in common", pick: "overlap" },
+    { label: "Their first is in the top 3", pick: "first" },
+  ] as const;
+  return `<section id="relevance"><div class="lead"><h2>Finding the same people</h2>
+    <p>${points === null ? "An overall figure needs answers from both Bluesky and Tern." : `typeahead’s answers agree with the other two ${whole(points)} out of 100.`} This is agreement, not who is right, and it isn’t in the score.</p>
+    ${current.between ? `<p class="note">Bluesky and Tern agree with each other ${whole(agreementPoints(current.between))} out of 100, so 100 isn’t the target.</p>` : ""}</div>
+    <div><div class="pairs">${measures.map(m => `<div><h3>${m.label}</h3>${columns.map(c => `<div class="meter"><span>${HEADS[c.key]}</span><b>${whole(c.value[m.pick], "%")}</b><i class="${c.className}"><i style="width:${c.value[m.pick]}%"></i></i></div>`).join("")}</div>`).join("")}</div>
+    ${history(runs, open)}</div></section>`;
 }
