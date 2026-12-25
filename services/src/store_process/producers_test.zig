@@ -22,7 +22,7 @@ const alice = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
 const bob = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
 
 fn didOf(arena: std.mem.Allocator, n: usize) ![]const u8 {
-    return std.fmt.allocPrint(arena, "did:plc:{d:0>24}", .{n});
+    return arena.print("did:plc:{d:0>24}", .{n});
 }
 
 fn post(seq: i64, did: []const u8) zat.FirehoseEvent {

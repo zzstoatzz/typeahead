@@ -30,7 +30,7 @@ pub fn main(init: std.process.Init) !void {
     var random_bytes: [8]u8 = undefined;
     init.io.random(&random_bytes);
     var name_buf: [64]u8 = undefined;
-    const scratch = try std.fmt.bufPrint(&name_buf, ".zig-cache/tmp/store-process-{x}", .{std.mem.readInt(u64, &random_bytes, .little)});
+    const scratch = try std.mem.print(&name_buf, ".zig-cache/tmp/store-process-{x}", .{std.mem.readInt(u64, &random_bytes, .little)});
     const cwd = Io.Dir.cwd();
     try cwd.createDirPath(init.io, scratch);
     defer cwd.deleteTree(init.io, scratch) catch {};
@@ -46,7 +46,7 @@ pub fn main(init: std.process.Init) !void {
 
 fn mark(io: Io, comptime fmt: []const u8, args: anytype) void {
     var buf: [48]u8 = undefined;
-    const line = std.fmt.bufPrint(&buf, fmt ++ "\n", args) catch unreachable;
+    const line = std.mem.print(&buf, fmt ++ "\n", args) catch unreachable;
     Io.File.stdout().writeStreamingAll(io, line) catch std.process.exit(3);
 }
 
@@ -150,7 +150,7 @@ const Parent = struct {
     fn killRound(self: Parent, path: []const u8, target: Target, occurrence: u32, delay_us: u32, started_after: u64) !Round {
         var seed_buf: [24]u8 = undefined;
         var child = try std.process.spawn(self.io, .{
-            .argv = &.{ self.self_path, "kill-child", path, try std.fmt.bufPrint(&seed_buf, "{d}", .{self.seed}) },
+            .argv = &.{ self.self_path, "kill-child", path, try std.mem.print(&seed_buf, "{d}", .{self.seed}) },
             .stdout = .pipe,
         });
         const pipe = child.stdout.?;
@@ -169,7 +169,7 @@ const Parent = struct {
             if (got == 0) break;
             held += got;
             var start: usize = 0;
-            while (std.mem.indexOfScalarPos(u8, buf[0..held], start, '\n')) |end| : (start = end + 1) {
+            while (std.mem.findScalarPos(u8, buf[0..held], start, '\n')) |end| : (start = end + 1) {
                 const line = buf[start..end];
                 lines += 1;
                 const entered: ?Target = switch (line[0]) {
@@ -221,7 +221,7 @@ const Parent = struct {
                     killed = true;
                 }
             }
-            std.mem.copyForwards(u8, &buf, buf[start..held]);
+            @memmove(buf[0 .. held - start], buf[start..held]);
             held -= start;
         }
         const term = try child.wait(self.io);
@@ -231,7 +231,7 @@ const Parent = struct {
 
     fn killTest(self: Parent, entropy: u64) !void {
         var path_buf: [128]u8 = undefined;
-        const path = try std.fmt.bufPrint(&path_buf, "{s}/kill", .{self.scratch});
+        const path = try std.mem.print(&path_buf, "{s}/kill", .{self.scratch});
         var prng: std.Random.DefaultPrng = .init(entropy);
         const random = prng.random();
         var model: Model = .init(self.gpa);
@@ -306,7 +306,7 @@ const Parent = struct {
         const preload = 10;
         const written = 160;
         var path_buf: [128]u8 = undefined;
-        const path = try std.fmt.bufPrint(&path_buf, "{s}/read", .{self.scratch});
+        const path = try std.mem.print(&path_buf, "{s}/read", .{self.scratch});
         var model: Model = .init(self.gpa);
         defer model.deinit();
         model.flagged = workload.flagged;
@@ -324,7 +324,7 @@ const Parent = struct {
                 var changes: std.ArrayList(@import("change.zig").Change) = .empty;
                 for (at..@min(at + 250, universe)) |index| {
                     const did = try workload.didOf(arena.allocator(), index);
-                    try changes.append(arena.allocator(), .{ .profile = .{ .did = did, .handle = try std.fmt.allocPrint(arena.allocator(), "seed{d}.example.test", .{index % 700}) } });
+                    try changes.append(arena.allocator(), .{ .profile = .{ .did = did, .handle = try arena.allocator().print("seed{d}.example.test", .{index % 700}) } });
                 }
                 try harness.applyStep(store, &model, .{ .now = workload.base_time, .changes = changes.items, .cursors = &.{} }, &tally);
             }
@@ -338,8 +338,8 @@ const Parent = struct {
         var number_bufs: [3][24]u8 = undefined;
         var child = try std.process.spawn(self.io, .{
             .argv = &.{
-                self.self_path,                                             "write-child",                                             path,
-                try std.fmt.bufPrint(&number_bufs[0], "{d}", .{self.seed}), try std.fmt.bufPrint(&number_bufs[1], "{d}", .{universe}), try std.fmt.bufPrint(&number_bufs[2], "{d}", .{written}),
+                self.self_path,                                          "write-child",                                          path,
+                try std.mem.print(&number_bufs[0], "{d}", .{self.seed}), try std.mem.print(&number_bufs[1], "{d}", .{universe}), try std.mem.print(&number_bufs[2], "{d}", .{written}),
             },
             .stdout = .pipe,
         });

@@ -33,7 +33,7 @@ pub fn domainBlocked(handle: []const u8, domains: *const Domains) bool {
     var at: usize = 0;
     while (true) {
         if (domains.contains(lower[at..])) return true;
-        at = 1 + (std.mem.indexOfScalarPos(u8, lower, at, '.') orelse return false);
+        at = 1 + (std.mem.findScalarPos(u8, lower, at, '.') orelse return false);
     }
 }
 

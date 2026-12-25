@@ -672,7 +672,7 @@ pub fn queryValues(arena: Allocator, query: []const u8, name: []const u8) ![]con
     var out: std.ArrayList([]const u8) = .empty;
     var pairs = std.mem.splitScalar(u8, query, '&');
     while (pairs.next()) |pair| {
-        const eq = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
+        const eq = std.mem.findScalar(u8, pair, '=') orelse continue;
         if (!std.mem.eql(u8, pair[0..eq], name)) continue;
         const raw = try arena.dupe(u8, pair[eq + 1 ..]);
         for (raw) |*c| if (c.* == '+') {
@@ -740,7 +740,7 @@ fn unread(arena: Allocator, err: anyerror) !Response {
 
 /// Answer one request. `target` is the request target with its query.
 pub fn respond(ctx: *const Context, arena: Allocator, method: std.http.Method, target: []const u8, authorization: ?[]const u8) !Response {
-    const split = std.mem.indexOfScalar(u8, target, '?');
+    const split = std.mem.findScalar(u8, target, '?');
     const path = if (split) |at| target[0..at] else target;
     const query = if (split) |at| target[at + 1 ..] else "";
 

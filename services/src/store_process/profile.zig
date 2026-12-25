@@ -87,7 +87,7 @@ fn truthy(value: Value) bool {
 }
 
 fn percentDecoded(arena: Allocator, raw: []const u8) ![]const u8 {
-    if (std.mem.indexOfScalar(u8, raw, '%') == null) return raw;
+    if (std.mem.findScalar(u8, raw, '%') == null) return raw;
     const out = try arena.alloc(u8, raw.len);
     var len: usize = 0;
     var at: usize = 0;
@@ -110,18 +110,18 @@ fn percentDecoded(arena: Allocator, raw: []const u8) ![]const u8 {
 /// yields nothing.
 pub fn blobCid(arena: Allocator, value: []const u8) ![]const u8 {
     if (value.len == 0) return "";
-    if (std.mem.indexOfScalar(u8, value, '/') == null) return value;
+    if (std.mem.findScalar(u8, value, '/') == null) return value;
     var from: usize = 0;
-    while (std.mem.indexOfPos(u8, value, from, "cid=")) |at| : (from = at + 1) {
+    while (std.mem.findPos(u8, value, from, "cid=")) |at| : (from = at + 1) {
         if (at == 0 or (value[at - 1] != '?' and value[at - 1] != '&')) continue;
         const start = at + "cid=".len;
-        const end = std.mem.indexOfScalarPos(u8, value, start, '&') orelse value.len;
+        const end = std.mem.findScalarPos(u8, value, start, '&') orelse value.len;
         if (end == start) continue;
         return percentDecoded(arena, value[start..end]);
     }
-    const segment = value[std.mem.lastIndexOfScalar(u8, value, '/').? + 1 ..];
+    const segment = value[std.mem.findScalarLast(u8, value, '/').? + 1 ..];
     if (segment.len == 0) return "";
-    if (std.mem.lastIndexOfScalar(u8, segment, '@')) |at| {
+    if (std.mem.findScalarLast(u8, segment, '@')) |at| {
         const suffix = segment[at + 1 ..];
         const lower = for (suffix) |c| {
             if (c < 'a' or c > 'z') break false;
@@ -143,7 +143,7 @@ fn writeString(out: *std.ArrayList(u8), arena: Allocator, s: []const u8) !void {
         '\t' => try out.appendSlice(arena, "\\t"),
         else => if (c < 0x20) {
             var buf: [6]u8 = undefined;
-            try out.appendSlice(arena, std.fmt.bufPrint(&buf, "\\u{x:0>4}", .{c}) catch unreachable);
+            try out.appendSlice(arena, std.mem.print(&buf, "\\u{x:0>4}", .{c}) catch unreachable);
         } else try out.append(arena, c),
     };
     try out.append(arena, '"');
@@ -158,11 +158,11 @@ fn stringify(out: *std.ArrayList(u8), arena: Allocator, value: Value) !void {
         .bool => |b| try out.appendSlice(arena, if (b) "true" else "false"),
         .integer => |i| {
             var buf: [24]u8 = undefined;
-            try out.appendSlice(arena, std.fmt.bufPrint(&buf, "{d}", .{i}) catch unreachable);
+            try out.appendSlice(arena, std.mem.print(&buf, "{d}", .{i}) catch unreachable);
         },
         .float => |f| {
             var buf: [40]u8 = undefined;
-            try out.appendSlice(arena, if (std.math.isFinite(f)) std.fmt.bufPrint(&buf, "{d}", .{f}) catch unreachable else "null");
+            try out.appendSlice(arena, if (std.math.isFinite(f)) std.mem.print(&buf, "{d}", .{f}) catch unreachable else "null");
         },
         .number_string => |s| try out.appendSlice(arena, s),
         .string => |s| try writeString(out, arena, s),

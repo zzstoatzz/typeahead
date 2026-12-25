@@ -29,7 +29,7 @@ test "bodiless POST gets 411 and a closed connection" {
     var request = try server.receiveHead();
     try testing.expect(rejectUnframedBody(&request));
     try testing.expect(std.mem.startsWith(u8, w.buffered(), "HTTP/1.1 411 "));
-    try testing.expect(std.mem.indexOf(u8, w.buffered(), "connection: close") != null);
+    try testing.expect(std.mem.find(u8, w.buffered(), "connection: close") != null);
 }
 
 test "framed and bodiless-by-method requests pass through untouched" {

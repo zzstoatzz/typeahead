@@ -233,7 +233,7 @@ test "a block that changes while its sweep is under way starts the sweep over" {
 
 fn fill(f: *Fixture, first: usize, count: usize) !void {
     for (first..first + count) |n| {
-        const did = try std.fmt.allocPrint(f.arena.allocator(), "did:plc:n{d:0>4}", .{n});
+        const did = try f.arena.allocator().print("did:plc:n{d:0>4}", .{n});
         _ = try f.commit(&.{.{ .observe = .{ .did = did } }}, null);
     }
 }
@@ -327,7 +327,7 @@ fn seedOldScores(f: *Fixture) !void {
     var seeds: std.ArrayList(store_mod.Change) = .empty;
     const a = f.arena.allocator();
     for (rescore_dids, 0..) |did, i| {
-        try seeds.append(a, .{ .profile = .{ .did = did, .handle = try std.fmt.allocPrint(a, "a{d}.test", .{i}) } });
+        try seeds.append(a, .{ .profile = .{ .did = did, .handle = try a.print("a{d}.test", .{i}) } });
         try seeds.append(a, .{ .enrichment = .{ .did = did, .source = .bsky, .created_at = rescore_created, .followers_count = 1000 * (i + 1), .follows_count = 10, .posts_count = 50_000, .quality_score = if (i == 4) 0 else 999 } });
     }
     _ = try f.commit(seeds.items, .{ .bridge = 1 });

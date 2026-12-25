@@ -31,17 +31,17 @@ pub const Candidate = struct {
 
 fn avatarCid(stored: []const u8) []const u8 {
     if (stored.len == 0) return "";
-    if (mem.indexOf(u8, stored, "/") == null) return stored; // bare CID
-    if (mem.indexOf(u8, stored, "cid=")) |i| {
+    if (mem.find(u8, stored, "/") == null) return stored; // bare CID
+    if (mem.find(u8, stored, "cid=")) |i| {
         const start = i + 4;
-        const end = mem.indexOfScalarPos(u8, stored, start, '&') orelse stored.len;
+        const end = mem.findScalarPos(u8, stored, start, '&') orelse stored.len;
         return stored[start..end];
     }
     // CDN-style: last path segment, minus @format suffix
-    const last_slash = mem.lastIndexOfScalar(u8, stored, '/') orelse return "";
+    const last_slash = mem.findScalarLast(u8, stored, '/') orelse return "";
     var seg = stored[last_slash + 1 ..];
-    if (mem.indexOfScalar(u8, seg, '@')) |at| seg = seg[0..at];
-    if (seg.len == 0 or mem.indexOfScalar(u8, seg, '?') != null) return "";
+    if (mem.findScalar(u8, seg, '@')) |at| seg = seg[0..at];
+    if (seg.len == 0 or mem.findScalar(u8, seg, '?') != null) return "";
     return seg;
 }
 
@@ -74,14 +74,14 @@ pub fn writeActor(jw: anytype, c: *const Candidate) !void {
             // escape it. Manual `\"...\"` printing would skip JSON escaping
             // and produce invalid output if a value ever contains " or \.
             var url_buf: [512]u8 = undefined;
-            const url = std.fmt.bufPrint(&url_buf, "https://cdn.bsky.app/img/avatar/plain/{s}/{s}", .{ c.did, cid }) catch null;
+            const url = mem.print(&url_buf, "https://cdn.bsky.app/img/avatar/plain/{s}/{s}", .{ c.did, cid }) catch null;
             if (url) |u| try jw.write(u) else try jw.write(null);
 
             var fb_buf: [512]u8 = undefined;
-            const fallback: ?[]const u8 = if (mem.startsWith(u8, c.avatar_url, "https://") and mem.indexOf(u8, c.avatar_url, "cdn.bsky.app") == null)
+            const fallback: ?[]const u8 = if (mem.startsWith(u8, c.avatar_url, "https://") and mem.find(u8, c.avatar_url, "cdn.bsky.app") == null)
                 c.avatar_url
             else if (!mem.startsWith(u8, c.avatar_url, "https://") and c.pds.len > 0 and !mem.endsWith(u8, c.pds, ".bsky.network"))
-                std.fmt.bufPrint(&fb_buf, "{s}/xrpc/com.atproto.sync.getBlob?did={s}&cid={s}", .{ c.pds, c.did, cid }) catch null
+                mem.print(&fb_buf, "{s}/xrpc/com.atproto.sync.getBlob?did={s}&cid={s}", .{ c.pds, c.did, cid }) catch null
             else
                 null;
             if (fallback) |fb| {

@@ -255,7 +255,7 @@ pub const Resolver = struct {
     /// was made by: the directory answers with its CID as the ETag.
     fn plcDocument(arena: Allocator, did: zat.Did, did_resolver: *zat.DidResolver, operation: *[]const u8) !zat.DidDocument {
         const transport = &did_resolver.transport;
-        const url = try std.fmt.allocPrint(arena, "{s}/{s}", .{ did_resolver.plc_url, did.raw });
+        const url = try arena.print("{s}/{s}", .{ did_resolver.plc_url, did.raw });
         var response = try transport.fetch(.{
             .url = url,
             .max_response_size = 1024 * 1024,

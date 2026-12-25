@@ -5,7 +5,7 @@ pub fn host(input: []const u8) ?[]const u8 {
     if (std.ascii.startsWithIgnoreCase(value, "https://")) value = value[8..] else if (std.ascii.startsWithIgnoreCase(value, "http://")) value = value[7..];
     if (std.mem.endsWith(u8, value, "/")) value = value[0 .. value.len - 1];
     if (std.mem.endsWith(u8, value, ".")) value = value[0 .. value.len - 1];
-    if (value.len == 0 or value.len > 253 or std.mem.indexOfScalar(u8, value, '.') == null) return null;
+    if (value.len == 0 or value.len > 253 or std.mem.findScalar(u8, value, '.') == null) return null;
     var labels = std.mem.splitScalar(u8, value, '.');
     while (labels.next()) |label| {
         if (label.len == 0 or label.len > 63 or label[0] == '-' or label[label.len - 1] == '-') return null;
@@ -20,7 +20,7 @@ pub fn normalize(arena: std.mem.Allocator, input: []const u8) !?[]const u8 {
 }
 
 pub fn scopedKey(arena: std.mem.Allocator, key: []const u8, hostname: []const u8) ![]const u8 {
-    return std.fmt.allocPrint(arena, "{s}\x1f{s}", .{ key, hostname });
+    return arena.print("{s}\x1f{s}", .{ key, hostname });
 }
 
 pub fn matches(endpoint: []const u8, hostname: []const u8) bool {

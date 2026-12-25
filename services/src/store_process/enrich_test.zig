@@ -54,7 +54,7 @@ const World = struct {
     }
 
     fn parameter(self: *World, url: []const u8, name: []const u8) []const u8 {
-        const query = url[std.mem.indexOfScalar(u8, url, '?').? + 1 ..];
+        const query = url[std.mem.findScalar(u8, url, '?').? + 1 ..];
         var parts = std.mem.splitScalar(u8, query, '&');
         while (parts.next()) |part| {
             if (std.mem.startsWith(u8, part, name) and part.len > name.len and part[name.len] == '=') return self.decoded(part[name.len + 1 ..]);
@@ -69,7 +69,7 @@ const World = struct {
             if (self.scripted.items.len > 0) return self.scripted.orderedRemove(0);
             var body: std.ArrayList(u8) = .empty;
             body.appendSlice(self.arena, "{\"profiles\":[") catch @panic("out of memory");
-            var parts = std.mem.splitScalar(u8, url[std.mem.indexOfScalar(u8, url, '?').? + 1 ..], '&');
+            var parts = std.mem.splitScalar(u8, url[std.mem.findScalar(u8, url, '?').? + 1 ..], '&');
             var asked: usize = 0;
             var held: usize = 0;
             while (parts.next()) |part| {
@@ -89,14 +89,14 @@ const World = struct {
             const did = self.parameter(url, "actor");
             if (self.probe_status != 400) return .{ .status = self.probe_status };
             const reason = self.refusals.get(did) orelse "InvalidRequest";
-            return .{ .status = 400, .body = std.fmt.allocPrint(self.arena, "{{\"error\":\"{s}\",\"message\":\"no\"}}", .{reason}) catch @panic("out of memory") };
+            return .{ .status = 400, .body = self.arena.print("{{\"error\":\"{s}\",\"message\":\"no\"}}", .{reason}) catch @panic("out of memory") };
         }
         if (std.mem.startsWith(u8, url, blacksky ++ "/xrpc/app.bsky.actor.getProfile?")) {
             const found = self.black.get(self.parameter(url, "actor")) orelse return .{ .status = 400, .body = "{\"error\":\"InvalidRequest\"}" };
             return .{ .status = 200, .body = found };
         }
-        if (std.mem.indexOf(u8, url, "/xrpc/com.atproto.repo.getRecord?")) |at| {
-            const key = std.fmt.allocPrint(self.arena, "{s} {s} {s}", .{ url[0..at], self.parameter(url, "collection"), self.parameter(url, "repo") }) catch @panic("out of memory");
+        if (std.mem.find(u8, url, "/xrpc/com.atproto.repo.getRecord?")) |at| {
+            const key = self.arena.print("{s} {s} {s}", .{ url[0..at], self.parameter(url, "collection"), self.parameter(url, "repo") }) catch @panic("out of memory");
             const found = self.records.get(key) orelse return .{ .status = 400, .body = "{\"error\":\"RecordNotFound\"}" };
             return .{ .status = 200, .body = found };
         }
@@ -105,7 +105,7 @@ const World = struct {
 
     fn count(self: *const World, needle: []const u8) usize {
         var n: usize = 0;
-        for (self.requests.items) |request| n += @intFromBool(std.mem.indexOf(u8, request.url, needle) != null);
+        for (self.requests.items) |request| n += @intFromBool(std.mem.find(u8, request.url, needle) != null);
         return n;
     }
 };
@@ -140,20 +140,20 @@ const Rig = struct {
     }
 
     fn did(self: *Rig, n: usize) []const u8 {
-        return std.fmt.allocPrint(self.f.arena.allocator(), "did:plc:{d:0>24}", .{n}) catch @panic("out of memory");
+        return self.f.arena.allocator().print("did:plc:{d:0>24}", .{n}) catch @panic("out of memory");
     }
 
     /// An actor with a handle and a PDS, queued for refresh as a profile
     /// write queues it.
     fn seed(self: *Rig, n: usize) ![]const u8 {
         const subject = self.did(n);
-        const handle = try std.fmt.allocPrint(self.f.arena.allocator(), "user{d}.test", .{n});
+        const handle = try self.f.arena.allocator().print("user{d}.test", .{n});
         _ = try self.f.commit(&.{.{ .profile = .{ .did = subject, .handle = handle, .pds = "https://pds.test" } }}, null);
         return subject;
     }
 
     fn known(self: *Rig, subject: []const u8, rest: []const u8) !void {
-        const body = try std.fmt.allocPrint(self.f.arena.allocator(), "{{\"did\":\"{s}\"{s}{s}}}", .{ subject, if (rest.len > 0) "," else "", rest });
+        const body = try self.f.arena.allocator().print("{{\"did\":\"{s}\"{s}{s}}}", .{ subject, if (rest.len > 0) "," else "", rest });
         try self.world.bsky.put(self.f.arena.allocator(), subject, body);
     }
 
@@ -213,7 +213,7 @@ test "due entries are fetched twenty-five at a time and settled" {
     try testing.expectEqual(@as(usize, 3), rig.world.requests.items.len);
     try testing.expectEqual(@as(usize, 25), std.mem.count(u8, rig.world.requests.items[0].url, "actors="));
     try testing.expectEqual(@as(usize, 10), std.mem.count(u8, rig.world.requests.items[2].url, "actors="));
-    try testing.expect(std.mem.indexOf(u8, rig.world.requests.items[0].url, "actors=did%3Aplc%3A000000000000000000000000&actors=") != null);
+    try testing.expect(std.mem.find(u8, rig.world.requests.items[0].url, "actors=did%3Aplc%3A000000000000000000000000&actors=") != null);
     try testing.expectEqual(@as(usize, 0), try rig.queued());
 
     const actor = try rig.f.live(rig.did(7));
@@ -271,19 +271,19 @@ test "a DID the appview leaves out goes to Blacksky, then its PDS" {
     }, null);
     for ([_][]const u8{ taken_down, on_pds, tangled, nowhere, bad_pds }) |subject| try rig.world.refusals.put(a, subject, "AccountTakedown");
     try rig.world.refusals.put(a, deactivated, "AccountDeactivated");
-    const black = try std.fmt.allocPrint(a, "{{\"did\":\"{s}\",\"handle\":\"elsewhere.test\",\"displayName\":\"On Blacksky\",\"followersCount\":25800,\"followsCount\":10,\"postsCount\":900,\"labels\":[]}}", .{taken_down});
+    const black = try a.print("{{\"did\":\"{s}\",\"handle\":\"elsewhere.test\",\"displayName\":\"On Blacksky\",\"followersCount\":25800,\"followsCount\":10,\"postsCount\":900,\"labels\":[]}}", .{taken_down});
     try rig.world.black.put(a, taken_down, black);
-    try rig.world.black.put(a, shown, try std.fmt.allocPrint(a, "{{\"did\":\"{s}\",\"displayName\":\"Shown\",\"followersCount\":7}}", .{shown}));
+    try rig.world.black.put(a, shown, try a.print("{{\"did\":\"{s}\",\"displayName\":\"Shown\",\"followersCount\":7}}", .{shown}));
     try rig.world.black.put(a, tangled, "{\"did\":\"did:plc:someoneelse\",\"displayName\":\"Wrong\"}");
-    try rig.world.records.put(a, try std.fmt.allocPrint(a, "https://pds.test app.bsky.actor.profile {s}", .{on_pds}), "{\"value\":{\"displayName\":\"From PDS\",\"description\":\"dropped\",\"avatar\":{\"ref\":{\"$link\":\"bafkreiavatar\"}},\"createdAt\":\"2024-05-05T00:00:00.000Z\"}}");
-    try rig.world.records.put(a, try std.fmt.allocPrint(a, "https://pds.test sh.tangled.actor.profile {s}", .{tangled}), "{\"value\":{\"description\":\"tangled only\"}}");
+    try rig.world.records.put(a, try a.print("https://pds.test app.bsky.actor.profile {s}", .{on_pds}), "{\"value\":{\"displayName\":\"From PDS\",\"description\":\"dropped\",\"avatar\":{\"ref\":{\"$link\":\"bafkreiavatar\"}},\"createdAt\":\"2024-05-05T00:00:00.000Z\"}}");
+    try rig.world.records.put(a, try a.print("https://pds.test sh.tangled.actor.profile {s}", .{tangled}), "{\"value\":{\"description\":\"tangled only\"}}");
 
     try testing.expectEqual(@as(usize, 1), try rig.drain());
     const urls = rig.world.requests.items;
     var order: std.ArrayList(u8) = .empty;
     for (urls) |request| {
-        const kind: []const u8 = if (std.mem.indexOf(u8, request.url, "getProfiles") != null) "batch" else if (std.mem.startsWith(u8, request.url, blacksky)) "blacksky" else if (std.mem.indexOf(u8, request.url, "sh.tangled") != null) "tangled" else if (std.mem.indexOf(u8, request.url, "getRecord") != null) "record" else "probe";
-        const subject = rig.world.parameter(request.url, if (std.mem.indexOf(u8, request.url, "getRecord") != null) "repo" else if (std.mem.eql(u8, kind, "batch")) "actors" else "actor");
+        const kind: []const u8 = if (std.mem.find(u8, request.url, "getProfiles") != null) "batch" else if (std.mem.startsWith(u8, request.url, blacksky)) "blacksky" else if (std.mem.find(u8, request.url, "sh.tangled") != null) "tangled" else if (std.mem.find(u8, request.url, "getRecord") != null) "record" else "probe";
+        const subject = rig.world.parameter(request.url, if (std.mem.find(u8, request.url, "getRecord") != null) "repo" else if (std.mem.eql(u8, kind, "batch")) "actors" else "actor");
         try order.print(a, "{s}:{s} ", .{ kind, subject[subject.len - 1 ..] });
     }
     try testing.expectEqualStrings(
@@ -418,7 +418,7 @@ test "handle disagreements queue no more identity work than the backlog limit, a
 
     var queued: usize = 0;
     for (1..11) |n| {
-        try testing.expectEqualStrings(try std.fmt.allocPrint(rig.f.arena.allocator(), "user{d}.test", .{n}), (try rig.f.live(rig.did(n))).handle);
+        try testing.expectEqualStrings(try rig.f.arena.allocator().print("user{d}.test", .{n}), (try rig.f.live(rig.did(n))).handle);
         queued += @intFromBool(try rig.f.queued(rig.did(n)) != null);
     }
     try testing.expectEqual(@as(usize, 3), queued);
@@ -432,7 +432,7 @@ test "handle disagreements queue no more identity work than the backlog limit, a
     try testing.expectEqual(@as(u64, 1), held.attempts);
 
     for (1..11) |n| {
-        if (try rig.f.queued(rig.did(n)) != null) try resolveTo(rig, rig.did(n), try std.fmt.allocPrint(rig.f.arena.allocator(), "user{d}.test", .{n}));
+        if (try rig.f.queued(rig.did(n)) != null) try resolveTo(rig, rig.did(n), try rig.f.arena.allocator().print("user{d}.test", .{n}));
         try refreshNow(rig, rig.did(n));
     }
     try testing.expectEqual(@as(usize, 1), try rig.drain());
@@ -680,7 +680,7 @@ test "health reports progress without scanning for queue or corpus totals" {
     for (0..50) |n| {
         const subject = rig.did(n);
         if (n != 49) try rig.known(subject, counts);
-        try seeds.append(a, .{ .profile = .{ .did = subject, .handle = try std.fmt.allocPrint(a, "h{d}.test", .{n}), .avatar = if (n < 10) "bafkreiavatar" else "" } });
+        try seeds.append(a, .{ .profile = .{ .did = subject, .handle = try a.print("h{d}.test", .{n}), .avatar = if (n < 10) "bafkreiavatar" else "" } });
         try seeds.append(a, if (n < 30) .{ .enrichment = .{ .did = subject, .source = .bsky, .quality_score = @floatFromInt(1000 - n) } } else .{ .refresh_complete = .{ .did = subject } });
     }
     _ = try rig.f.commit(seeds.items, null);
@@ -749,7 +749,7 @@ test "the role's transport reads status, body and Retry-After over a real connec
     defer client.deinit();
     client.client.keep_alive = false;
     const transport = client.transport();
-    const url = try std.fmt.allocPrint(arena.allocator(), "http://127.0.0.1:{d}/xrpc/app.bsky.actor.getProfiles?actors=did%3Aplc%3Aabc", .{listener.socket.address.getPort()});
+    const url = try arena.allocator().print("http://127.0.0.1:{d}/xrpc/app.bsky.actor.getProfiles?actors=did%3Aplc%3Aabc", .{listener.socket.address.getPort()});
 
     const limited = transport.get(transport.context, arena.allocator(), url);
     try testing.expectEqual(@as(u16, 429), limited.status);
@@ -760,7 +760,7 @@ test "the role's transport reads status, body and Retry-After over a real connec
     try testing.expectEqual(@as(?u64, null), ok.retry_after_seconds);
     try testing.expect(std.mem.startsWith(u8, seen[0][0..seen_len[0]], "GET /xrpc/app.bsky.actor.getProfiles?actors=did%3Aplc%3Aabc HTTP/1.1\r\n"));
     var lowered: [512]u8 = undefined;
-    try testing.expect(std.mem.indexOf(u8, std.ascii.lowerString(&lowered, seen[0][0..seen_len[0]]), "user-agent: typeahead.waow.tech/") != null);
+    try testing.expect(std.mem.find(u8, std.ascii.lowerString(&lowered, seen[0][0..seen_len[0]]), "user-agent: typeahead.waow.tech/") != null);
 
     const refused = transport.get(transport.context, arena.allocator(), "http://127.0.0.1:1/xrpc/x");
     try testing.expectEqual(@as(u16, 0), refused.status);
@@ -856,10 +856,10 @@ test "Blacksky and a PDS record clear only what they are trusted to say" {
         _ = rig.world.bsky.remove(subject);
         try rig.world.refusals.put(a, subject, "AccountTakedown");
     }
-    try rig.world.black.put(a, on_black, try std.fmt.allocPrint(a, "{{\"did\":\"{s}\",\"followersCount\":0,\"followsCount\":0,\"postsCount\":0}}", .{on_black}));
-    try rig.world.records.put(a, try std.fmt.allocPrint(a, "https://pds.test app.bsky.actor.profile {s}", .{on_pds}), "{\"value\":{\"displayName\":\"\"}}");
-    try rig.world.records.put(a, try std.fmt.allocPrint(a, "https://pds.test app.bsky.actor.profile {s}", .{unread}), "{\"value\":{\"displayName\":\"\",\"avatar\":{\"cid\":\"legacy\"}}}");
-    try rig.world.records.put(a, try std.fmt.allocPrint(a, "https://pds.test sh.tangled.actor.profile {s}", .{tangled}), "{\"value\":{\"description\":\"tangled only\"}}");
+    try rig.world.black.put(a, on_black, try a.print("{{\"did\":\"{s}\",\"followersCount\":0,\"followsCount\":0,\"postsCount\":0}}", .{on_black}));
+    try rig.world.records.put(a, try a.print("https://pds.test app.bsky.actor.profile {s}", .{on_pds}), "{\"value\":{\"displayName\":\"\"}}");
+    try rig.world.records.put(a, try a.print("https://pds.test app.bsky.actor.profile {s}", .{unread}), "{\"value\":{\"displayName\":\"\",\"avatar\":{\"cid\":\"legacy\"}}}");
+    try rig.world.records.put(a, try a.print("https://pds.test sh.tangled.actor.profile {s}", .{tangled}), "{\"value\":{\"description\":\"tangled only\"}}");
     _ = try rig.f.commit(&.{ .{ .profile = .{ .did = on_black } }, .{ .profile = .{ .did = on_pds } }, .{ .profile = .{ .did = unread } }, .{ .profile = .{ .did = tangled } } }, null);
     _ = try rig.drain();
 

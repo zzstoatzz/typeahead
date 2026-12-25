@@ -81,7 +81,7 @@ test "a read sees the last commit, and a handle many accounts hold is answered w
     defer f.destroy();
     var surface: Surface = .{ .f = f };
     for (0..http.max_holders + 1) |n| {
-        const did = try std.fmt.allocPrint(f.arena.allocator(), "did:plc:{d:0>24}", .{n});
+        const did = try f.arena.allocator().print("did:plc:{d:0>24}", .{n});
         _ = try f.commit(&.{.{ .profile = .{ .did = did, .handle = "shared.example" } }}, null);
         const held = try surface.parsed(http.HoldersBody, "/store/handle?handle=shared.example");
         try testing.expectEqual(@min(n + 1, http.max_holders), held.actors.len);

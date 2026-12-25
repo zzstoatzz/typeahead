@@ -257,7 +257,7 @@ pub fn validDid(did: []const u8) bool {
 /// A blocked domain, under the same arrangement as `validDid`.
 pub fn validDomain(name: []const u8) bool {
     if (name.len == 0 or name.len > store_mod.keys.max_domain) return false;
-    return std.mem.indexOfScalar(u8, name, '.') != null and visibleAscii(name);
+    return std.mem.findScalar(u8, name, '.') != null and visibleAscii(name);
 }
 
 /// The snapshot in `body`, or `Malformed` when any part of it is not a rule
@@ -363,7 +363,7 @@ pub const Controller = struct {
 
     /// Read the stored positions. Call once, before `step` or `run`.
     pub fn start(self: *Controller) !void {
-        self.authorization = try std.fmt.allocPrint(self.gpa, "Bearer {s}", .{self.options.secret});
+        self.authorization = try self.gpa.print("Bearer {s}", .{self.options.secret});
         errdefer self.deinit();
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
@@ -508,9 +508,9 @@ pub const Controller = struct {
         const a = arena.allocator();
         const held: ?Held = if (self.generation != null and self.policy_revision != null) .{ .generation = self.generation.?, .revision = self.policy_revision.? } else null;
         const url = if (held) |position|
-            try std.fmt.allocPrint(a, "{s}" ++ policy_path ++ "?generation={d}&after={d}", .{ self.options.url, position.generation, position.revision })
+            try a.print("{s}" ++ policy_path ++ "?generation={d}&after={d}", .{ self.options.url, position.generation, position.revision })
         else
-            try std.fmt.allocPrint(a, "{s}" ++ policy_path, .{self.options.url});
+            try a.print("{s}" ++ policy_path, .{self.options.url});
         const response = self.transport.get(self.transport.context, a, url, self.authorization);
         if (response.status == 304 and held != null) {
             self.stats.policy_checked_at.store(self.nowSeconds(), .monotonic);
@@ -595,9 +595,9 @@ pub const Controller = struct {
             return true;
         }
         const url = if (self.generation) |generation|
-            try std.fmt.allocPrint(a, "{s}" ++ requests_path ++ "?generation={d}&after={d}&limit={d}", .{ self.options.url, generation, self.requests_sequence, limit })
+            try a.print("{s}" ++ requests_path ++ "?generation={d}&after={d}&limit={d}", .{ self.options.url, generation, self.requests_sequence, limit })
         else
-            try std.fmt.allocPrint(a, "{s}" ++ requests_path ++ "?after=0&limit={d}", .{ self.options.url, limit });
+            try a.print("{s}" ++ requests_path ++ "?after=0&limit={d}", .{ self.options.url, limit });
         const response = self.transport.get(self.transport.context, a, url, self.authorization);
         if (self.refused(response, requests_path)) return false;
         const page = parsePage(a, response.body, self.generation, self.requests_sequence, limit) catch |err| switch (err) {

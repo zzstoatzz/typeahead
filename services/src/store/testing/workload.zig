@@ -42,7 +42,7 @@ pub fn flagged(handle: []const u8) bool {
 }
 
 pub fn didOf(arena: std.mem.Allocator, index: usize) ![]const u8 {
-    return std.fmt.allocPrint(arena, "did:plc:{d:0>4}aaaaaaaaaaaaaaaaaaaa", .{index});
+    return arena.print("did:plc:{d:0>4}aaaaaaaaaaaaaaaaaaaa", .{index});
 }
 
 const names = [_][]const u8{ "alice", "bob", "carol", "Slur-Farm", "dave", "erin" };
@@ -95,7 +95,7 @@ const Gen = struct {
 
     fn handle(self: *Gen) ![]const u8 {
         if (self.chance(25)) return "";
-        const text = try std.fmt.allocPrint(self.arena, "{s}{d}.{s}", .{ self.pick([]const u8, &names), self.random.uintLessThan(usize, self.config.universe / 3 + 1), self.pick([]const u8, &domains) });
+        const text = try self.arena.print("{s}{d}.{s}", .{ self.pick([]const u8, &names), self.random.uintLessThan(usize, self.config.universe / 3 + 1), self.pick([]const u8, &domains) });
         if (self.chance(30)) for (text) |*c| {
             if (self.chance(40)) c.* = std.ascii.toUpper(c.*);
         };
@@ -107,7 +107,7 @@ const Gen = struct {
         const year_day = day.calculateYearDay();
         const month_day = year_day.calculateMonthDay();
         const seconds = at % 86_400;
-        return std.fmt.allocPrint(self.arena, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}Z", .{
+        return self.arena.print("{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}Z", .{
             year_day.year, month_day.month.numeric(), month_day.day_index + 1, seconds / 3600, seconds % 3600 / 60, seconds % 60,
         });
     }
@@ -123,7 +123,7 @@ const Gen = struct {
         const uri = switch (self.random.uintLessThan(u8, 5)) {
             0, 1 => subject_did,
             2, 3 => try change.subjectUri(self.arena, subject_did, .profile),
-            else => try std.fmt.allocPrint(self.arena, "at://{s}/app.bsky.feed.post/3kabc", .{subject_did}),
+            else => try self.arena.print("at://{s}/app.bsky.feed.post/3kabc", .{subject_did}),
         };
         return .{
             .source = if (moderated) moderation.bsky_moderation else subject_did,
@@ -272,7 +272,7 @@ pub fn batch(arena: std.mem.Allocator, config: Config, n: u64, size: usize) !Ste
     if (gen.chance(25)) try cursors.append(arena, .{ .control_requests = .{ .generation = generation, .at = (n * 4 + gen.random.uintLessThan(u64, 20)) -| 10 } });
     if (gen.chance(10)) try cursors.append(arena, .{ .rescore = .{
         .version = 1 + gen.random.uintLessThan(u64, 3),
-        .next = if (gen.chance(40)) "" else try std.fmt.allocPrint(arena, "a{d}", .{gen.random.uintLessThan(u64, 1000)}),
+        .next = if (gen.chance(40)) "" else try arena.print("a{d}", .{gen.random.uintLessThan(u64, 1000)}),
     } });
     return .{ .now = gen.now, .changes = changes.items, .cursors = cursors.items };
 }

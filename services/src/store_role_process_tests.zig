@@ -45,7 +45,7 @@ pub fn main(init: std.process.Init) !void {
     var random_bytes: [8]u8 = undefined;
     init.io.random(&random_bytes);
     var name_buf: [64]u8 = undefined;
-    const scratch = try std.fmt.bufPrint(&name_buf, ".zig-cache/tmp/store-role-{x}", .{std.mem.readInt(u64, &random_bytes, .little)});
+    const scratch = try std.mem.print(&name_buf, ".zig-cache/tmp/store-role-{x}", .{std.mem.readInt(u64, &random_bytes, .little)});
     const cwd = Io.Dir.cwd();
     try cwd.createDirPath(init.io, scratch);
     defer cwd.deleteTree(init.io, scratch) catch {};
@@ -61,7 +61,7 @@ pub fn main(init: std.process.Init) !void {
 
 fn mark(io: Io, comptime fmt: []const u8, args: anytype) void {
     var buf: [48]u8 = undefined;
-    const line = std.fmt.bufPrint(&buf, fmt ++ "\n", args) catch unreachable;
+    const line = std.mem.print(&buf, fmt ++ "\n", args) catch unreachable;
     Io.File.stdout().writeStreamingAll(io, line) catch std.process.exit(3);
 }
 
@@ -90,7 +90,7 @@ fn didOf(arena: std.mem.Allocator, index: usize) ![]const u8 {
 }
 
 fn handleOf(arena: std.mem.Allocator, did: []const u8) ![]const u8 {
-    return std.fmt.allocPrint(arena, "user-{s}.example", .{did["did:plc:".len..][0..4]});
+    return arena.print("user-{s}.example", .{did["did:plc:".len..][0..4]});
 }
 
 /// The role, fed from fakes. The same code is the killed child, the child
@@ -162,7 +162,7 @@ const Role = struct {
             } } },
             9...13 => blk: {
                 const fields = try arena.dupe(zat.cbor.Value.MapEntry, &.{
-                    .{ .key = "displayName", .value = .{ .text = try std.fmt.allocPrint(arena, "name {d}", .{random.uintLessThan(u16, 50)}) } },
+                    .{ .key = "displayName", .value = .{ .text = try arena.print("name {d}", .{random.uintLessThan(u16, 50)}) } },
                     .{ .key = "description", .value = .{ .text = if (random.boolean()) "about" else "" } },
                 });
                 const ops = try arena.dupe(zat.firehose.RepoOp, &.{.{ .action = .update, .collection = "app.bsky.actor.profile", .rkey = "self", .record = .{ .map = fields } }});
@@ -284,7 +284,7 @@ const Parent = struct {
     fn killOnce(self: Parent, path: []const u8, during: bool, occurrence: u32, delay_us: u32) !Kill {
         var seed_buf: [24]u8 = undefined;
         var process = try std.process.spawn(self.io, .{
-            .argv = &.{ self.self_path, "child", path, try std.fmt.bufPrint(&seed_buf, "{d}", .{self.seed}) },
+            .argv = &.{ self.self_path, "child", path, try std.mem.print(&seed_buf, "{d}", .{self.seed}) },
             .stdout = .pipe,
         });
         const pipe = process.stdout.?;
@@ -303,7 +303,7 @@ const Parent = struct {
             if (got == 0) break;
             held += got;
             var start: usize = 0;
-            while (std.mem.indexOfScalarPos(u8, buf[0..held], start, '\n')) |end| : (start = end + 1) {
+            while (std.mem.findScalarPos(u8, buf[0..held], start, '\n')) |end| : (start = end + 1) {
                 const line = buf[start..end];
                 lines += 1;
                 if (killed) continue;
@@ -327,7 +327,7 @@ const Parent = struct {
                     killed = true;
                 }
             }
-            std.mem.copyForwards(u8, &buf, buf[start..held]);
+            @memmove(buf[0 .. held - start], buf[start..held]);
             held -= start;
         }
         const term = try process.wait(self.io);
@@ -339,7 +339,7 @@ const Parent = struct {
         var seed_buf: [24]u8 = undefined;
         var last_buf: [24]u8 = undefined;
         var process = try std.process.spawn(self.io, .{ .argv = &.{
-            self.self_path, "child", path, try std.fmt.bufPrint(&seed_buf, "{d}", .{self.seed}), try std.fmt.bufPrint(&last_buf, "{d}", .{last}),
+            self.self_path, "child", path, try std.mem.print(&seed_buf, "{d}", .{self.seed}), try std.mem.print(&last_buf, "{d}", .{last}),
         } });
         const term = try process.wait(self.io);
         if (term != .exited or term.exited != 0) return fail("finishing {s} to round {d} ended with {f}", .{ path, last, term });
@@ -348,8 +348,8 @@ const Parent = struct {
     fn run(self: Parent, entropy: u64) !void {
         var killed_buf: [128]u8 = undefined;
         var reference_buf: [128]u8 = undefined;
-        const killed = try std.fmt.bufPrint(&killed_buf, "{s}/killed", .{self.scratch});
-        const reference = try std.fmt.bufPrint(&reference_buf, "{s}/reference", .{self.scratch});
+        const killed = try std.mem.print(&killed_buf, "{s}/killed", .{self.scratch});
+        const reference = try std.mem.print(&reference_buf, "{s}/reference", .{self.scratch});
         var prng: std.Random.DefaultPrng = .init(entropy);
         const random = prng.random();
 

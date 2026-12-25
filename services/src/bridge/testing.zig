@@ -15,7 +15,7 @@ const wire = @import("wire.zig");
 pub const MemoryStore = struct {
     gpa: Allocator,
     strings: std.heap.ArenaAllocator,
-    actors: std.StringArrayHashMapUnmanaged(source.Actor) = .empty,
+    actors: std.array_hash_map.String(source.Actor) = .empty,
     log: std.ArrayList(source.Change) = .empty,
     next_change: u64 = 1,
     floor: u64 = 0,
@@ -184,7 +184,7 @@ pub const ModelServer = struct {
 
     gpa: Allocator,
     strings: std.heap.ArenaAllocator,
-    documents: std.StringArrayHashMapUnmanaged(Document) = .empty,
+    documents: std.array_hash_map.String(Document) = .empty,
     cursor: []const u8 = "null",
     revision: u64 = 0,
     watermark: u64 = 100,
@@ -270,7 +270,7 @@ pub const ModelServer = struct {
     fn state(self: *ModelServer, arena: Allocator, body: json.Value) !wire.Reply {
         const dids = body.object.get("dids").?.array.items;
         if (dids.len > 500) return reply(arena, 400, .{ .@"error" = "source state requires at most 500 unique DIDs" });
-        var seen: std.StringArrayHashMapUnmanaged(void) = .empty;
+        var seen: std.array_hash_map.String(void) = .empty;
         var actors: std.ArrayList(wire.ExpectedDocument) = .empty;
         for (dids) |did| {
             if (!wire.validDid(did.string) or (try seen.getOrPut(arena, did.string)).found_existing) {

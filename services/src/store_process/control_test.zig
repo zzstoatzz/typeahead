@@ -76,9 +76,9 @@ test "subjects are judged as the Worker judges them, by the vectors both read" {
         // The whole snapshot stands or falls with it, and what is accepted
         // is something the store's key layout can hold.
         const body = if (std.mem.eql(u8, case.what, "did"))
-            try std.fmt.allocPrint(arena, "{{\"generation\":1,\"revision\":2,\"overrides\":[{{\"did\":{f},\"action\":\"hide\"}}],\"blocked_domains\":[]}}", .{std.json.fmt(text, .{})})
+            try arena.print("{{\"generation\":1,\"revision\":2,\"overrides\":[{{\"did\":{f},\"action\":\"hide\"}}],\"blocked_domains\":[]}}", .{std.json.fmt(text, .{})})
         else
-            try std.fmt.allocPrint(arena, "{{\"generation\":1,\"revision\":2,\"overrides\":[],\"blocked_domains\":[{f}]}}", .{std.json.fmt(text, .{})});
+            try arena.print("{{\"generation\":1,\"revision\":2,\"overrides\":[],\"blocked_domains\":[{f}]}}", .{std.json.fmt(text, .{})});
         if (control.parsePolicy(arena, body)) |policy| {
             try testing.expect(case.want);
             for (policy.overrides) |rule| try store_mod.change.validate(.{ .override_set = .{ .did = rule.did, .action = .hide } });
@@ -99,8 +99,8 @@ pub const Worker = struct {
     arena: std.mem.Allocator,
     generation: u64 = 1,
     revision: u64 = 1,
-    overrides: std.StringArrayHashMapUnmanaged([]const u8) = .empty,
-    domains: std.StringArrayHashMapUnmanaged(void) = .empty,
+    overrides: std.array_hash_map.String([]const u8) = .empty,
+    domains: std.array_hash_map.String(void) = .empty,
     requests: std.ArrayList(Asked) = .empty,
     next_seq: u64 = 1,
     /// Answers for the next requests, before the record is consulted.
@@ -137,7 +137,7 @@ pub const Worker = struct {
     }
 
     fn parameter(url: []const u8, name: []const u8) ?u64 {
-        const query = url[(std.mem.indexOfScalar(u8, url, '?') orelse return null) + 1 ..];
+        const query = url[(std.mem.findScalar(u8, url, '?') orelse return null) + 1 ..];
         var parts = std.mem.splitScalar(u8, query, '&');
         while (parts.next()) |part| {
             if (std.mem.startsWith(u8, part, name) and part.len > name.len and part[name.len] == '=') return std.fmt.parseInt(u64, part[name.len + 1 ..], 10) catch null;
@@ -200,13 +200,13 @@ pub const Worker = struct {
 
     fn count(self: *const Worker, needle: []const u8) usize {
         var n: usize = 0;
-        for (self.seen.items) |one| n += @intFromBool(std.mem.indexOf(u8, one.url, needle) != null);
+        for (self.seen.items) |one| n += @intFromBool(std.mem.find(u8, one.url, needle) != null);
         return n;
     }
 
     fn last(self: *const Worker, path: []const u8) []const u8 {
         var i = self.seen.items.len;
-        while (i > 0) : (i -= 1) if (std.mem.indexOf(u8, self.seen.items[i - 1].url, path) != null) return self.seen.items[i - 1].url;
+        while (i > 0) : (i -= 1) if (std.mem.find(u8, self.seen.items[i - 1].url, path) != null) return self.seen.items[i - 1].url;
         return "";
     }
 };
@@ -620,8 +620,8 @@ test "a revision or sequence past what a JavaScript number holds is refused, and
     try testing.expectEqual(@as(u64, 9007199254740992), control.max_position);
     for ([_][]const u8{ "9007199254740993", "9223372036854775808", "18446744073709551615", "18446744073709551616" }) |huge| {
         const arena = rig.f.arena.allocator();
-        rig.worker.script(.{ .status = 200, .body = try std.fmt.allocPrint(arena, "{{\"generation\":1,\"revision\":{s},\"overrides\":[],\"blocked_domains\":[]}}", .{huge}) });
-        rig.worker.script(.{ .status = 200, .body = try std.fmt.allocPrint(arena, "{{\"generation\":1,\"requests\":[{{\"seq\":{s},\"did\":\"" ++ bob ++ "\"}}],\"more\":false}}", .{huge}) });
+        rig.worker.script(.{ .status = 200, .body = try arena.print("{{\"generation\":1,\"revision\":{s},\"overrides\":[],\"blocked_domains\":[]}}", .{huge}) });
+        rig.worker.script(.{ .status = 200, .body = try arena.print("{{\"generation\":1,\"requests\":[{{\"seq\":{s},\"did\":\"" ++ bob ++ "\"}}],\"more\":false}}", .{huge}) });
         try rig.poll();
         try testing.expectEqual(control.Failure.malformed, rig.loop.report().last_failure);
         try testing.expectEqual(@as(?u64, 2), (try rig.f.cursors()).control_policy);
@@ -950,7 +950,7 @@ test "requests are taken a bounded number a poll, in order, and the rest wait at
     defer rig.destroy();
     var dids: [8][]const u8 = undefined;
     for (&dids, 0..) |*did, n| {
-        did.* = try std.fmt.allocPrint(rig.f.arena.allocator(), "did:plc:{c}{c}{c}{c}aaaaaaaaaaaaaaaaaaaa", .{ 'a' + @as(u8, @intCast(n)), 'b', 'c', 'd' });
+        did.* = try rig.f.arena.allocator().print("did:plc:{c}{c}{c}{c}aaaaaaaaaaaaaaaaaaaa", .{ 'a' + @as(u8, @intCast(n)), 'b', 'c', 'd' });
         rig.worker.ask(did.*);
     }
     for ([_]u64{ 3, 6, 8, 8 }, 1..) |through, polls| {
@@ -970,7 +970,7 @@ test "no request is taken while the identity queue is behind, so requests cannot
     rig.loop.options.request_backlog = 4;
     var asked: [9][]const u8 = undefined;
     for (&asked, 0..) |*did, n| {
-        did.* = try std.fmt.allocPrint(rig.f.arena.allocator(), "did:plc:{c}qqqaaaaaaaaaaaaaaaaaaaa", .{'a' + @as(u8, @intCast(n))});
+        did.* = try rig.f.arena.allocator().print("did:plc:{c}qqqaaaaaaaaaaaaaaaaaaaa", .{'a' + @as(u8, @intCast(n))});
         rig.worker.ask(did.*);
     }
     // Four accounts the relay announced are waiting for identity resolution.
@@ -1158,7 +1158,7 @@ test "/health reports the loop, and says so when it was asked for and cannot run
 
     context.control = null;
     const off = try http.respond(&context, arena, .GET, "/health", null);
-    try testing.expect(std.mem.indexOf(u8, off.body, "\"control\"") == null);
+    try testing.expect(std.mem.find(u8, off.body, "\"control\"") == null);
 
     context.control_problem = "CONTROL_URL is set without SLOT_CONTROL_SECRET";
     const broken = (try std.json.parseFromSliceLeaky(Body, arena, (try http.respond(&context, arena, .GET, "/health", null)).body, .{ .ignore_unknown_fields = true })).control.?;
@@ -1193,7 +1193,7 @@ pub const Stub = struct {
     }
 
     pub fn url(self: *Stub, buf: []u8, path: []const u8) []const u8 {
-        return std.fmt.bufPrint(buf, "http://127.0.0.1:{d}{s}", .{ self.listener.socket.address.getPort(), path }) catch unreachable;
+        return std.mem.print(buf, "http://127.0.0.1:{d}{s}", .{ self.listener.socket.address.getPort(), path }) catch unreachable;
     }
 
     fn serve(self: *Stub) void {
@@ -1227,7 +1227,7 @@ pub const Stub = struct {
             } else if (!std.mem.eql(u8, authorization, bearer)) {
                 request.respond("{\"error\":\"unauthorized\"}", .{ .status = .unauthorized, .keep_alive = false, .extra_headers = json }) catch {};
             } else if (std.mem.startsWith(u8, target, control.requests_path)) {
-                const body = if (std.mem.indexOf(u8, target, "after=0&") != null) "{\"generation\":1,\"requests\":[{\"seq\":4,\"did\":\"" ++ alice ++ "\"}],\"more\":false}" else "{\"generation\":1,\"requests\":[],\"more\":false}";
+                const body = if (std.mem.find(u8, target, "after=0&") != null) "{\"generation\":1,\"requests\":[{\"seq\":4,\"did\":\"" ++ alice ++ "\"}],\"more\":false}" else "{\"generation\":1,\"requests\":[],\"more\":false}";
                 request.respond(body, .{ .keep_alive = false, .extra_headers = json }) catch {};
             } else if (std.mem.endsWith(u8, target, "after=7")) {
                 request.respond("", .{ .status = .not_modified, .keep_alive = false }) catch {};
@@ -1293,7 +1293,7 @@ test "the role pulls the control record while it runs, reports it in /health and
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var path_buf: [128]u8 = undefined;
-    const path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/store", .{tmp.sub_path});
+    const path = try std.mem.print(&path_buf, ".zig-cache/tmp/{s}/store", .{tmp.sub_path});
 
     var stub_address: Io.net.IpAddress = .{ .ip4 = .{ .bytes = .{ 127, 0, 0, 1 }, .port = 0 } };
     var stub: Stub = .{ .io = io, .listener = try stub_address.listen(io, .{ .reuse_address = true }), .big = "" };
@@ -1319,7 +1319,7 @@ test "the role pulls the control record while it runs, reports it in /health and
     var client = zat.HttpTransport.init(io, testing.allocator);
     defer client.deinit();
     var health_buf: [64]u8 = undefined;
-    const health_url = try std.fmt.bufPrint(&health_buf, "http://127.0.0.1:{d}/health", .{listener.socket.address.getPort()});
+    const health_url = try std.mem.print(&health_buf, "http://127.0.0.1:{d}/health", .{listener.socket.address.getPort()});
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

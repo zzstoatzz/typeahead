@@ -254,7 +254,7 @@ fn now(self: *Bridge) u64 {
 }
 
 fn noteLocked(self: *Bridge, comptime format: []const u8, args: anytype) void {
-    const text = std.fmt.bufPrint(&self.stats.last_error_buf, format, args) catch blk: {
+    const text = std.mem.print(&self.stats.last_error_buf, format, args) catch blk: {
         const tail_text = "...";
         @memcpy(self.stats.last_error_buf[self.stats.last_error_buf.len - tail_text.len ..], tail_text);
         break :blk self.stats.last_error_buf[0..];
@@ -432,7 +432,7 @@ fn tail(self: *Bridge, drained: *bool) !bool {
     };
 
     var batch: Batch = .{};
-    var index_of: std.StringArrayHashMapUnmanaged(?usize) = .empty;
+    var index_of: std.array_hash_map.String(?usize) = .empty;
     var next_position = cursor.position;
     var consumed: usize = 0;
     for (entries) |change| {

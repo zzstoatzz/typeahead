@@ -1028,9 +1028,9 @@ test "a sighting in a batch that is dropped is not remembered" {
     try testing.expect((try f.apply(t0 + 1, .{ .observe = .{ .did = dave } })).created);
 
     var buf: [32]u8 = undefined;
-    for (0..8) |n| _ = try f.apply(t0 + 2, .{ .observe = .{ .did = try std.fmt.bufPrint(&buf, "did:plc:{d:0>24}", .{n}) } });
+    for (0..8) |n| _ = try f.apply(t0 + 2, .{ .observe = .{ .did = try std.mem.print(&buf, "did:plc:{d:0>24}", .{n}) } });
     for (0..8) |n| {
-        const outcome = try f.apply(t0 + 3, .{ .observe = .{ .did = try std.fmt.bufPrint(&buf, "did:plc:{d:0>24}", .{n}) } });
+        const outcome = try f.apply(t0 + 3, .{ .observe = .{ .did = try std.mem.print(&buf, "did:plc:{d:0>24}", .{n}) } });
         try testing.expect(outcome.applied and !outcome.created);
     }
     try testing.expectEqual(@as(usize, 9), (try f.logged()).len);
@@ -1206,7 +1206,7 @@ test "trimming the change log moves its floor, and a position below it is report
     defer f.deinit();
     const mem = f.arena.allocator();
     var buf: [32]u8 = undefined;
-    for (0..10) |n| _ = try f.apply(t0, .{ .observe = .{ .did = try std.fmt.bufPrint(&buf, "did:plc:{d:0>4}", .{n}) } });
+    for (0..10) |n| _ = try f.apply(t0, .{ .observe = .{ .did = try std.mem.print(&buf, "did:plc:{d:0>4}", .{n}) } });
 
     var trimmed = try f.store.trimChanges(4, 2);
     try testing.expectEqual(@as(u64, 2), trimmed.removed);
@@ -1238,7 +1238,7 @@ test "a trim starts at the floor and reads nothing below it" {
     var f = try Fixture.init(.{});
     defer f.deinit();
     var buf: [32]u8 = undefined;
-    for (0..10) |n| _ = try f.apply(t0, .{ .observe = .{ .did = try std.fmt.bufPrint(&buf, "did:plc:{d:0>4}", .{n}) } });
+    for (0..10) |n| _ = try f.apply(t0, .{ .observe = .{ .did = try std.mem.print(&buf, "did:plc:{d:0>4}", .{n}) } });
     try testing.expectEqual(@as(u64, 6), (try f.store.trimChanges(6, 100)).floor);
 
     // An entry no trim leaves behind, put back by hand: a trim that still
@@ -1327,7 +1327,7 @@ test "a reader sees whole commits after a refresh and scans across collected tab
 
     for (0..2) |half| {
         const batch = try writer.begin(t0);
-        for (0..100) |n| _ = try batch.apply(.{ .profile = .{ .did = try std.fmt.bufPrint(&buf, "did:plc:{d:0>4}", .{half * 100 + n}), .handle = "h.test", .description = filler[0..200] } });
+        for (0..100) |n| _ = try batch.apply(.{ .profile = .{ .did = try std.mem.print(&buf, "did:plc:{d:0>4}", .{half * 100 + n}), .handle = "h.test", .description = filler[0..200] } });
         try batch.commit();
         try writer.maintainer.flush();
     }
@@ -1393,7 +1393,7 @@ test "a limited scan delivers no more than its limit when a table is collected m
     var buf: [32]u8 = undefined;
     for (0..2) |half| {
         const batch = try writer.begin(t0);
-        for (0..100) |n| _ = try batch.apply(.{ .profile = .{ .did = try std.fmt.bufPrint(&buf, "did:plc:{d:0>4}", .{half * 100 + n}), .handle = "h.test", .description = filler[0..200] } });
+        for (0..100) |n| _ = try batch.apply(.{ .profile = .{ .did = try std.mem.print(&buf, "did:plc:{d:0>4}", .{half * 100 + n}), .handle = "h.test", .description = filler[0..200] } });
         try batch.commit();
         try writer.maintainer.flush();
     }
@@ -1430,7 +1430,7 @@ test "maintenance flushes, compacts in steps, collects, and accounts for stalls"
     var buf: [32]u8 = undefined;
     var stalled_without_relief: u64 = 0;
     for (0..400) |n| {
-        _ = try store.apply(t0 + n, .{ .profile = .{ .did = try std.fmt.bufPrint(&buf, "did:plc:{d:0>4}", .{n % 150}), .handle = "h.test", .description = try std.fmt.bufPrint(buf[16..], "{d}", .{n}) } }, .{ .relay = n });
+        _ = try store.apply(t0 + n, .{ .profile = .{ .did = try std.mem.print(&buf, "did:plc:{d:0>4}", .{n % 150}), .handle = "h.test", .description = try std.mem.print(buf[16..], "{d}", .{n}) } }, .{ .relay = n });
         if (n % 3 != 0) continue;
         if (store.maintainer.flushDue()) try store.maintainer.flush();
         const planned = maintain.compactionPlanned(store.db());
@@ -1483,7 +1483,7 @@ test "steady relief is bounded and reports the pressure it leaves" {
     defer store.close();
     var buf: [32]u8 = undefined;
     for (0..6) |round| {
-        for (0..40) |n| _ = try store.apply(t0, .{ .profile = .{ .did = try std.fmt.bufPrint(&buf, "did:plc:{d:0>4}", .{round * 40 + n}), .handle = "h.test", .description = &filler } }, null);
+        for (0..40) |n| _ = try store.apply(t0, .{ .profile = .{ .did = try std.mem.print(&buf, "did:plc:{d:0>4}", .{round * 40 + n}), .handle = "h.test", .description = &filler } }, null);
         try store.maintainer.flush();
     }
     try testing.expectEqual(maintain.Pressure.stalled, store.maintainer.pressure());

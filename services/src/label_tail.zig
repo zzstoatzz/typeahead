@@ -51,7 +51,7 @@ pub fn adoptedSubject(label: zat.Label) ?[]const u8 {
     const suffix = "/app.bsky.actor.profile/self";
     if (!mem.startsWith(u8, label.uri, prefix) or !mem.endsWith(u8, label.uri, suffix)) return null;
     const did = label.uri[prefix.len .. label.uri.len - suffix.len];
-    if (!mem.startsWith(u8, did, "did:") or mem.indexOfScalar(u8, did, '/') != null) return null;
+    if (!mem.startsWith(u8, did, "did:") or mem.findScalar(u8, did, '/') != null) return null;
     return did;
 }
 

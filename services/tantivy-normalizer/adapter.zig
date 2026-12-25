@@ -105,7 +105,7 @@ fn runs(a: std.mem.Allocator, value: []const u8) ![]const Run {
 }
 fn appendKey(a: std.mem.Allocator, out: *std.ArrayList([]const u8), ns: []const u8, text: []const u8) !void {
     if (out.items.len >= max_actor_keys) return error.BudgetExceeded;
-    try out.append(a, try std.fmt.allocPrint(a, "{s}{s}", .{ ns, text }));
+    try out.append(a, try a.print("{s}{s}", .{ ns, text }));
 }
 /// The prefixes of `value` up to PREFIX_CHARS codepoints, and `value` itself
 /// when it is longer and `whole` asks for it.
@@ -137,7 +137,9 @@ fn appendCjk(a: std.mem.Allocator, out: *std.ArrayList([]const u8), value: []con
     while (i + 1 < n) : (i += 1) try appendKey(a, out, "n:", value[bounds[i]..bounds[i + 2]]);
     return n;
 }
-fn less(_: void, lhs: []const u8, rhs: []const u8) bool { return std.mem.order(u8, lhs, rhs) == .lt; }
+fn less(_: void, lhs: []const u8, rhs: []const u8) bool {
+    return std.mem.order(u8, lhs, rhs) == .lt;
+}
 fn unique(a: std.mem.Allocator, values: []const []const u8) ![]const []const u8 {
     var seen = std.StringHashMap(void).init(a);
     for (values) |value| try seen.put(value, {});
@@ -159,15 +161,17 @@ fn actorPlan(a: std.mem.Allocator, req: Request) !Reply {
     try appendPrefixes(a, &keys, "h:", handle, false);
     for (handle, 0..) |c, i| if (c == '.') try appendPrefixes(a, &keys, "d:", handle[i + 1 ..], true);
     for (display_runs) |run| {
-        if (std.mem.eql(u8, run.kind, "cjk")) { _ = try appendCjk(a, &keys, run.text, true); }
-        else try appendPrefixes(a, &keys, "n:", run.text, true);
+        if (std.mem.eql(u8, run.kind, "cjk")) {
+            _ = try appendCjk(a, &keys, run.text, true);
+        } else try appendPrefixes(a, &keys, "n:", run.text, true);
     }
-    var reply: Reply = .{ .normalized_handle = handle, .normalized_display = display,
-        .keys = try unique(a, keys.items), .display_runs = display_runs };
+    var reply: Reply = .{ .normalized_handle = handle, .normalized_display = display, .keys = try unique(a, keys.items), .display_runs = display_runs };
     if (req.score) |input| {
-        var bits: u32 = 0; var score: f32 = 0;
+        var bits: u32 = 0;
+        var score: f32 = 0;
         if (ta_score_f32(input, &score, &bits) != 0) return error.InvalidScore;
-        reply.score_f32 = score; reply.score_bits = bits;
+        reply.score_f32 = score;
+        reply.score_bits = bits;
     }
     return reply;
 }
@@ -204,12 +208,8 @@ fn queryPlan(a: std.mem.Allocator, raw: []const u8) !Reply {
     }
     const flat = try unique(a, flattened.items);
     if (flat.len > 64) return error.BudgetExceeded;
-    const single = std.mem.indexOfScalar(u8, value, ' ') == null;
-    return .{ .normalized = value, .mode = if (single) "or" else "and", .keys = flat,
-        .groups = try groups.toOwnedSlice(a), .needs_verification = needs_verification,
-        .exact = if (single) try std.fmt.allocPrint(a, "e:{s}", .{value}) else null,
-        .handle_key = if (single) try std.fmt.allocPrint(a, "h:{s}", .{value}) else null,
-        .domain_key = if (single) try std.fmt.allocPrint(a, "d:{s}", .{value}) else null };
+    const single = std.mem.findScalar(u8, value, ' ') == null;
+    return .{ .normalized = value, .mode = if (single) "or" else "and", .keys = flat, .groups = try groups.toOwnedSlice(a), .needs_verification = needs_verification, .exact = if (single) try a.print("e:{s}", .{value}) else null, .handle_key = if (single) try a.print("h:{s}", .{value}) else null, .domain_key = if (single) try a.print("d:{s}", .{value}) else null };
 }
 fn displayMatches(actor_runs: []const Run, groups: []const Group) bool {
     for (groups) |group| {
@@ -218,8 +218,14 @@ fn displayMatches(actor_runs: []const Run, groups: []const Group) bool {
             if (!std.mem.eql(u8, run.kind, group.kind)) continue;
             const cjk = std.mem.eql(u8, group.kind, "cjk");
             if (!cjk or std.unicode.utf8CountCodepoints(group.text) catch 0 == 1) {
-                if (std.mem.startsWith(u8, run.text, group.text)) { found = true; break; }
-            } else if (std.mem.indexOf(u8, run.text, group.text) != null) { found = true; break; }
+                if (std.mem.startsWith(u8, run.text, group.text)) {
+                    found = true;
+                    break;
+                }
+            } else if (std.mem.find(u8, run.text, group.text) != null) {
+                found = true;
+                break;
+            }
         }
         if (!found) return false;
     }
@@ -252,7 +258,8 @@ fn process(a: std.mem.Allocator, req: Request) !Reply {
 }
 fn errorReply(err: anyerror) Reply {
     return .{ .status = switch (err) {
-        error.BudgetExceeded => "budget_exceeded", error.UnsupportedQuery => "unsupported_query",
+        error.BudgetExceeded => "budget_exceeded",
+        error.UnsupportedQuery => "unsupported_query",
         else => "invalid_input",
     }, .reason = @errorName(err) };
 }
@@ -263,45 +270,63 @@ export fn ta_plan(input: ?[*]const u8, len: usize, out: *TaResult) i32 {
     owner.* = .{ .arena = std.heap.ArenaAllocator.init(page) };
     const a = owner.arena.allocator();
     const req = std.json.parseFromSliceLeaky(Request, a, input.?[0..len], .{ .allocate = .alloc_always }) catch {
-        owner.arena.deinit(); page.destroy(owner); return -1;
+        owner.arena.deinit();
+        page.destroy(owner);
+        return -1;
     };
     const reply = process(a, req) catch |err| errorReply(err);
     const bytes = std.json.Stringify.valueAlloc(a, reply, .{}) catch {
-        owner.arena.deinit(); page.destroy(owner); return -2;
+        owner.arena.deinit();
+        page.destroy(owner);
+        return -2;
     };
     out.* = .{ .data = bytes.ptr, .len = bytes.len, .owner = owner };
     return 0;
 }
 export fn ta_result_free(result: *TaResult) void {
     const owner: *Owner = @ptrCast(@alignCast(result.owner orelse return));
-    owner.arena.deinit(); page.destroy(owner); result.* = .{};
+    owner.arena.deinit();
+    page.destroy(owner);
+    result.* = .{};
 }
-export fn ta_normalizer_version() [*:0]const u8 { return version_z[0 .. version_z.len - 1 :0].ptr; }
-export fn ta_plan_version() [*:0]const u8 { return plan_z[0 .. plan_z.len - 1 :0].ptr; }
+export fn ta_normalizer_version() [*:0]const u8 {
+    return version_z[0 .. version_z.len - 1 :0].ptr;
+}
+export fn ta_plan_version() [*:0]const u8 {
+    return plan_z[0 .. plan_z.len - 1 :0].ptr;
+}
 export fn ta_score_f32(input: f64, value: *f32, bits: *u32) i32 {
     if (!std.math.isFinite(input)) return -1;
     const result: f32 = @floatCast(input);
     if (!std.math.isFinite(result)) return -1;
-    value.* = result; bits.* = @bitCast(result); return 0;
+    value.* = result;
+    bits.* = @bitCast(result);
+    return 0;
 }
 
 test "reuse canonical normalization and native sanitizer" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator); defer arena.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
     const a = arena.allocator();
     const plan = try queryPlan(a, "ÉRIC_\\%\" (Œuvre)");
     try std.testing.expectEqualStrings("eric oeuvre", plan.normalized.?);
     try std.testing.expectEqualStrings(native.VERSION, plan.normalize_version);
 }
 test "all display words and complete long Latin prefixes" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator); defer arena.deinit(); const a = arena.allocator();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
     const actor = try actorPlan(a, .{ .op = "actor", .handle = "abcdefghijklmnopneedle.fixture.test", .display = "one two three four five six seven eight nine longdisplaytokenneedle" });
     const plan = try queryPlan(a, "one two three four five six seven eight nine");
-    try std.testing.expectEqual(@as(usize,9), plan.groups.len);
+    try std.testing.expectEqual(@as(usize, 9), plan.groups.len);
     try std.testing.expect(displayMatches(actor.display_runs, plan.groups));
     const miss = try queryPlan(a, "one two three four five six seven eight nonexistent");
     try std.testing.expect(!displayMatches(actor.display_runs, miss.groups));
     for ([_][]const u8{ "e:abcdefghijklmnopneedle.fixture.test", "h:abcd", "d:fixture.test", "d:fixt", "d:test", "n:longdisplaytokenneedle", "n:long", "n:one" }) |want| {
-        var found = false; for (actor.keys) |key| { if (std.mem.eql(u8, key, want)) found = true; }
+        var found = false;
+        for (actor.keys) |key| {
+            if (std.mem.eql(u8, key, want)) found = true;
+        }
         try std.testing.expect(found);
     }
     for (actor.keys) |key| {
@@ -311,28 +336,38 @@ test "all display words and complete long Latin prefixes" {
     }
 }
 test "CJK groups require contiguous runs and preserve nonleading bigram search" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator); defer arena.deinit(); const a = arena.allocator();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
     const plan = try queryPlan(a, "日本太");
     const valid = try actorPlan(a, .{ .op = "actor", .display = "名前日本太郎" });
     const split = try actorPlan(a, .{ .op = "actor", .display = "日本 東京 本太" });
     try std.testing.expect(plan.needs_verification);
     try std.testing.expect(displayMatches(valid.display_runs, plan.groups));
     try std.testing.expect(!displayMatches(split.display_runs, plan.groups));
-    const single = try queryPlan(a, "本"); try std.testing.expect(!displayMatches(valid.display_runs,single.groups));
+    const single = try queryPlan(a, "本");
+    try std.testing.expect(!displayMatches(valid.display_runs, single.groups));
     const mixed = try queryPlan(a, "Alice日本");
-    const partial = try actorPlan(a,.{.op="actor",.display="Alice Other"});
-    try std.testing.expect(!displayMatches(partial.display_runs,mixed.groups));
+    const partial = try actorPlan(a, .{ .op = "actor", .display = "Alice Other" });
+    try std.testing.expect(!displayMatches(partial.display_runs, mixed.groups));
 }
 test "explicit normalization budget and accepted exact boundary" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator); defer arena.deinit(); const a = arena.allocator();
-    _ = try queryPlan(a, &@as([256]u8,@splat('a')));
-    try std.testing.expectError(error.BudgetExceeded,queryPlan(a,&@as([257]u8,@splat('a'))));
-    try std.testing.expectError(error.UnsupportedQuery,queryPlan(a,"مرحبا"));
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    _ = try queryPlan(a, &@as([256]u8, @splat('a')));
+    try std.testing.expectError(error.BudgetExceeded, queryPlan(a, &@as([257]u8, @splat('a'))));
+    try std.testing.expectError(error.UnsupportedQuery, queryPlan(a, "مرحبا"));
 }
 test "score cast is finite canonical f32" {
-    var value:f32=0;var bits:u32=0;
-    try std.testing.expectEqual(@as(i32,0),ta_score_f32(0.1,&value,&bits));
-    try std.testing.expectEqual(@as(u32,0x3dcccccd),bits);
-    try std.testing.expectEqual(@as(i32,-1),ta_score_f32(std.math.inf(f64),&value,&bits));
+    var value: f32 = 0;
+    var bits: u32 = 0;
+    try std.testing.expectEqual(@as(i32, 0), ta_score_f32(0.1, &value, &bits));
+    try std.testing.expectEqual(@as(u32, 0x3dcccccd), bits);
+    try std.testing.expectEqual(@as(i32, -1), ta_score_f32(std.math.inf(f64), &value, &bits));
 }
-test { _ = native; _ = pdsmod; _ = searchmod; }
+test {
+    _ = native;
+    _ = pdsmod;
+    _ = searchmod;
+}

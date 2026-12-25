@@ -34,14 +34,14 @@ pub const Model = struct {
     arena: std.heap.ArenaAllocator,
     source: []const u8 = moderation.bsky_moderation,
     flagged: ?*const fn ([]const u8) bool = null,
-    actors: std.StringArrayHashMapUnmanaged(Actor) = .empty,
+    actors: std.array_hash_map.String(Actor) = .empty,
     queue: std.StringHashMapUnmanaged(record.QueueState) = .empty,
     /// The PLC operation an actor's identity was last read from. Forgotten
     /// with the store's own when it reopens.
     sources: std.StringHashMapUnmanaged([]const u8) = .empty,
-    labels: std.StringArrayHashMapUnmanaged(std.ArrayList(Row)) = .empty,
-    overrides: std.StringArrayHashMapUnmanaged(record.PolicyEntry) = .empty,
-    domains: std.StringArrayHashMapUnmanaged(record.PolicyEntry) = .empty,
+    labels: std.array_hash_map.String(std.ArrayList(Row)) = .empty,
+    overrides: std.array_hash_map.String(record.PolicyEntry) = .empty,
+    domains: std.array_hash_map.String(record.PolicyEntry) = .empty,
     /// `log.items[i]` is the DID of change sequence `i + 1`.
     log: std.ArrayList([]const u8) = .empty,
     floor: u64 = 0,
@@ -56,7 +56,7 @@ pub const Model = struct {
     actor_format: ?u64 = null,
     rescore_next: ?[]const u8 = null,
     /// Lowercase domains whose sweep is owed.
-    owed: std.StringArrayHashMapUnmanaged(void) = .empty,
+    owed: std.array_hash_map.String(void) = .empty,
     pending: std.ArrayList([]const u8) = .empty,
     now: u64 = 0,
 
@@ -260,7 +260,7 @@ pub const Model = struct {
                 .source = row.source,
                 .uri = switch (row.subject) {
                     .account => did,
-                    .profile => std.fmt.allocPrint(self.mem(), "at://{s}/app.bsky.actor.profile/self", .{did}) catch @panic("out of memory"),
+                    .profile => self.mem().print("at://{s}/app.bsky.actor.profile/self", .{did}) catch @panic("out of memory"),
                 },
                 .value = row.value,
                 .created = row.stored.created,

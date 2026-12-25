@@ -725,7 +725,7 @@ test "every enum value and every single-field difference survives the encoding" 
         try actor.encode(.compact, gpa, &out);
         try testing.expectEqualDeep(actor, try Actor.decode(arena.allocator(), out.items));
     };
-    inline for (comptime std.meta.fieldNames(Actor)) |name| {
+    inline for (@typeInfo(Actor).@"struct".field_names) |name| {
         var changed = full;
         switch (@FieldType(Actor, name)) {
             []const u8 => @field(changed, name) = "changed",
@@ -747,7 +747,7 @@ test "every enum value and every single-field difference survives the encoding" 
 }
 
 test "content equality ignores scheduling fields and nothing else" {
-    inline for (comptime std.meta.fieldNames(Actor)) |name| {
+    inline for (@typeInfo(Actor).@"struct".field_names) |name| {
         var changed = full;
         switch (@FieldType(Actor, name)) {
             []const u8 => @field(changed, name) = "changed",

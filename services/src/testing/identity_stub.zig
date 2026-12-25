@@ -104,7 +104,7 @@ pub const Stub = struct {
     /// keep-alive timeout ran out would.
     pub fn closeIdle(self: *Stub, how: CloseHow) !void {
         var url_buf: [96]u8 = undefined;
-        const url = try std.fmt.bufPrint(&url_buf, "https://plc.directory/__close_idle?how={s}", .{@tagName(how)});
+        const url = try std.mem.print(&url_buf, "https://plc.directory/__close_idle?how={s}", .{@tagName(how)});
         const result = try self.control.fetch(.{ .url = url });
         self.control.allocator.free(result.body);
     }

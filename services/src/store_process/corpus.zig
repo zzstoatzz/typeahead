@@ -191,8 +191,8 @@ test "paced pages retain complete counts and can stop before reading" {
     defer f.destroy();
     var changes: std.ArrayList(store_mod.Change) = .empty;
     for (0..1007) |i| {
-        const did = try std.fmt.allocPrint(f.arena.allocator(), "did:plc:scan{d:0>5}", .{i});
-        const handle = try std.fmt.allocPrint(f.arena.allocator(), "scan{d}.test", .{i});
+        const did = try f.arena.allocator().print("did:plc:scan{d:0>5}", .{i});
+        const handle = try f.arena.allocator().print("scan{d}.test", .{i});
         try changes.append(f.arena.allocator(), .{ .profile = .{ .did = did, .handle = handle } });
     }
     _ = try f.commit(changes.items, null);

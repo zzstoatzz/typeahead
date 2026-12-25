@@ -124,7 +124,7 @@ pub fn sweepDomains(gpa: std.mem.Allocator, store: *Store, model: *Model, step: 
 /// as of the moment its change was consumed.
 pub const Bridge = struct {
     arena: std.heap.ArenaAllocator,
-    index: std.StringArrayHashMapUnmanaged(record.Actor) = .empty,
+    index: std.array_hash_map.String(record.Actor) = .empty,
     position: u64 = 0,
     consumed: u64 = 0,
 

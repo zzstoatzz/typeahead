@@ -85,7 +85,7 @@ const Rig = struct {
     }
 
     fn did(self: *Rig, n: usize) []const u8 {
-        return std.fmt.allocPrint(self.arena, "did:plc:{d:0>24}", .{n}) catch @panic("out of memory");
+        return self.arena.print("did:plc:{d:0>24}", .{n}) catch @panic("out of memory");
     }
 
     fn write(self: *Rig, list: []const store_mod.Change) !void {
@@ -101,8 +101,8 @@ const Rig = struct {
         try self.write(&.{switch (self.random.uintLessThan(u8, 12)) {
             0...4 => .{ .profile = .{
                 .did = subject,
-                .handle = try std.fmt.allocPrint(self.arena, "user{d}.test", .{n % 90}),
-                .display_name = try std.fmt.allocPrint(self.arena, "name {d}", .{n}),
+                .handle = try self.arena.print("user{d}.test", .{n % 90}),
+                .display_name = try self.arena.print("name {d}", .{n}),
             } },
             5 => .{ .observe = .{ .did = subject } },
             6, 7 => .{ .gone = .{ .did = subject, .status = if (n % 2 == 0) .deleted else .deactivated } },
@@ -241,7 +241,7 @@ test "the index converges to the store through kills of the bridge, the owner an
         }
         try rig.expectConverged();
         rig.tally.resyncs += rig.bridge.health().resyncs_started;
-        inline for (comptime std.meta.fieldNames(Rig.Tally)) |name| @field(total, name) += @field(rig.tally, name);
+        inline for (@typeInfo(Rig.Tally).@"struct".field_names) |name| @field(total, name) += @field(rig.tally, name);
     }
     errdefer std.debug.print("bridge convergence coverage: {any}\n", .{total});
     try testing.expect(total.dropped > 5 and total.bridge_restarts > 1 and total.owner_restarts > 1);
@@ -277,7 +277,7 @@ test "the writer and the bridge hold each table's metadata once between them, ac
 
     for (0..3) |round| {
         for (0..200) |i| {
-            const did = try std.fmt.allocPrint(f.arena.allocator(), "did:plc:{d}-{d}", .{ round, i });
+            const did = try f.arena.allocator().print("did:plc:{d}-{d}", .{ round, i });
             _ = try f.commit(&.{.{ .profile = .{ .did = did, .handle = "a.test" } }}, null);
         }
         if (round == 1) {
@@ -360,7 +360,7 @@ test "the bridge keeps the index's policy snapshot fresh from the store's policy
     }
     try testing.expect(server.policy_snapshots > 0);
     try testing.expectEqual(@as(?u64, f.now()), server.policy_observed_at);
-    try testing.expect(std.mem.indexOf(u8, server.last_reconcile, "\"blocked_domains\":[\"spam.example\"]") != null);
+    try testing.expect(std.mem.find(u8, server.last_reconcile, "\"blocked_domains\":[\"spam.example\"]") != null);
 
     const before = server.policy_snapshots;
     f.advance(31);
@@ -377,7 +377,7 @@ test "the bridge keeps the index's policy snapshot fresh from the store's policy
         _ = f.owner.turn(0);
         if ((try bridge.step()).idle) break;
     }
-    try testing.expect(std.mem.indexOf(u8, server.last_reconcile, "\"blocked_domains\":[]") != null);
+    try testing.expect(std.mem.find(u8, server.last_reconcile, "\"blocked_domains\":[]") != null);
 }
 
 test "the index is sent the profile-card fields: description, banner, the content's update time and whether the profile was ever read" {

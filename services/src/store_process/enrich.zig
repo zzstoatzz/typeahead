@@ -149,7 +149,7 @@ const hex = "0123456789ABCDEF";
 fn encoded(arena: Allocator, text: []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     for (text) |c| {
-        if (std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "-_.!~*'()", c) != null) {
+        if (std.ascii.isAlphanumeric(c) or std.mem.findScalar(u8, "-_.!~*'()", c) != null) {
             try out.append(arena, c);
         } else try out.appendSlice(arena, &.{ '%', hex[c >> 4], hex[c & 15] });
     }
@@ -166,10 +166,10 @@ pub fn pdsOrigin(arena: Allocator, pds: []const u8) !?[]const u8 {
     const path = try uri.path.toRawMaybeAlloc(arena);
     if (path.len != 0 and !std.mem.eql(u8, path, "/")) return null;
     const host = try (uri.host orelse return null).toRawMaybeAlloc(arena);
-    if (std.mem.indexOfScalar(u8, host, '.') == null) return null;
+    if (std.mem.findScalar(u8, host, '.') == null) return null;
     const lower = try std.ascii.allocLowerString(arena, host);
-    if (uri.port) |port| if (port != 443) return try std.fmt.allocPrint(arena, "https://{s}:{d}", .{ lower, port });
-    return try std.fmt.allocPrint(arena, "https://{s}", .{lower});
+    if (uri.port) |port| if (port != 443) return try arena.print("https://{s}:{d}", .{ lower, port });
+    return try arena.print("https://{s}", .{lower});
 }
 
 fn member(value: Value, name: []const u8) ?Value {
@@ -300,7 +300,7 @@ pub const Enricher = struct {
     }
 
     fn blacksky(self: *Enricher, arena: Allocator, did: []const u8) !?Value {
-        const url = try std.fmt.allocPrint(arena, "{s}/xrpc/app.bsky.actor.getProfile?actor={s}", .{ self.options.blacksky_url, try encoded(arena, did) });
+        const url = try arena.print("{s}/xrpc/app.bsky.actor.getProfile?actor={s}", .{ self.options.blacksky_url, try encoded(arena, did) });
         const response = self.request(arena, url);
         if (response.status != 200) return null;
         const body = parsed(arena, response.body) orelse return null;
@@ -314,7 +314,7 @@ pub const Enricher = struct {
     fn record(self: *Enricher, arena: Allocator, did: []const u8, pds: []const u8) !?struct { profile: Value, whole: bool } {
         const origin = try pdsOrigin(arena, pds) orelse return null;
         for ([_][]const u8{ "app.bsky.actor.profile", "sh.tangled.actor.profile" }, 0..) |collection, index| {
-            const url = try std.fmt.allocPrint(arena, "{s}/xrpc/com.atproto.repo.getRecord?repo={s}&collection={s}&rkey=self", .{ origin, try encoded(arena, did), collection });
+            const url = try arena.print("{s}/xrpc/com.atproto.repo.getRecord?repo={s}&collection={s}&rkey=self", .{ origin, try encoded(arena, did), collection });
             const response = self.request(arena, url);
             if (response.status != 200) continue;
             const value = member(parsed(arena, response.body) orelse continue, "value") orelse continue;
@@ -340,7 +340,7 @@ pub const Enricher = struct {
     fn fallback(self: *Enricher, arena: Allocator, job: RefreshJob, now_ms: i64) !Verdict {
         if (job.pds.len == 0 or job.override == .hide) return .absent;
         if (job.override != .show) {
-            const url = try std.fmt.allocPrint(arena, "{s}/xrpc/app.bsky.actor.getProfile?actor={s}", .{ self.options.appview_url, try encoded(arena, job.did) });
+            const url = try arena.print("{s}/xrpc/app.bsky.actor.getProfile?actor={s}", .{ self.options.appview_url, try encoded(arena, job.did) });
             const response = self.request(arena, url);
             if (taughtNothing(response.status)) {
                 self.failed(response);
@@ -358,7 +358,7 @@ pub const Enricher = struct {
 
     fn enrichment(self: *const Enricher, job: RefreshJob, found: Found) Change {
         const f = found.fields;
-        const handle = if (f.handle.len <= store_mod.keys.max_handle and std.mem.indexOfScalar(u8, f.handle, 0) == null) f.handle else "";
+        const handle = if (f.handle.len <= store_mod.keys.max_handle and std.mem.findScalar(u8, f.handle, 0) == null) f.handle else "";
         return .{ .enrichment = .{
             .did = job.did,
             .source = found.source,

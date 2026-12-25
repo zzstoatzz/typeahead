@@ -74,7 +74,7 @@ pub const Subject = enum(u8) { account = 'a', profile = 'p' };
 pub const Cursor = enum { relay, labeler, plc, bridge, next_change, change_floor, format, control_policy, control_requests, control_generation, score_version, rescore_next, actor_format };
 
 fn checked(part: []const u8, max: usize) Error![]const u8 {
-    if (part.len == 0 or part.len > max or std.mem.indexOfScalar(u8, part, 0) != null) return error.InvalidKeyPart;
+    if (part.len == 0 or part.len > max or std.mem.findScalar(u8, part, 0) != null) return error.InvalidKeyPart;
     return part;
 }
 
@@ -248,7 +248,7 @@ pub fn parseChange(key: []const u8) ParseError!u64 {
 
 pub fn parseHandle(key: []const u8) ParseError!Handle {
     const rest = try body(key, .handle, 3);
-    const at = std.mem.indexOfScalar(u8, rest, 0) orelse return error.CorruptKey;
+    const at = std.mem.findScalar(u8, rest, 0) orelse return error.CorruptKey;
     if (at == 0 or at + 1 == rest.len) return error.CorruptKey;
     return .{ .handle = rest[0..at], .did = rest[at + 1 ..] };
 }

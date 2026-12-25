@@ -39,8 +39,8 @@ const slow_case: Case = .{ .kind = "slow", .expected = "retry handle_unverified 
 fn describe(buf: []u8, job: identity.Job, outcome: identity.Outcome) ![]const u8 {
     var text_buf: [256]u8 = undefined;
     const text = switch (outcome) {
-        .resolved => |r| try std.fmt.bufPrint(&text_buf, "{s} {} {s}", .{ r.handle orelse "-", r.handle_verified, r.pds orelse "-" }),
-        .retry => |r| try std.fmt.bufPrint(&text_buf, "retry {s} {d} {s}", .{ r.@"error", r.delay_seconds, r.pds orelse "-" }),
+        .resolved => |r| try std.mem.print(&text_buf, "{s} {} {s}", .{ r.handle orelse "-", r.handle_verified, r.pds orelse "-" }),
+        .retry => |r| try std.mem.print(&text_buf, "retry {s} {d} {s}", .{ r.@"error", r.delay_seconds, r.pds orelse "-" }),
     };
     const size = std.mem.replacementSize(u8, text, job.did.slice()[8..], "<id>");
     _ = std.mem.replace(u8, text, job.did.slice()[8..], "<id>", buf);
@@ -56,7 +56,7 @@ fn expectCase(resolver: *identity.Resolver, case: Case, n: u64) !void {
     try testing.expectEqualStrings(case.expected, try describe(&buf, job, seen.outcome));
     var tag_buf: [64]u8 = undefined;
     const answered = !std.mem.startsWith(u8, case.expected, "retry did_unavailable");
-    try testing.expectEqualStrings(if (answered) try std.fmt.bufPrint(&tag_buf, "cid-{s}", .{job.did.slice()[8..]}) else "", seen.operation);
+    try testing.expectEqualStrings(if (answered) try std.mem.print(&tag_buf, "cid-{s}", .{job.did.slice()[8..]}) else "", seen.operation);
 }
 
 const Fixture = struct {

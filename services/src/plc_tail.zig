@@ -72,7 +72,7 @@ pub const Page = struct {
 /// Read one export page after `cursor`. Everything in the result is owned by
 /// `arena`, except `next`, which may be `cursor` itself.
 pub fn fetchPage(arena: Allocator, plc: *HttpTransport, cursor: []const u8) !Page {
-    const url = try std.fmt.allocPrint(arena, "{s}?count={d}&after={s}", .{ EXPORT_URL, PAGE_SIZE, cursor });
+    const url = try arena.print("{s}?count={d}&after={s}", .{ EXPORT_URL, PAGE_SIZE, cursor });
     const response = try plc.fetch(.{ .url = url });
     defer plc.allocator.free(response.body);
     if (response.status != .ok) {

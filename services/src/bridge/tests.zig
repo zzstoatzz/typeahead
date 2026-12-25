@@ -41,14 +41,14 @@ const Rig = struct {
     }
 
     fn id(self: *Rig, n: usize) []const u8 {
-        return std.fmt.allocPrint(self.arena.allocator(), "did:plc:test{d:0>5}", .{n}) catch @panic("out of memory");
+        return self.arena.allocator().print("did:plc:test{d:0>5}", .{n}) catch @panic("out of memory");
     }
 
     fn make(self: *Rig, n: usize, name: []const u8) !source.Actor {
         const a = self.arena.allocator();
         return .{
-            .handle = try std.fmt.allocPrint(a, "user{d}.test", .{n}),
-            .display_name = try std.fmt.allocPrint(a, "{s} {d}", .{ name, n }),
+            .handle = try a.print("user{d}.test", .{n}),
+            .display_name = try a.print("{s} {d}", .{ name, n }),
             .quality_score = @floatFromInt(n),
         };
     }
@@ -451,7 +451,7 @@ test "a position below the log's floor forces a resync that also removes what th
     try testing.expect(rig.cursor().reconciliation.last_completed_at == null);
     try testing.expectEqual(@as(u64, 2), rig.cursor().reconciliation.round);
     try testing.expectEqual(rig.store.next_change, rig.cursor().position);
-    try testing.expect(std.mem.indexOf(u8, slow.health().lastError(), "floor") != null);
+    try testing.expect(std.mem.find(u8, slow.health().lastError(), "floor") != null);
 
     try settle(&slow);
     try testing.expect(rig.server.documents.get(rig.id(2)).?.deleted);
@@ -570,7 +570,7 @@ test "a record the index cannot hold becomes a counted tombstone and an inadmiss
     try testing.expect(rig.server.documents.get(rig.id(2)).?.deleted);
     try testing.expect(rig.server.documents.get("not-a-did") == null);
     try testing.expectEqual(@as(u64, 3), bridge.health().rejected);
-    try testing.expect(std.mem.indexOf(u8, bridge.health().lastError(), "inadmissible") != null);
+    try testing.expect(std.mem.find(u8, bridge.health().lastError(), "inadmissible") != null);
     try testing.expectEqual(rig.store.next_change, rig.cursor().position);
     try testing.expectEqual(@as(?u64, rig.store.next_change), rig.store.bridge);
 
@@ -591,8 +591,8 @@ test "a server refusal stops progress, names the batch and halves the next attem
     rig.server.fault = .invalid;
     try testing.expectError(error.Rejected, bridge.step());
     try testing.expectEqual(@as(?u64, 1), rig.store.bridge);
-    try testing.expect(std.mem.indexOf(u8, bridge.health().lastError(), "injected refusal") != null);
-    try testing.expect(std.mem.indexOf(u8, bridge.health().lastError(), "did:plc:test00000") != null);
+    try testing.expect(std.mem.find(u8, bridge.health().lastError(), "injected refusal") != null);
+    try testing.expect(std.mem.find(u8, bridge.health().lastError(), "did:plc:test00000") != null);
 
     const before = rig.server.reconciles;
     try settle(&bridge);

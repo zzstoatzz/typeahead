@@ -38,9 +38,9 @@ fn parseStrings(comptime text: []const u8) []const []const u8 {
             },
             '"' => {
                 if (!expect_value) @compileError("identity quarantine: missing comma");
-                const end = std.mem.indexOfScalarPos(u8, text, at + 1, '"') orelse @compileError("identity quarantine: unterminated string");
+                const end = std.mem.findScalarPos(u8, text, at + 1, '"') orelse @compileError("identity quarantine: unterminated string");
                 const value = text[at + 1 .. end];
-                if (std.mem.indexOfScalar(u8, value, '\\') != null) @compileError("identity quarantine: escapes are not supported");
+                if (std.mem.findScalar(u8, value, '\\') != null) @compileError("identity quarantine: escapes are not supported");
                 out = out ++ [_][]const u8{value};
                 at = end;
                 expect_value = false;

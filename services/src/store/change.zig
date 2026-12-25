@@ -334,7 +334,7 @@ pub fn retryDelay(requested: u64) u64 {
 pub const Invalid = error{InvalidChange};
 
 fn part(text: []const u8, max: usize, required: bool) Invalid!void {
-    if (text.len > max or (required and text.len == 0) or std.mem.indexOfScalar(u8, text, 0) != null) return error.InvalidChange;
+    if (text.len > max or (required and text.len == 0) or std.mem.findScalar(u8, text, 0) != null) return error.InvalidChange;
 }
 
 fn checkDid(text: []const u8) Invalid!void {
@@ -403,7 +403,7 @@ pub fn subjectOf(did: []const u8, uri: []const u8) ?keys.Subject {
 pub fn subjectUri(arena: std.mem.Allocator, did: []const u8, subject: keys.Subject) ![]const u8 {
     return switch (subject) {
         .account => did,
-        .profile => std.fmt.allocPrint(arena, "at://{s}" ++ profile_suffix, .{did}),
+        .profile => arena.print("at://{s}" ++ profile_suffix, .{did}),
     };
 }
 

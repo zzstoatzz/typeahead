@@ -124,7 +124,7 @@ pub fn load(getenv: Getenv) Error!Config {
         config.index = .{
             .admin_url = std.mem.trimEnd(u8, url, "/"),
             .admin_secret = secret,
-            .source_id = getenv("INDEX_SOURCE_ID") orelse (std.fmt.bufPrint(&source_id_buf, "{s}-store", .{getenv("FLY_APP_NAME") orelse "local"}) catch "local-store"),
+            .source_id = getenv("INDEX_SOURCE_ID") orelse (std.mem.print(&source_id_buf, "{s}-store", .{getenv("FLY_APP_NAME") orelse "local"}) catch "local-store"),
             .adopt_cursor = if (getenv("INDEX_ADOPT_CURSOR")) |text| std.mem.eql(u8, text, "1") else false,
         };
         if (getenv("INDEX_PUSH_INTERVAL_MS")) |text| {

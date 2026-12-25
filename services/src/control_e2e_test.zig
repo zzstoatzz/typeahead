@@ -45,15 +45,15 @@ const WorkerRecord = struct {
     fn get(context: *anyopaque, arena: std.mem.Allocator, url: []const u8, authorization: []const u8) control.Response {
         const self: *WorkerRecord = @ptrCast(@alignCast(context));
         if (!std.mem.eql(u8, authorization, "Bearer " ++ slot_secret)) return .{ .status = 401 };
-        if (std.mem.indexOf(u8, url, control.requests_path) != null) {
-            const taken = std.mem.indexOf(u8, url, "after=0&") == null;
-            const body = std.fmt.allocPrint(arena, "{{\"generation\":1,\"requests\":[{s}],\"more\":false}}", .{if (taken) "" else self.requests}) catch return .{};
+        if (std.mem.find(u8, url, control.requests_path) != null) {
+            const taken = std.mem.find(u8, url, "after=0&") == null;
+            const body = arena.print("{{\"generation\":1,\"requests\":[{s}],\"more\":false}}", .{if (taken) "" else self.requests}) catch return .{};
             return .{ .status = 200, .body = body };
         }
         self.polls += 1;
-        const held = std.fmt.allocPrint(arena, "after={d}", .{self.revision}) catch return .{};
+        const held = arena.print("after={d}", .{self.revision}) catch return .{};
         if (std.mem.endsWith(u8, url, held)) return .{ .status = 304 };
-        const body = std.fmt.allocPrint(arena, "{{\"generation\":1,\"revision\":{d},\"overrides\":[{s}],\"blocked_domains\":[{s}]}}", .{ self.revision, self.overrides, self.domains }) catch return .{};
+        const body = arena.print("{{\"generation\":1,\"revision\":{d},\"overrides\":[{s}],\"blocked_domains\":[{s}]}}", .{ self.revision, self.overrides, self.domains }) catch return .{};
         return .{ .status = 200, .body = body };
     }
 };
@@ -89,7 +89,7 @@ const Slot = struct {
     }
 
     fn path(self: *Slot, name: []const u8) ![]const u8 {
-        return std.fmt.allocPrint(self.arena.allocator(), ".zig-cache/tmp/{s}/{s}", .{ self.tmp.sub_path, name });
+        return self.arena.allocator().print(".zig-cache/tmp/{s}/{s}", .{ self.tmp.sub_path, name });
     }
 
     fn freePort(self: *Slot) !u16 {
@@ -109,7 +109,7 @@ const Slot = struct {
         try self.environment.put("ADMIN_SECRET", admin_secret);
         _ = self.environment.swapRemove("TYPEAHEAD_TEST_CRASH");
         const now: u64 = @intCast(@divFloor(Io.Timestamp.now(self.io, .real).nanoseconds, std.time.ns_per_s));
-        const seed = try std.fmt.allocPrint(a, "{{\"type\":\"manifest\",\"build_id\":\"control-e2e\",\"source_watermark\":{d}," ++
+        const seed = try a.print("{{\"type\":\"manifest\",\"build_id\":\"control-e2e\",\"source_watermark\":{d}," ++
             "\"actor_count\":0,\"source_actor_count\":0,\"partial\":false}}\n" ++
             "{{\"type\":\"end\",\"build_id\":\"control-e2e\",\"actor_count\":0," ++
             "\"actors_sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}}\n", .{now - 86_400});
@@ -122,10 +122,10 @@ const Slot = struct {
         });
         if (!(try import.wait(self.io)).success()) return error.ImportFailed;
 
-        const listen = try std.fmt.allocPrint(a, "127.0.0.1:{d}", .{try self.freePort()});
-        const admin_listen = try std.fmt.allocPrint(a, "127.0.0.1:{d}", .{try self.freePort()});
-        self.public = try std.fmt.allocPrint(a, "http://{s}", .{listen});
-        self.admin = try std.fmt.allocPrint(a, "http://{s}", .{admin_listen});
+        const listen = try a.print("127.0.0.1:{d}", .{try self.freePort()});
+        const admin_listen = try a.print("127.0.0.1:{d}", .{try self.freePort()});
+        self.public = try a.print("http://{s}", .{listen});
+        self.admin = try a.print("http://{s}", .{admin_listen});
         self.server = try std.process.spawn(self.io, .{
             .argv = &.{ binary, "serve", "--data", data, "--listen", listen, "--admin-listen", admin_listen },
             .environ_map = &self.environment,
@@ -142,7 +142,7 @@ const Slot = struct {
     }
 
     fn status(self: *Slot, target: []const u8) !u16 {
-        const url = try std.fmt.allocPrint(self.arena.allocator(), "{s}{s}", .{ self.public, target });
+        const url = try self.arena.allocator().print("{s}{s}", .{ self.public, target });
         var result = try self.http.fetch(.{ .url = url, .deadline_ns = 10 * std.time.ns_per_s });
         defer result.deinit(self.gpa);
         return @backingInt(result.status);
@@ -151,7 +151,7 @@ const Slot = struct {
     /// Whether the engine's public search for `term` returns `did`.
     fn finds(self: *Slot, term: []const u8, did: []const u8) !bool {
         const a = self.arena.allocator();
-        const url = try std.fmt.allocPrint(a, "{s}/search?q={s}&limit=10", .{ self.public, term });
+        const url = try a.print("{s}/search?q={s}&limit=10", .{ self.public, term });
         var result = try self.http.fetch(.{ .url = url, .deadline_ns = 10 * std.time.ns_per_s });
         defer result.deinit(self.gpa);
         if (result.status != .ok) {

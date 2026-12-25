@@ -70,13 +70,13 @@ const Fixture = struct {
         };
         try self.environment.put("ADMIN_SECRET", secret);
         _ = self.environment.swapRemove("TYPEAHEAD_TEST_CRASH");
-        self.data = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/data", .{self.tmp.sub_path});
+        self.data = try a.print(".zig-cache/tmp/{s}/data", .{self.tmp.sub_path});
         const public_port = try self.freePort();
         const admin_port = try self.freePort();
-        self.listen = try std.fmt.allocPrint(a, "127.0.0.1:{d}", .{public_port});
-        self.admin_listen = try std.fmt.allocPrint(a, "127.0.0.1:{d}", .{admin_port});
-        self.public = try std.fmt.allocPrint(a, "http://{s}", .{self.listen});
-        self.admin = try std.fmt.allocPrint(a, "http://{s}", .{self.admin_listen});
+        self.listen = try a.print("127.0.0.1:{d}", .{public_port});
+        self.admin_listen = try a.print("127.0.0.1:{d}", .{admin_port});
+        self.public = try a.print("http://{s}", .{self.listen});
+        self.admin = try a.print("http://{s}", .{self.admin_listen});
         self.endpoint = .{ .http = &self.http, .base_url = self.admin, .authorization = "Bearer " ++ secret };
         self.chaos = .{ .inner = self.endpoint.transport() };
     }
@@ -104,12 +104,12 @@ const Fixture = struct {
     /// so the server is not ready until the bridge has made it fresh.
     fn importEmptyIndex(self: *Fixture) !void {
         const a = self.arena.allocator();
-        const seed = try std.fmt.allocPrint(a, "{{\"type\":\"manifest\",\"build_id\":\"bridge-integration\",\"source_watermark\":{d}," ++
+        const seed = try a.print("{{\"type\":\"manifest\",\"build_id\":\"bridge-integration\",\"source_watermark\":{d}," ++
             "\"actor_count\":0,\"source_actor_count\":0,\"partial\":false}}\n" ++
             "{{\"type\":\"end\",\"build_id\":\"bridge-integration\",\"actor_count\":0," ++
             "\"actors_sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}}\n", .{self.now() - 86_400});
         try self.tmp.dir.writeFile(self.io, .{ .sub_path = "seed.jsonl", .data = seed });
-        const seed_path = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/seed.jsonl", .{self.tmp.sub_path});
+        const seed_path = try a.print(".zig-cache/tmp/{s}/seed.jsonl", .{self.tmp.sub_path});
         var child = try std.process.spawn(self.io, .{
             .argv = &.{ self.binary, "import", "--data", self.data, "--input", seed_path },
             .stdout = .ignore,
@@ -160,7 +160,7 @@ const Fixture = struct {
     }
 
     fn fetch(self: *Fixture, base: []const u8, path: []const u8) !zat.HttpTransport.FetchResult {
-        const url = try std.fmt.allocPrint(self.arena.allocator(), "{s}{s}", .{ base, path });
+        const url = try self.arena.allocator().print("{s}{s}", .{ base, path });
         return self.http.fetch(.{ .url = url, .deadline_ns = 10 * std.time.ns_per_s });
     }
 
@@ -187,7 +187,7 @@ const Fixture = struct {
     /// The public profile `/search` returns for `did` when asked for `term`,
     /// or null when the answer does not include it.
     fn find(self: *Fixture, term: []const u8, did: []const u8) !?json.ObjectMap {
-        const path = try std.fmt.allocPrint(self.arena.allocator(), "/search?q={s}&limit=10", .{term});
+        const path = try self.arena.allocator().print("/search?q={s}&limit=10", .{term});
         const answer = try self.getJson(self.public, path);
         for (answer.object.get("actors").?.array.items) |item| {
             if (std.mem.eql(u8, item.object.get("did").?.string, did)) return item.object;
@@ -196,14 +196,14 @@ const Fixture = struct {
     }
 
     fn id(self: *Fixture, n: usize) []const u8 {
-        return std.fmt.allocPrint(self.arena.allocator(), "did:plc:bridge{d:0>5}", .{n}) catch @panic("out of memory");
+        return self.arena.allocator().print("did:plc:bridge{d:0>5}", .{n}) catch @panic("out of memory");
     }
 
     fn make(self: *Fixture, n: usize, generation: usize) !source.Actor {
         const a = self.arena.allocator();
         return .{
-            .handle = try std.fmt.allocPrint(a, "u{d:0>5}g{d}.bridge.test", .{ n, generation }),
-            .display_name = try std.fmt.allocPrint(a, "Person{d:0>5}g{d}", .{ n, generation }),
+            .handle = try a.print("u{d:0>5}g{d}.bridge.test", .{ n, generation }),
+            .display_name = try a.print("Person{d:0>5}g{d}", .{ n, generation }),
             .avatar = "bafkreibridgeavatar",
             .pds = "https://pds.bridge.test",
             .created_at = "2026-11-10T00:00:00Z",
@@ -211,7 +211,7 @@ const Fixture = struct {
             .followers_count = n,
             .posts_count = generation,
             .quality_score = @floatFromInt(1 + n % 97),
-            .description = if (n % 4 == 0) try std.fmt.allocPrint(a, "about {d}\nsecond line", .{n}) else "",
+            .description = if (n % 4 == 0) try a.print("about {d}\nsecond line", .{n}) else "",
             .banner = if (n % 4 == 0) "bafkreibridgebanner" else "",
             .updated_at = if (n % 4 == 0) 1_794_000_000 + n else 0,
             .profile_checked = n % 2 == 0,
@@ -230,10 +230,10 @@ const Fixture = struct {
     }
 
     /// Every document the index holds, through /admin/source-page.
-    fn indexedDids(self: *Fixture) !std.StringArrayHashMapUnmanaged(void) {
+    fn indexedDids(self: *Fixture) !std.array_hash_map.String(void) {
         const a = self.arena.allocator();
         const client: wire.Client = .{ .transport = self.endpoint.transport() };
-        var all: std.StringArrayHashMapUnmanaged(void) = .empty;
+        var all: std.array_hash_map.String(void) = .empty;
         var after: []const u8 = "";
         while (true) {
             const page = try client.sourcePage(a, after, 500);
@@ -266,7 +266,7 @@ const Fixture = struct {
         var at: usize = 0;
         while (at < dids.len) : (at += 500) {
             const end = @min(dids.len, at + 500);
-            const url = try std.fmt.allocPrint(a, "{s}/admin/source-state", .{self.admin});
+            const url = try a.print("{s}/admin/source-state", .{self.admin});
             var result = try self.http.fetch(.{
                 .url = url,
                 .method = .POST,
@@ -386,7 +386,7 @@ test "the bridge keeps a real Tantivy server equal to the store through changes,
     try testing.expectEqual(@as(u64, actor_count), b.health().applied);
 
     // What the public read endpoint returns is what the store holds.
-    const read = (try f.getJson(f.public, try std.fmt.allocPrint(f.arena.allocator(), "/actors?actor={s}&actor=u00003g0.bridge.test", .{f.id(1000)}))).object.get("actors").?.array.items;
+    const read = (try f.getJson(f.public, try f.arena.allocator().print("/actors?actor={s}&actor=u00003g0.bridge.test", .{f.id(1000)}))).object.get("actors").?.array.items;
     try testing.expectEqual(@as(usize, 2), read.len);
     try testing.expectEqualStrings("about 1000\nsecond line", read[0].object.get("description").?.string);
     try testing.expectEqualStrings("bafkreibridgebanner", read[0].object.get("banner_url").?.string);

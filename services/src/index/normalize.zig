@@ -217,7 +217,7 @@ fn widthFoldAscii(cp: u21) ?u8 {
 /// Used by both the width-fold path and the Latin fold loop — one code path,
 /// no "almost-same" duplication.
 fn emitAscii(
-    out: *std.ArrayListUnmanaged(u8),
+    out: *std.ArrayList(u8),
     c: u8,
     underscore: UnderscorePolicy,
     pending_space: *bool,
@@ -251,7 +251,7 @@ fn emitAscii(
 }
 
 fn normalizeWith(arena: Allocator, raw: []const u8, underscore: UnderscorePolicy) ![]const u8 {
-    var out: std.ArrayListUnmanaged(u8) = .empty;
+    var out: std.ArrayList(u8) = .empty;
     // +8 slack so a multi-byte CJK codepoint appended at the MAX_OUTPUT
     // boundary still fits before the next-iteration break.
     try out.ensureTotalCapacityPrecise(arena, @min(raw.len + 4, MAX_OUTPUT + 8));
@@ -268,11 +268,14 @@ fn normalizeWith(arena: Allocator, raw: []const u8, underscore: UnderscorePolicy
             continue;
         };
         if (i + cp_len > raw.len) break;
-        const cp = std.unicode.utf8Decode(raw[i .. i + cp_len]) catch {
-            i += cp_len;
-            continue;
-        };
-        i += cp_len;
+        defer i += cp_len;
+        const cp = (switch (cp_len) {
+            1 => raw[i],
+            2 => std.unicode.utf8Decode2(raw[i..][0..2].*),
+            3 => std.unicode.utf8Decode3(raw[i..][0..3].*),
+            4 => std.unicode.utf8Decode4(raw[i..][0..4].*),
+            else => unreachable,
+        }) catch continue;
 
         // 1. full-width / ideographic → ASCII, then shared classify path.
         if (widthFoldAscii(cp)) |raw_c| {

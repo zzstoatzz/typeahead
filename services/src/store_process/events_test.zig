@@ -104,7 +104,7 @@ fn expectLabels(f: *Fixture, did: []const u8, expected: []const []const u8) !voi
     for (expected, actor.labels) |want, got| {
         const kind = if (std.mem.eql(u8, got.source, mod)) "mod" else "self";
         const subject = if (std.mem.eql(u8, got.uri, did)) "account" else "profile";
-        const text = try std.fmt.allocPrint(f.arena.allocator(), "{s}:{s}:{s}", .{ kind, subject, got.value });
+        const text = try f.arena.allocator().print("{s}:{s}:{s}", .{ kind, subject, got.value });
         try testing.expectEqualStrings(want, text);
     }
 }

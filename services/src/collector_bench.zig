@@ -248,10 +248,10 @@ fn buildBase(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, config: Con
             const custom = random.next() % 10 == 0;
             _ = try batch.apply(.{ .profile = .{
                 .did = &did,
-                .handle = try std.fmt.bufPrint(&handle_buf, "{s}{d}.{s}", .{ words[@intCast(index % words.len)], index, if (custom) "example.com" else "bsky.social" }),
+                .handle = try std.mem.print(&handle_buf, "{s}{d}.{s}", .{ words[@intCast(index % words.len)], index, if (custom) "example.com" else "bsky.social" }),
                 .display_name = sentence(&name_buf, &random, 2),
                 .avatar = if (random.next() % 4 != 0) cidText(&avatar_buf, config.seed, index, 4) else "",
-                .pds = try std.fmt.bufPrint(&pds_buf, "https://pds{d}.host.bsky.network", .{index % 40}),
+                .pds = try std.mem.print(&pds_buf, "https://pds{d}.host.bsky.network", .{index % 40}),
                 .description = if (random.next() % 10 < 6) sentence(&about_buf, &random, 12) else "",
             } });
             const bits = random.next();
@@ -367,7 +367,7 @@ const Relay = struct {
             .{ .key = "createdAt", .value = .{ .text = "2026-11-12T08:00:00.000Z" } },
         } });
         const subject_did = didOf(self.config.seed, r.uintLessThan(u64, self.config.actors));
-        const uri = try std.fmt.allocPrint(self.arena, "at://{s}/app.bsky.feed.post/3m5aaaaaaaa22", .{subject_did});
+        const uri = try self.arena.print("at://{s}/app.bsky.feed.post/3m5aaaaaaaa22", .{subject_did});
         var cid_buf: [59]u8 = undefined;
         const subject: zat.cbor.Value = if (std.mem.startsWith(u8, nsid, "app.bsky.feed.")) .{ .map = &.{
             .{ .key = "cid", .value = .{ .text = cidText(&cid_buf, self.config.seed, r.int(u32), 5) } },
@@ -414,7 +414,7 @@ const Relay = struct {
         const day = seconds.getEpochDay().calculateYearDay();
         const month = day.calculateMonthDay();
         const clock = seconds.getDaySeconds();
-        return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.{d:0>3}Z", .{
+        return std.mem.print(buf, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.{d:0>3}Z", .{
             day.year,                month.month.numeric(),      month.day_index + 1,
             clock.getHoursIntoDay(), clock.getMinutesIntoHour(), clock.getSecondsIntoMinute(),
             (micros / 1000) % 1000,
@@ -825,8 +825,8 @@ pub fn main(init: std.process.Init) !void {
     try cwd.createDirPath(io, config.dir);
     var dir = try cwd.openDir(io, config.dir, .{ .iterate = true });
     defer dir.close(io);
-    const base = try std.fmt.allocPrint(init.arena.allocator(), "base-{d}-{d}-{d}-{d}", .{ config.actors, config.active, @as(u64, @intFromFloat(config.skew * 100)), config.seed });
-    const marker = try std.fmt.allocPrint(init.arena.allocator(), "{s}.built", .{base});
+    const base = try init.arena.allocator().print("base-{d}-{d}-{d}-{d}", .{ config.actors, config.active, @as(u64, @intFromFloat(config.skew * 100)), config.seed });
+    const marker = try init.arena.allocator().print("{s}.built", .{base});
     if (dir.access(io, marker, .{})) |_| {} else |_| {
         dir.deleteTree(io, base) catch {};
         const started = cpuSeconds();
@@ -955,7 +955,7 @@ pub fn main(init: std.process.Init) !void {
             sampled_at = minute;
             if (follower.failure) |err| return err;
             var at: [32]u8 = undefined;
-            try held.sample(out, try std.fmt.bufPrint(&at, "{d}m", .{minute}), owner, follower.source.reader);
+            try held.sample(out, try std.mem.print(&at, "{d}m", .{minute}), owner, follower.source.reader);
         }
     }
     {

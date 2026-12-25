@@ -502,7 +502,7 @@ pub const Http = struct {
 
     fn send(ptr: *anyopaque, arena: Allocator, request: Request) anyerror!Reply {
         const self: *Http = @ptrCast(@alignCast(ptr));
-        const url = try std.fmt.allocPrint(arena, "{s}{s}", .{ self.base_url, request.path });
+        const url = try arena.print("{s}{s}", .{ self.base_url, request.path });
         var result = try self.http.fetch(self.options(url, request));
         defer result.deinit(self.http.allocator);
         return .{ .status = @backingInt(result.status), .body = try arena.dupe(u8, result.body) };
