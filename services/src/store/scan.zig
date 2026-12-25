@@ -77,7 +77,10 @@ pub fn run(gpa: std.mem.Allocator, db: *engine.Db, position: *Position, end: []c
         // failure, and the position is past it: it counts against the limit.
         left -= @intCast(stats.entries - before);
         const got = result catch |err| {
-            if (err != error.Missing or !db.reader) return err;
+            switch (err) {
+                error.Missing => if (!db.reader) return err,
+                else => return err,
+            }
             stats.missing += 1;
             failures += 1;
             if (failures > options.max_retries) return error.ReaderRetryExhausted;

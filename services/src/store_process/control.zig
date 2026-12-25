@@ -657,7 +657,10 @@ pub const Controller = struct {
         log.info("pulling the control record from {s} every {d} s", .{ self.options.url, self.options.poll_seconds });
         while (!self.stopping.load(.acquire)) {
             self.step() catch |err| {
-                if (err == error.OwnerStopped) return;
+                switch (err) {
+                    error.OwnerStopped => return,
+                    else => {},
+                }
                 log.warn("control step failed: {s}", .{@errorName(err)});
             };
             if (!self.timer.sleep_ms(self.timer.context, self.rest())) return;

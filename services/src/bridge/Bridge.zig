@@ -216,8 +216,14 @@ pub fn step(self: *Bridge) !StepResult {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         self.stats.errors += 1;
-        if (err == error.Conflict) self.stats.conflicts += 1;
-        if (err != error.Rejected) self.noteLocked("{s}", .{@errorName(err)});
+        switch (err) {
+            error.Conflict => self.stats.conflicts += 1,
+            else => {},
+        }
+        switch (err) {
+            error.Rejected => {},
+            else => self.noteLocked("{s}", .{@errorName(err)}),
+        }
         return err;
     };
 }

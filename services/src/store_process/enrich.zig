@@ -460,7 +460,10 @@ pub const Enricher = struct {
         log.info("enriching at up to {d} requests/s", .{self.options.requests_per_second});
         while (!self.stopping.load(.acquire)) {
             const outcome = self.step() catch |err| blk: {
-                if (err == error.OwnerStopped) return;
+                switch (err) {
+                    error.OwnerStopped => return,
+                    else => {},
+                }
                 log.warn("enrichment step failed: {s}", .{@errorName(err)});
                 break :blk .idle;
             };

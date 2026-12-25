@@ -731,7 +731,10 @@ fn readHolders(owner: *Owner, arena: Allocator, handle: []const u8) ![]const Hol
 }
 
 fn unread(arena: Allocator, err: anyerror) !Response {
-    if (err != error.StoreBroken) return err;
+    switch (err) {
+        error.StoreBroken => {},
+        else => return err,
+    }
     return failure(arena, .service_unavailable, "the store is not open");
 }
 

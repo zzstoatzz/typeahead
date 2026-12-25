@@ -82,7 +82,10 @@ pub const StoreSource = struct {
     /// After a failed read: refresh when the owner collected a table the
     /// handle's snapshot still names, which only moves the handle forward.
     fn again(self: *StoreSource, err: anyerror, attempts: *usize) !void {
-        if (err != error.Missing or attempts.* == 8) return err;
+        switch (err) {
+            error.Missing => if (attempts.* == 8) return err,
+            else => return err,
+        }
         attempts.* += 1;
         try self.reader.refresh();
     }
