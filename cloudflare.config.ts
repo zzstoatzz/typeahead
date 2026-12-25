@@ -25,7 +25,7 @@ export default defineConfig(({ mode }): CloudflareConfig => {
       return {
         worker: {
           name: "typeahead",
-          entrypoint: "src/index.ts",
+          entrypoint: "src/worker.ts",
           compatibilityDate: "2024-12-01",
           compatibilityFlags: ["nodejs_compat"],
           workersDev: true,
@@ -46,6 +46,9 @@ export default defineConfig(({ mode }): CloudflareConfig => {
             RATE_LIMITER_STRICT: bindings.rateLimit({ namespace: "0", simple: { limit: 10, period: 60 } }),
             RATE_LIMITER_ALLOWED: bindings.rateLimit({ namespace: "1", simple: { limit: 1200, period: 60 } }),
           },
+          // First of two releases that move the object here from the transport
+          // Worker. Nothing changes until the transport hands it over.
+          exports: { RouteAuthority: exports.durableObject({ state: "expecting-transfer", storage: "sqlite", transferFrom: transportName }) },
         },
       };
     case "transport":

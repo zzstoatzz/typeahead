@@ -39,7 +39,7 @@ and reads [wrangler.config.ts](../wrangler.config.ts) for build settings.
 
 | path | what it holds | deployed by |
 | --- | --- | --- |
-| `src/index.ts`, `src/handlers/`, `src/pages/` | the public Worker: routes, the cron, endpoint handlers and HTML pages | default mode |
+| `src/worker.ts`, `src/index.ts`, `src/handlers/`, `src/pages/` | the public Worker: its entrypoint, routes, the cron, endpoint handlers and HTML pages | default mode |
 | `src/transport/` | finding the serving slot: route record, route cache and Durable Object, validated search. The public Worker runs it; the transport Worker hosts the object | default and `transport` modes |
 | `src/image-renderer/` | the PNG renderer, the only code that imports `workers-og` | `renderer` mode |
 | `src/eval/` | the eval collector and the report model the `/eval` page and `scripts/eval/` share | `collector` mode |
