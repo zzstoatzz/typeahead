@@ -25,6 +25,8 @@ dependencies:
   - cargo
   - gcc
   - zstd
+  - git
+  - prek
 
 # the compiler, cargo's registry and the release target dir persist between
 # runs, so only the workspace crate recompiles and crates.io is not refetched.
@@ -59,3 +61,5 @@ steps:
       cp services/.zig-pkg-vendor/* "$ZIG_GLOBAL_CACHE_DIR/p/"
       just --no-dotenv test-tantivy
       just --no-dotenv test-bridge
+  - name: zig fmt and tidy
+    command: PATH="$PWD/.zig:$PATH" prek run -a --show-diff-on-failure
