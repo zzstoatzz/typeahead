@@ -1,12 +1,14 @@
 # Actor-search evaluation
 
-`/eval` compares typeahead, Bluesky and Tern. The first view is a weighted benchmark
-score, with dimensions, raw metrics and the test set available as drill-downs.
-The website reads saved snapshots; it never starts collection.
-The score's “method” disclosure explains the sample, timing, current normalized
-weights, field denominators and collection policy. It uses the compact method
-pattern from relay-eval and Typeahead's shared theme; Tern uses amber, distinct
-from Bluesky's blue, throughout the score, query charts and timing comparison.
+`/eval` compares typeahead, Bluesky and Tern. The website reads saved snapshots;
+it never starts collection.
+
+The page uses `/stats`' column, cards, type and controls. Two cards are open: the
+score, and speed, with every timing as a dot and a switch between new searches, the
+same search again and the trend by day. The rest starts folded: the parts and weights
+of the score, agreement, each service's answers, typeahead's own time, all the numbers
+and the method. `?view=` opens one. An answer lists each account once, with its place
+at every service; searches with a different first answer come first. Keep new text to labels; explanations belong in this file.
 
 Initially deployed unlisted on 2026-11-16 at [typeahead.waow.tech/eval](https://typeahead.waow.tech/eval)
 from commit `2e41970`, Worker version `aaf2ce60-05f9-4e56-97b6-9397d0f6d89c`.
@@ -200,11 +202,10 @@ use the same idempotent path.
 
 ## Where time goes
 
-The collapsed timing disclosure preserves the main score view. Open
-`/eval?view=timing#timing` for a duration breakdown, then select an individual
+Open `/eval?view=timing#timing` for a duration breakdown, then select an individual
 request or the whole-run arithmetic mean. The outer stack partitions elapsed
 time into outside-Worker, cache lookup, backend round trip, remaining Worker
-time and unattributed time. Bluesky's total uses the same scale. Nested
+time and unattributed time. Nested
 transport and engine intervals overlap and are shown separately, with their
 own coverage counts. Missing measurements are unknown, not zero. This view
 does not change scores or the immutable observations.
@@ -252,8 +253,7 @@ silently redistributing weight. All-zero weights also produce no score.
 This is an explicitly weighted service benchmark, not a relevance score.
 Agreement with the other services is measured separately, below; extra returned
 accounts and profile decoration do not earn points. Score definitions are versioned independently from raw reports; changing
-weights requires no recollection. Query filters affect only the test-set
-inspection, so narrowing a drill-down does not change the headline score.
+weights requires no recollection.
 
 ## Relevance
 

@@ -1,42 +1,71 @@
 import { escHtml as esc } from "../utils";
-import { reportProviders, type Report, type SpeedSample } from "../eval/model";
-import { speedSummary } from "../eval/speed";
+import { percentile, type Provider, type Report, type SpeedSample } from "../eval/model";
+import type { speedSummary } from "../eval/speed";
+import { NAMES, amount, day, lines, millis, strip, table, type Lane } from "./eval-charts";
 
-const ms = (value: number | null) => value === null ? "—" : `${Math.round(value)} ms`;
-const names = { typeahead: "typeahead", bluesky: "Bluesky", tern: "Tern" };
-const ASK = ["first ask", "repeat ask"];
+type Home = ReturnType<typeof speedSummary>;
+const ASKS = ["new search", "same again"];
+const plain = (ms: number) => `${amount(ms)} ms`;
 
-export const EVAL_SPEED_CSS = `
-  #speed h2{margin-top:20px}@media(max-width:600px){#speed .table-scroll table{min-width:0}#speed th,#speed td{padding:8px 4px}}
-`;
+/** A run's timings are minutes apart and runs a day apart, so a long pause starts a new run. */
+function byRun(samples: readonly SpeedSample[]): SpeedSample[][] {
+  const runs: SpeedSample[][] = [];
+  let last = -Infinity;
+  for (const s of [...samples].sort((a, b) => a.startedAt - b.startedAt)) {
+    if (s.startedAt - last > 6 * 3_600_000) runs.push([]);
+    runs[runs.length - 1].push(s);
+    last = s.startedAt;
+  }
+  return runs;
+}
 
-export const speedRows = (home: ReturnType<typeof speedSummary>) =>
-  ASK.map((label, i) => [`${label}, median`, ...home.providers.map(p => ms(p.asks[i].medianMs))]);
+function card(source: string, views: { id: string; label: string; body: string }[]): string {
+  const buttons = views.length < 2 ? "" : `<span class="range-btns">${views.map((v, i) => `<button type="button" data-view="${v.id}" aria-pressed="${i === 0}"${i ? "" : ' class="active"'}>${v.label}</button>`).join("")}</span>`;
+  return `<section class="card" id="speed"><div class="card-head"><h2>speed <span>${source}</span></h2>${buttons}</div>${views.map((v, i) => `<div id="${v.id}"${i ? " hidden" : ""}>${v.body}</div>`).join("")}</section>`;
+}
+const longest = (views: Lane[][]) => Math.max(1, ...views.flat().flatMap(lane => lane.dots.map(d => d.ms)));
 
-export function evalSpeed(report: Report, week: SpeedSample[], home: ReturnType<typeof speedSummary>, open: boolean): string {
-  const providers = reportProviders(report);
-  const head = (first: string) => `<thead><tr><th>${first}</th>${providers.map(p => `<th class="${p}-text">${names[p]}</th>`).join("")}</tr></thead>`;
-  const rows = ASK.flatMap((label, i) => [
-    [`${label}, median`, ...home.providers.map(p => ms(p.asks[i].medianMs))],
-    [`${label}, p90`, ...home.providers.map(p => ms(p.asks[i].p90Ms))],
-    [`${label}, failed`, ...home.providers.map(p => `${p.asks[i].failures} / ${p.asks[i].asked}`)],
-  ]);
+export function homeSpeed(report: Report, home: Home): string {
+  const asks = ASKS.map((_, i): Lane[] => home.providers.map(({ provider, asks: summary }) => ({
+    provider, median: summary[i].medianMs, failed: summary[i].failures,
+    dots: home.samples.flatMap(s => s.provider === provider && s.ask === i + 1 && s.outcome === "ok" && s.ms !== null
+      ? [{ ms: s.ms, faint: s.startedAt < report.startedAt, tip: [`${NAMES[provider]} ${plain(s.ms)}`, s.q, s.probe, day(s.startedAt)].filter(Boolean).join("\n") }] : []),
+  })));
+  const views = ASKS.map((label, i) => ({ id: `speed-${i + 1}`, label, body: strip(asks[i], longest(asks)) }));
+  const runs = byRun(home.samples.filter(s => s.ask === 1));
+  if (runs.length > 1) {
+    const series = home.providers.map(({ provider }) => ({ name: NAMES[provider], className: provider,
+      values: runs.map(rows => percentile(rows.flatMap(s => s.provider === provider && s.outcome === "ok" && s.ms !== null ? [s.ms] : []), .5)) }));
+    views.push({ id: "speed-days", label: "by day", body: lines(runs.map(rows => rows[0].startedAt), series, 0, `median new search in milliseconds over ${runs.length} runs`) });
+  }
+  return card("US homes, 7 days", views);
+}
+
+/** Runs before v3 have only the collector's own times. */
+export function collectorSpeed(report: Report, providers: readonly Provider[]): string {
+  const rounds = [...new Set(report.observations.map(o => o.round))].sort((a, b) => a - b);
+  const passes = rounds.map(round => providers.map((provider): Lane => {
+    const rows = report.observations.filter(o => o.provider === provider && o.round === round && o.outcome !== "pending");
+    const ok = rows.flatMap(o => o.outcome === "ok" && o.ms !== null ? [{ ms: o.ms, faint: false, tip: `${NAMES[provider]} ${plain(o.ms)}\n${o.q}` }] : []);
+    return { provider, median: percentile(ok.map(o => o.ms), .5), failed: rows.length - ok.length, dots: ok };
+  }));
+  return card(esc(report.location), passes.map((lanes, i) => ({ id: `speed-${i + 1}`, label: `pass ${i + 1}`, body: strip(lanes, longest(passes)) })));
+}
+
+export function everyTiming(report: Report, home: Home, providers: readonly Provider[]): string {
   const own = report.speed?.samples ?? [];
   const cell = (s: SpeedSample | undefined) => {
-    if (!s) return "<td>—</td>";
-    const text = s.outcome === "ok" ? ms(s.ms) : s.outcome === "failed" ? "failed" : "—";
-    return `<td>${s.measurement ? `<a href="https://globalping.io/?measurement=${esc(encodeURIComponent(s.measurement))}">${text}</a>` : text}</td>`;
+    if (!s) return "—";
+    const text = s.outcome === "ok" ? millis(s.ms) : s.outcome === "failed" ? "failed" : "—";
+    return s.measurement ? `<a href="https://globalping.io/?measurement=${esc(encodeURIComponent(s.measurement))}">${text}</a>` : text;
   };
-  const questions = [...new Set(own.map(s => s.q))].flatMap(q => ASK.map((label, i) => {
+  const summary = ASKS.flatMap((label, i) => [
+    [`${label}, median`, ...home.providers.map(p => millis(p.asks[i].medianMs))],
+    [`${label}, p90`, ...home.providers.map(p => millis(p.asks[i].p90Ms))],
+  ]);
+  const questions = [...new Set(own.map(s => s.q))].flatMap(q => ASKS.map((_, i) => {
     const asked = own.filter(s => s.q === q && s.ask === i + 1);
-    const probe = own.find(s => s.q === q && s.probe)?.probe;
-    return `<tr><th scope="row">${esc(q)} · ${label}${i === 0 && probe ? `<br><span class="muted">${esc(probe)}</span>` : ""}</th>${providers.map(p => cell(asked.find(s => s.provider === p))).join("")}</tr>`;
+    return [i ? `<span class="dim">again</span>` : esc(q), ...providers.map(p => cell(asked.find(s => s.provider === p)))];
   }));
-  const places = new Set(week.flatMap(s => s.probe ? [s.probe] : [])).size;
-  return `<details class="drill" id="speed"${open ? " open" : ""}><summary>speed <span class="hint">${home.questions} matched questions from ${places} home connections</span></summary><div class="drill-content">
-  <div class="table-scroll"><table>${head("past seven days")}<tbody>${rows.map(r => `<tr><th scope="row">${r[0]}</th>${r.slice(1).map(v => `<td>${v}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
-  <div class="rules"><p>Timed by <a href="https://globalping.io">Globalping</a>, whose volunteers run probes on US consumer networks. For each question the same probe asks all three services.</p>
-  <p><b>First ask</b> is a query this eval has never sent before, so a CDN is unlikely to have it. <b>Repeat ask</b> is the same query seconds later, when it may. They count equally in the score.</p>
-  <p>Times run from an open connection to the end of the answer. Questions where a probe dropped out are left out for all three${home.excluded ? `: ${home.excluded} this week` : ""}.</p></div>
-  ${questions.length ? `<h2>this run</h2><div class="table-scroll"><table>${head("question")}<tbody>${questions.join("")}</tbody></table></div>` : ""}</div></details>`;
+  return table("speed, 7 days", providers, summary) + (questions.length ? `<details class="more"><summary>every timing in this run</summary>${table("search", providers, questions)}</details>` : "");
 }
