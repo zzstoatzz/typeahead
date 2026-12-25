@@ -3,7 +3,6 @@ const builtin = @import("builtin");
 const store_mod = @import("../store/root.zig");
 const http = @import("http.zig");
 const intake_mod = @import("intake.zig");
-const owner_mod = @import("owner.zig");
 const harness = @import("testing.zig");
 const Fixture = harness.Fixture;
 const testing = std.testing;

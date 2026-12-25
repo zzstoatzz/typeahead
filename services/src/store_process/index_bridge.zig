@@ -26,8 +26,6 @@ const source = bridge.source;
 
 pub const consumer_name = "bridge";
 
-const log = std.log.scoped(.index_bridge);
-
 pub const StoreSource = struct {
     gpa: Allocator,
     owner: *Owner,

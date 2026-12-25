@@ -4,7 +4,6 @@
 
 const std = @import("std");
 const store_mod = @import("../store/root.zig");
-const store_harness = @import("../store/testing/harness.zig");
 const control = @import("control.zig");
 const http = @import("http.zig");
 const index_bridge = @import("index_bridge.zig");

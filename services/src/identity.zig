@@ -33,7 +33,6 @@ const mem = std.mem;
 const zat = @import("zat");
 const HttpTransport = zat.HttpTransport;
 const ingest = @import("ingest.zig");
-const poolio = @import("poolio");
 
 const log = std.log.scoped(.identity);
 

@@ -11,7 +11,6 @@ const plc_tail = @import("../plc_tail.zig");
 const events = @import("events.zig");
 const harness = @import("testing.zig");
 const Fixture = harness.Fixture;
-const Change = store_mod.Change;
 const testing = std.testing;
 
 const mod = label_tail.ADOPTED_SOURCE;

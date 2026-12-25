@@ -4,7 +4,6 @@
 
 const std = @import("std");
 const change = @import("../change.zig");
-const keys = @import("../keys.zig");
 const moderation = @import("../moderation.zig");
 const record = @import("../record.zig");
 const Change = change.Change;
