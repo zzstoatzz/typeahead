@@ -155,11 +155,12 @@ fn heap(xml: &str) -> Option<Heap> {
     };
     let fast = r#"<total type="fast""#;
     let rest = r#"<total type="rest""#;
-    let free = number(fast, "size=")? + number(rest, "size=")?;
+    // glibc newer than 2.42 has no fast bins and leaves their total out
+    let free = number(fast, "size=").unwrap_or(0) + number(rest, "size=")?;
     Some(Heap {
         in_use: number(r#"<system type="current""#, "size=")?.saturating_sub(free),
         free,
-        free_chunks: number(fast, "count=")? + number(rest, "count=")?,
+        free_chunks: number(fast, "count=").unwrap_or(0) + number(rest, "count=")?,
         mapped: number(r#"<total type="mmap""#, "size=")?,
         arenas: arenas.matches("<heap nr=").count() as u64,
     })
@@ -209,6 +210,9 @@ mod tests {
             arenas: 2,
         };
         assert_eq!(heap(xml), Some(want));
+        let newer: String = xml.lines().filter(|line| !line.contains("fast")).map(|line| format!("{line}\n")).collect();
+        let want = Heap { in_use: 1988969172, free: 1913023788, free_chunks: 1339171, mapped: 21159936, arenas: 2 };
+        assert_eq!(heap(&newer), Some(want));
         assert_eq!(heap("<malloc version=\"1\">\n</malloc>\n"), None);
     }
 }
