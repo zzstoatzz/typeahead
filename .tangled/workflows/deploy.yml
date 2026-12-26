@@ -61,8 +61,9 @@ steps:
       find node_modules -path '*/workerd-linux-64/bin/workerd' -exec scripts/ci-workerd.sh {} +
       bunx tsc --noEmit
       bunx oxlint --deny-warnings src
-      # a hung test run fails here, not at the spindle's 4-hour limit
-      timeout 900 bun test
+      # a hung test run fails here, not at the spindle's 15 minute limit, which
+      # would also cut a release short
+      timeout 420 bun test
       node_modules/.bin/cf deploy --dry-run --no-provision
       node_modules/.bin/cf deploy --dry-run --no-provision --mode renderer
       node_modules/.bin/cf deploy --dry-run --no-provision --mode collector
