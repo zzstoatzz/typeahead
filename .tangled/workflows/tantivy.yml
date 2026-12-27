@@ -1,4 +1,5 @@
 # Runs only when the search engine, the store or a policy file they read changes.
+# bridge.yml runs the rest: the two together pass the hosted spindle's 15 minutes.
 when:
   - event: ["push"]
     branch: main
@@ -62,6 +63,5 @@ steps:
       mkdir -p "$ZIG_GLOBAL_CACHE_DIR/p"
       cp services/.zig-pkg-vendor/* "$ZIG_GLOBAL_CACHE_DIR/p/"
       just --no-dotenv test-tantivy
-      just --no-dotenv test-bridge
   - name: zig fmt and tidy
     command: PATH="$PWD/.zig:$PATH" prek run -a --show-diff-on-failure

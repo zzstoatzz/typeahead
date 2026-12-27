@@ -1,0 +1,78 @@
+# The index bridge and the control loop against a real engine. Runs when tantivy.yml does.
+when:
+  - event: ["push"]
+    branch: main
+    paths:
+      - "services/**"
+      - "src/identity-quarantine.json"
+      - "src/moderation-regexes.json"
+      - "src/moderation.ts"
+      - "src/control-rule-vectors.json"
+      - "scripts/ci-zig.sh"
+      - "justfile"
+      - ".tangled/workflows/bridge.yml"
+engine: microvm
+image: nixos
+dependencies:
+  - bash
+  - just
+  - python3
+  - coreutils
+  - curl
+  - gnutar
+  - xz
+  - rustc
+  - cargo
+  - gcc
+  - zstd
+  - git
+
+# tantivy.yml shares the first cache. the compiler, cargo's registry and the release target dir persist between
+# runs, so only the workspace's own code recompiles and crates.io is not refetched.
+environment:
+  CARGO_HOME: /workspace/repo/.ci-cache/cargo-home
+  CARGO_TARGET_DIR: /workspace/repo/.ci-cache/cargo-target
+  # the tests sync to disk often, and the hosted runner takes about 20 ms per sync
+  TMPDIR: /dev/shm
+
+cache:
+  - key: tantivy-build
+    hash:
+      - services/tantivy/Cargo.lock
+      - scripts/ci-zig.sh
+    fallback: true
+    compression-level: 1
+    when: always
+    paths:
+      - .zig
+      - .ci-cache
+  - key: bridge-zig
+    hash:
+      - scripts/ci-zig.sh
+    fallback: true
+    compression-level: 1
+    when: always
+    paths:
+      - .zig-global-cache
+      - .zig-local-cache
+
+steps:
+  - name: bridge
+    command: |
+      set -eu
+      scripts/ci-zig.sh "$PWD/.zig"
+      export PATH="$PWD/.zig:$PATH"
+      test "$(zig version)" = "0.17.1"
+      # Zig dependencies come from the tarballs vendored in the repository,
+      # as in the slot image, so a failing archive download cannot fail the run.
+      python3 scripts/vendor-zig-deps.py --check
+      export ZIG_GLOBAL_CACHE_DIR="$PWD/.zig-global-cache"
+      mkdir -p "$ZIG_GLOBAL_CACHE_DIR/p"
+      cp services/.zig-pkg-vendor/* "$ZIG_GLOBAL_CACHE_DIR/p/"
+      # the tests keep their index in services/.zig-cache/tmp: that goes in
+      # memory, and the compiler's cache stays on disk
+      export ZIG_LOCAL_CACHE_DIR="$PWD/.zig-local-cache"
+      mkdir -p services/.zig-cache /dev/shm/bridge-tests
+      ln -sfn /dev/shm/bridge-tests services/.zig-cache/tmp
+      # About 90 seconds here. One run stalled until the spindle cut it off at 15 minutes.
+      timeout 420 just --no-dotenv test-bridge
