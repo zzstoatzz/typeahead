@@ -74,5 +74,6 @@ steps:
       export ZIG_LOCAL_CACHE_DIR="$PWD/.zig-local-cache"
       mkdir -p services/.zig-cache /dev/shm/bridge-tests
       ln -sfn /dev/shm/bridge-tests services/.zig-cache/tmp
-      # About 90 seconds here. One run stalled until the spindle cut it off at 15 minutes.
-      timeout 420 just --no-dotenv test-bridge
+      # About 90 seconds with a warm cache, 8 to 9 minutes when the Rust dependencies
+      # build from scratch. Stopping before the spindle's 15 minutes still saves the cache.
+      timeout 750 just --no-dotenv test-bridge
