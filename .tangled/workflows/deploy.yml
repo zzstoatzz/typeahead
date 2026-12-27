@@ -63,7 +63,9 @@ steps:
       bunx oxlint --deny-warnings src
       # a hung test run fails here, not at the spindle's 15 minute limit, which
       # would also cut a release short
-      timeout 420 bun test
+      # the local databases sync every write, which is slow on the hosted
+      # runner's disk: they live in memory, and a test gets 20 seconds, not 5
+      TMPDIR=/dev/shm timeout 420 bun test --timeout 20000
       node_modules/.bin/cf deploy --dry-run --no-provision
       node_modules/.bin/cf deploy --dry-run --no-provision --mode renderer
       node_modules/.bin/cf deploy --dry-run --no-provision --mode collector
