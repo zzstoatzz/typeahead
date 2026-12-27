@@ -837,9 +837,10 @@ boundaries, export configuration and runtime limitations.
 Alerts come from three places.
 
 [phi](https://tangled.org/zzstoatzz.io/bot) reads `/health/search` every
-minute and messages the operator on Bluesky when searches fail, or when the page
-stops answering. No model decides whether that is sent. phi runs on heavypad, so
-the Worker also says it itself.
+minute. She is woken when searches start failing or get much worse, or when the
+page stops answering, and decides whether to message the operator on Bluesky.
+phi runs on heavypad and may choose to stay quiet, so the Worker also says it
+itself.
 
 The Worker posts when a state changes, not on every check: to the alert
 webhook (`ALERT_WEBHOOK_URL`, a Discord channel), and, when something breaks,
