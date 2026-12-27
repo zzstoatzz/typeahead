@@ -670,8 +670,9 @@ wrong.
 
 The activity chart's `latency` side (`/stats?view=latency`) draws the average
 time inside the Worker over the same ranges, from `metrics`: `cold` is searches
-that missed the cache, `cached` those that hit it (`&sel=cached`). A few extreme
-buckets run off the top of the axis and carry their value.
+that missed the cache, `cached` those that hit it (`&sel=cached`). From 24 hours
+up, the main line averages the last 1 hour, 6 hours, 24 hours or 7 days of
+searches at each point; the single buckets are faint behind it.
 
 The badges under `avg cached` and `avg cold` compare with the window before, but
 their colour does not: orange means the average is more than 1.5 times the median

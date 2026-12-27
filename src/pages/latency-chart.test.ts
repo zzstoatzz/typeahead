@@ -3,14 +3,14 @@ import { LATENCY_MATH } from "./latency-chart";
 
 type Row = [start: number, searches: number, hits: number, searchMs: number, cacheMs: number];
 // SAFETY: LATENCY_MATH declares these functions; each test below calls one with these argument types.
-const { latencyRows, usualLatency, latencyTone, latencyCeiling, latencyPeaks, fmtMs } = new Function(
-  LATENCY_MATH + "return { latencyRows, usualLatency, latencyTone, latencyCeiling, latencyPeaks, fmtMs };",
+const { latencyRows, latencySpan, usualLatency, latencyTone, latencyCeiling, fmtMs } = new Function(
+  LATENCY_MATH + "return { latencyRows, latencySpan, usualLatency, latencyTone, latencyCeiling, fmtMs };",
 )() as {
-  latencyRows: (rows: Row[], kind: "cold" | "cached", stepSec: number, interval: [number, number] | null) => [number, number][];
+  latencyRows: (rows: Row[], kind: "cold" | "cached", stepSec: number, interval: [number, number] | null, span?: number) => [number, number][];
   usualLatency: (rows: Row[], kind: "cold" | "cached", now: number) => [number, number] | null;
   latencyTone: (ms: number, count: number, usual: [number, number] | null) => "good" | "bad" | "flat";
   latencyCeiling: (values: (number | null)[]) => number;
-  latencyPeaks: (values: (number | null)[], max: number) => { value: number; at: number }[];
+  latencySpan: (stepSec: number, buckets: number) => number;
   fmtMs: (ms: number) => string;
 };
 
@@ -25,6 +25,14 @@ describe("latency rows", () => {
   });
   test("a custom range ends before its last second", () => {
     expect(latencyRows(rows, "cold", 300, [3600, 3900])).toEqual([[12, 100]]);
+  });
+  test("a wide average weighs each bucket by its searches", () => {
+    const days: Row[] = [[0, 9, 0, 900, 0], [86400, 1, 0, 3000, 0], [3 * 86400, 10, 0, 1000, 0]];
+    expect(latencyRows(days, "cold", 86400, null, 2)).toEqual([[0, 100], [1, 390], [3, 100]]);
+  });
+  test("only long windows get one", () => {
+    expect([[300, 12], [300, 288], [3600, 168], [3600, 720], [86400, Infinity]].map(([step, n]) => latencySpan(step!, n!)))
+      .toEqual([1, 12, 6, 24, 7]);
   });
 });
 
@@ -56,12 +64,10 @@ describe("latency axis", () => {
     expect(latencyCeiling([5.2, 7.4])).toBe(8);
     expect(latencyCeiling([null])).toBe(1);
   });
-  test("a few extreme buckets run off the top and are labelled once each", () => {
+  test("a few extreme values run off the top", () => {
     const values: (number | null)[] = Array.from({ length: 285 }, () => 180);
     values[7] = 2583; values[8] = 2072; values[67] = 3069; values[100] = null;
-    const max = latencyCeiling(values);
-    expect(max).toBe(200);
-    expect(latencyPeaks(values, max)).toEqual([{ value: 3069, at: 67 }, { value: 2583, at: 7 }]);
+    expect(latencyCeiling(values)).toBe(200);
   });
   test("reads in ms, then in seconds", () => {
     expect([7.42, 155.4, 1000, 2583].map(fmtMs)).toEqual(["7.4 ms", "155 ms", "1 s", "2.6 s"]);

@@ -2,7 +2,9 @@
 // because it runs in the page. It draws the averages the page already carries.
 export const LATENCY_MATH = String.raw`
     // HISTORY row: [start, searches, cache hits, search ms, cache ms]
-    function latencyRows(rows, kind, stepSec, interval) {
+    // With span > 1 each point covers that many buckets up to and including its
+    // own, weighted by searches, so a quiet slow bucket can't swing it.
+    function latencyRows(rows, kind, stepSec, interval, span = 1) {
       const [n, ms] = kind === 'cached' ? [2, 4] : [1, 3];
       const sums = new Map();
       for (const row of rows) {
@@ -11,7 +13,14 @@ export const LATENCY_MATH = String.raw`
         const sum = sums.get(unit) || [0, 0];
         sums.set(unit, [sum[0] + row[n], sum[1] + row[ms]]);
       }
-      return [...sums].map(([unit, [count, total]]) => [unit, total / count]).sort((a, b) => a[0] - b[0]);
+      return [...sums.keys()].sort((a, b) => a - b).map(unit => {
+        let count = 0, total = 0;
+        for (let k = 0; k < span; k++) {
+          const sum = sums.get(unit - k);
+          if (sum) { count += sum[0]; total += sum[1]; }
+        }
+        return [unit, total / count];
+      });
     }
     // The usual range is within 1.5x of the median hour of the last 30 days. A
     // median, because a slow day would stretch a percentile band until the next
@@ -27,8 +36,14 @@ export const LATENCY_MATH = String.raw`
       if (!usual || count < 50) return 'flat';
       return ms > usual[1] ? 'bad' : ms < usual[0] ? 'good' : 'flat';
     }
-    // The top of the axis. A few extreme buckets would flatten everything else,
-    // so past 1.5x the 98th percentile they run off the top and are labelled.
+    // how many buckets the main line covers, for a window of this many
+    function latencySpan(stepSec, buckets) {
+      if (stepSec === 86400) return buckets > 28 ? 7 : 1;
+      if (stepSec === 3600) return buckets > 240 ? 24 : buckets > 48 ? 6 : 1;
+      return buckets > 48 ? 12 : 1;
+    }
+    // The top of the axis. A few extreme values would flatten everything else,
+    // so past 1.5x the 98th percentile they run off the top.
     function latencyCeiling(values) {
       const sorted = values.filter(v => v != null).sort((a, b) => a - b);
       if (!sorted.length) return 1;
@@ -36,15 +51,6 @@ export const LATENCY_MATH = String.raw`
       const target = Math.max(1, max > usual * 1.5 ? usual : max);
       const unit = 10 ** Math.floor(Math.log10(target));
       return [1, 2, 3, 4, 6, 8, 10].find(m => m * unit >= target) * unit;
-    }
-    // the highest off-the-top buckets, at most three and never close together
-    function latencyPeaks(values, max) {
-      const picked = [];
-      const over = values.flatMap((value, at) => value != null && value > max ? [{ value, at }] : []).sort((a, b) => b.value - a.value);
-      for (const peak of over) {
-        if (picked.length < 3 && picked.every(p => Math.abs(p.at - peak.at) > values.length / 6)) picked.push(peak);
-      }
-      return picked;
     }
     function fmtMs(ms) {
       if (ms >= 1000) return +(ms / 1000).toFixed(1) + ' s';
@@ -58,23 +64,31 @@ export const LATENCY_CHART = LATENCY_MATH + String.raw`
     const LATENCY_COLORS = { cold: 'var(--accent)', cached: 'var(--blue)' };
     let latencyKind = 'cold';
     let trafficView = null;    // what the traffic side showed, restored on the way back
-    function drawLatencyScale(values, max, step, toY) {
-      const label = (text, y, x) => {
-        const span = document.createElement('span');
-        span.textContent = text;
-        span.style.top = (y / TS_H * 100) + '%';
-        if (x != null) { span.className = 'peak'; span.style.left = Math.max(6, Math.min(94, x / TS_W * 100)) + '%'; }
-        tseriesScale.append(span);
-      };
+    // the single buckets, faint, behind an average wide enough to read
+    function latencySpecs(cfg, interval) {
+      const window = interval ? interval[1] - interval[0] : cfg.secs ?? Infinity;
+      const span = latencySpan(cfg.stepSec, window / cfg.stepSec);
+      const spec = { domain: latencyKind, color: LATENCY_COLORS[latencyKind] };
+      const single = { 300: '5 min', 3600: 'hourly', 86400: 'daily' }[cfg.stepSec];
+      if (span === 1) return [{ ...spec, name: single, span }];
+      const wide = { 300: '1-hour', 3600: span + '-hour', 86400: '7-day' }[cfg.stepSec];
+      return [{ ...spec, name: single, span: 1, faint: true }, { ...spec, name: wide, span }];
+    }
+    function latencyLabel(specs) {
+      return 'average response time, ' + specs.at(-1).name + (specs.length > 1 ? ' (faint: ' + specs[0].name + ')' : '');
+    }
+    function drawLatencyScale(max, toY) {
       for (const value of [max / 2, max]) {
         const line = document.createElementNS(SVGNS, 'line');
         line.setAttribute('class', 'grid');
         line.setAttribute('x2', TS_W);
         line.setAttribute('y1', toY(value)); line.setAttribute('y2', toY(value));
         tseriesLines.append(line);
-        label(fmtMs(value), toY(value));
+        const label = document.createElement('span');
+        label.textContent = fmtMs(value);
+        label.style.top = (toY(value) / TS_H * 100) + '%';
+        tseriesScale.append(label);
       }
-      for (const peak of latencyPeaks(values, max)) label('↑' + fmtMs(peak.value), 0, peak.at * step);
     }
     function renderLatencyChips(existing) {
       for (const kind of ['cold', 'cached']) {
