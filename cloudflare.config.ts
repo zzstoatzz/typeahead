@@ -27,7 +27,8 @@ export default defineConfig(({ mode }): CloudflareConfig => {
           // Cloudflare makes no preview URLs for a Worker that hosts an object
           previewUrls: false,
           observability: appTraces,
-          triggers: [triggers.scheduled({ schedule: "0 * * * *" })],
+          // hourly: statistics and upkeep. every minute: src/handlers/search-failures.ts
+          triggers: [triggers.scheduled({ schedule: "0 * * * *" }), triggers.scheduled({ schedule: "* * * * *" })],
           env: {
             SERVICE_DID: bindings.text("did:plc:y6kywgnb7xletjpa5hhxmd4k"),
             PDS_UI_ENABLED: bindings.text("1"),

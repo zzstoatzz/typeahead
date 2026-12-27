@@ -45,6 +45,11 @@ export interface Env {
   /// Independent of Logfire on purpose: the 48h wedge on 2026-07-28 went
   /// unnoticed partly because the search service exported no telemetry at all.
   ALERT_WEBHOOK_URL?: string;
+  /// The fire URL and token of the Claude scheduled task that looks into an
+  /// alert and notifies the operator. The token can start that task and
+  /// nothing else. Without both, alerts go to the webhook alone.
+  ALERT_CLAUDE_URL?: string;
+  ALERT_CLAUDE_TOKEN?: string;
 }
 
 /** KV `stats_data`, written hourly by materializeStats */

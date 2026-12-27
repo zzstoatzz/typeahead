@@ -836,11 +836,25 @@ boundaries, export configuration and runtime limitations.
 
 Alerts come from three places.
 
-The Worker's hourly cron posts to the alert webhook (`ALERT_WEBHOOK_URL`, a
-Discord channel) when a state changes, not every hour:
+[phi](https://tangled.org/zzstoatzz.io/bot) reads `/health/search` every
+minute and messages the operator on Bluesky when searches fail, or when the page
+stops answering. No model decides whether that is sent. phi runs on heavypad, so
+the Worker also says it itself.
+
+The Worker posts when a state changes, not on every check: to the alert
+webhook (`ALERT_WEBHOOK_URL`, a Discord channel), and, when something breaks,
+to a Claude scheduled task that looks into it and tells the operator.
+`ALERT_CLAUDE_URL` and `ALERT_CLAUDE_TOKEN` are that task's fire URL and token,
+from its API trigger at claude.ai/code/routines; the token can start that task and
+nothing else. Without both, alerts go to the webhook alone.
+`POST /admin/test-alert` sends a test through both and says what each answered.
+Searches are checked every minute, the rest hourly:
 
 | message | meaning | do |
 | --- | --- | --- |
+| searches are failing | counted from every answer in `request_buckets`, not from sampled traces: 5 or more failed searches and at least 5% in 10 minutes, or 8 and 3% in an hour. `/health/search` has the numbers | read `/health/freshness`; [fail over](#fail-over) if the standby is fit |
+| search is down for many people | 20 or more failed searches and at least 25% in 10 minutes. It is sent even if the message above already was | [fail over](#fail-over) now |
+| searches work again | an hour passed without failures over either line | nothing |
 | serving is stale | the serving slot's index is more than 30 minutes behind its store; the slot stopped answering searches at 2 minutes | check the slot's store; [fail over](#fail-over) if the standby is fit |
 | serving is fresh again | the above has cleared | nothing |
 | the control database is not answering | `typeahead-control` failed the hourly probe | policy changes fail and index requests reach no slot until it answers; search is unaffected |
@@ -859,7 +873,7 @@ Each posts once when it starts matching and once when it stops.
 | store slot heartbeat missing or relay stalled (one per slot) | no `store.heartbeat` from that slot for 15 minutes, or its newest relay event is over 15 minutes old | read `fly logs` and the store's `/health`; if the slot is serving and does not recover, [fail over](#fail-over) |
 | index behind its store for 15 min (one per slot) | every heartbeat in 15 minutes reported `bridge_lag` over 100 changes: the engine is not taking the store's changes. Expected on a standby during a resync or a bulk removal | check the slot's memory and `fly logs`; if it is serving, [fail over](#fail-over) |
 | slot low on memory (one per slot) | every heartbeat in 30 minutes reported `mem_available_kb` under 400,000, against 1.1 to 1.2 GB on a healthy slot. `mem_available_kb` is the machine's `MemAvailable`: store, engine and page cache | find the process holding it: `rss_anon_kb` in the heartbeat for the store, `memory` in `/index/status` for the engine; if the slot is serving, flip to a fit standby before restarting it |
-| search unavailable | 10 or more sampled `search.unavailable` spans in 30 minutes: the serving slot is failing and searches answer 503. `typeahead.search_failure` names the engine's error | read `/health/freshness`; [fail over](#fail-over) if the standby is fit |
+| search unavailable | 3 or more sampled `search.unavailable` spans in 30 minutes. One search in twenty is sampled, so this comes late; it backs up the Worker's own check, which needs the statistics database. `typeahead.search_failure` names the engine's error | read `/health/freshness`; [fail over](#fail-over) if the standby is fit |
 | cold search slow | the median sampled `search.transport.headers` is over 180 ms across 4 hours, against 90 to 120 ms normally. Checked hourly; it is the early warning, not the outage | check memory and engine uptime on the serving slot; flip to a fit standby if it is faster |
 | telemetry volume exceeds 50,000 records in 15 minutes | something is logging in a loop | find the source and stop it |
 

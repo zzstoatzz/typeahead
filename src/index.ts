@@ -14,7 +14,9 @@ import { handleGetProfiles, handleGetProfile } from "./handlers/profiles";
 import { handleStats } from "./handlers/stats";
 import { handleWebManifest } from "./handlers/web-manifest";
 import { handleSourceIcon } from "./handlers/source-icon";
-import { handleFreshness, measureFreshness, notifyFreshnessChange, postWebhook } from "./handlers/freshness";
+import { postWebhook, postAlert } from "./handlers/alerts";
+import { handleFreshness, measureFreshness, notifyFreshnessChange } from "./handlers/freshness";
+import { SEARCH_FAILURE_CRON, checkSearchFailures, handleSearchHealth } from "./handlers/search-failures";
 import { handleReputation } from "./handlers/reputation";
 import { currentRoute } from "./transport/search-serving-slot";
 import { handleSlotIndexRequests, handleSlotPolicy } from "./handlers/slot-control";
@@ -46,7 +48,8 @@ const RETIRED_ENDPOINTS = new Set([
 ]);
 
 export default {
-  async scheduled(_event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
+  async scheduled(event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
+    if (event.cron === SEARCH_FAILURE_CRON) return checkSearchFailures(env);
     // Record the ATTEMPT before any work. Without this a missing snapshot row is
     // ambiguous: it could mean the cron never fired (Cloudflare schedules are
     // best-effort) or that recordSnapshot itself failed. Those need different
@@ -201,11 +204,14 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, timing: 
     if (request.headers.get("Authorization") !== `Bearer ${env.ADMIN_SECRET}`) {
       return json({ error: "unauthorized" }, 401);
     }
-    const r = await postWebhook(env, "**typeahead: alert path test** — ignore me");
-    return json(r, r.ok ? 200 : 500);
+    const r = await postAlert(env, "**typeahead: alert path test**. Nothing is wrong: this checks that alerts arrive.");
+    return json(r, r.delivered ? 200 : 500);
   }
   if (pathname === "/health/freshness" && request.method === "GET") {
     return handleFreshness(env);
+  }
+  if (pathname === "/health/search" && request.method === "GET") {
+    return handleSearchHealth(env);
   }
   if (pathname === "/health/control" && request.method === "GET") {
     return handleControlHealth(env);
