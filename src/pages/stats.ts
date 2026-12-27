@@ -2130,7 +2130,7 @@ export function statsPage(d: StatsData): string {
        chart — three windows, no indication they differed. */
     const RANGE_SPAN = { '1h': 'hour', '24h': '24h', '7d': '7d', '30d': '30d' };
     // percent change against the same-length window just before; under 5% is flat
-    function renderDelta(id, cur, prev, span, { higherIsBetter, fmt }) {
+    function renderDelta(id, cur, prev, span, { tone, usual, fmt }) {
       const slot = document.getElementById(id);
       if (!slot) return;
       slot.replaceChildren();
@@ -2139,12 +2139,14 @@ export function statsPage(d: StatsData): string {
       const flat = Math.abs(pct) < 5;
       const up = pct > 0;
       const badge = document.createElement('span');
-      // volume is neither good nor bad, so only latency gets a judgement colour
-      badge.className = 'delta ' + (flat || higherIsBetter == null ? 'flat' : up === higherIsBetter ? 'good' : 'bad');
+      // the arrow compares with the window before; the colour says whether the
+      // value itself is outside its usual range. Volume gets no colour.
+      badge.className = 'delta ' + tone;
       const shown = Math.abs(pct) >= 1000 ? '>999%' : Math.abs(pct).toFixed(Math.abs(pct) < 10 ? 1 : 0) + '%';
       badge.innerHTML = ICONS[flat ? 'flat' : up ? 'up' : 'down'];
       badge.append(shown);
-      const words = (flat ? 'about level' : (up ? 'up ' : 'down ') + shown) + ' from ' + fmt(prev) + ' the previous ' + (span === 'hour' ? 'hour' : span);
+      const words = (flat ? 'about level' : (up ? 'up ' : 'down ') + shown) + ' from ' + fmt(prev) + ' the previous ' + (span === 'hour' ? 'hour' : span)
+        + (usual ? ', usually ' + usual.map(fmt).join(' to ') : '');
       badge.title = words; badge.setAttribute('aria-label', words);
       slot.append(badge);
     }
@@ -2175,9 +2177,14 @@ export function statsPage(d: StatsData): string {
       const span = RANGE_SPAN[range];
       const count = t => t.searches + t.cacheHits;
       const avg = (ms, n) => n > 0 ? ms / n : null;
-      renderDelta('searches-delta', recent && count(recent), prev && count(prev), span, { higherIsBetter: null, fmt: n => n.toLocaleString() + ' searches' });
-      renderDelta('cached-delta', recent && avg(recent.cacheMs, recent.cacheHits), prev && avg(prev.cacheMs, prev.cacheHits), span, { higherIsBetter: false, fmt: n => n.toFixed(1) + ' ms' });
-      renderDelta('cold-delta', recent && avg(recent.totalMs, recent.searches), prev && avg(prev.totalMs, prev.searches), span, { higherIsBetter: false, fmt: n => Math.round(n) + ' ms' });
+      renderDelta('searches-delta', recent && count(recent), prev && count(prev), span, { tone: 'flat', fmt: n => n.toLocaleString() + ' searches' });
+      const latencyDelta = (kind, ms, n, fmt) => {
+        const cur = recent && avg(recent[ms], recent[n]);
+        const usual = usualLatency(HISTORY.rows, kind, PAGE_TIME);
+        renderDelta(kind + '-delta', cur, prev && avg(prev[ms], prev[n]), span, { tone: latencyTone(cur, recent?.[n], usual), usual, fmt });
+      };
+      latencyDelta('cached', 'cacheMs', 'cacheHits', n => n.toFixed(1) + ' ms');
+      latencyDelta('cold', 'totalMs', 'searches', n => Math.round(n) + ' ms');
 
       if (!custom) window.__setTsRange?.(range);
     }

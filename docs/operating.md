@@ -673,6 +673,11 @@ time inside the Worker over the same ranges, from `metrics`: `cold` is searches
 that missed the cache, `cached` those that hit it (`&sel=cached`). A few extreme
 buckets run off the top of the axis and carry their value.
 
+The badges under `avg cached` and `avg cold` compare with the window before, but
+their colour does not: orange means the average is more than 1.5 times the median
+hour of the last 30 days, green that it is below that median divided by 1.5. Under
+50 searches a badge stays grey.
+
 The activity card's "unusual in the last 24h" list names the apps whose
 searches in a complete hour jumped well past their own previous 7 days
 (`src/stats/unusual.ts` has the thresholds); a button pins that app on the

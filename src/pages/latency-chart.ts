@@ -13,6 +13,20 @@ export const LATENCY_MATH = String.raw`
       }
       return [...sums].map(([unit, [count, total]]) => [unit, total / count]).sort((a, b) => a[0] - b[0]);
     }
+    // The usual range is within 1.5x of the median hour of the last 30 days. A
+    // median, because a slow day would stretch a percentile band until the next
+    // slow day looked usual.
+    function usualLatency(rows, kind, now) {
+      const hours = latencyRows(rows, kind, 3600, [now - 30 * 86400, now]).map(([, ms]) => ms).sort((a, b) => a - b);
+      if (!hours.length) return null;
+      const median = hours[Math.floor(hours.length / 2)];
+      return [median / 1.5, median * 1.5];
+    }
+    // the average of a few searches says little, so it is never called unusual
+    function latencyTone(ms, count, usual) {
+      if (!usual || count < 50) return 'flat';
+      return ms > usual[1] ? 'bad' : ms < usual[0] ? 'good' : 'flat';
+    }
     // The top of the axis. A few extreme buckets would flatten everything else,
     // so past 1.5x the 98th percentile they run off the top and are labelled.
     function latencyCeiling(values) {

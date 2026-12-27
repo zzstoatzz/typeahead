@@ -2,11 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { LATENCY_MATH } from "./latency-chart";
 
 type Row = [start: number, searches: number, hits: number, searchMs: number, cacheMs: number];
-// SAFETY: LATENCY_MATH declares these four functions; each test below calls one with these argument types.
-const { latencyRows, latencyCeiling, latencyPeaks, fmtMs } = new Function(
-  LATENCY_MATH + "return { latencyRows, latencyCeiling, latencyPeaks, fmtMs };",
+// SAFETY: LATENCY_MATH declares these functions; each test below calls one with these argument types.
+const { latencyRows, usualLatency, latencyTone, latencyCeiling, latencyPeaks, fmtMs } = new Function(
+  LATENCY_MATH + "return { latencyRows, usualLatency, latencyTone, latencyCeiling, latencyPeaks, fmtMs };",
 )() as {
   latencyRows: (rows: Row[], kind: "cold" | "cached", stepSec: number, interval: [number, number] | null) => [number, number][];
+  usualLatency: (rows: Row[], kind: "cold" | "cached", now: number) => [number, number] | null;
+  latencyTone: (ms: number, count: number, usual: [number, number] | null) => "good" | "bad" | "flat";
   latencyCeiling: (values: (number | null)[]) => number;
   latencyPeaks: (values: (number | null)[], max: number) => { value: number; at: number }[];
   fmtMs: (ms: number) => string;
@@ -23,6 +25,27 @@ describe("latency rows", () => {
   });
   test("a custom range ends before its last second", () => {
     expect(latencyRows(rows, "cold", 300, [3600, 3900])).toEqual([[12, 100]]);
+  });
+});
+
+describe("usual latency", () => {
+  const now = 100 * 86400;
+  const hour = (ago: number, ms: number): Row => [now - ago * 3600, 10, 0, ms * 10, 0];
+
+  test("slow hours do not widen the range, and older ones do not count", () => {
+    const rows = [...Array.from({ length: 21 }, (_, i) => hour(i + 1, i < 6 ? 700 : 180)), ...Array.from({ length: 50 }, (_, i) => hour(31 * 24 + i, 900))];
+    expect(usualLatency(rows, "cold", now)).toEqual([120, 270]);
+    expect(usualLatency(rows, "cached", now)).toBeNull();
+  });
+  test("only a value outside the range is coloured, whatever the hour before was", () => {
+    expect(latencyTone(160, 420, [120, 270])).toBe("flat");
+    expect(latencyTone(271, 420, [120, 270])).toBe("bad");
+    expect(latencyTone(119, 420, [120, 270])).toBe("good");
+  });
+  test("a handful of searches is never unusual", () => {
+    expect(latencyTone(14.9, 21, [4.5, 10])).toBe("flat");
+    expect(latencyTone(14.9, 50, [4.5, 10])).toBe("bad");
+    expect(latencyTone(160, 420, null)).toBe("flat");
   });
 });
 
