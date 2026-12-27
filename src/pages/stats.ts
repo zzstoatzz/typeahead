@@ -1,3 +1,4 @@
+import { LATENCY_CHART } from "./latency-chart";
 import { activityHistory, WINDOW_EDITOR } from "./activity-window";
 import { FAVICON } from "../types";
 import { THEME_HEAD, THEME_CSS, THEME_SCRIPT, CARD_VERSION } from "./theme";
@@ -441,13 +442,27 @@ export function statsPage(d: StatsData): string {
     #activity-period { color: var(--dim); font-size: 0.65rem; margin-left: 0.35rem; }
     .activity-wrap > .ranged-header { display: flex; flex-wrap: nowrap; gap: 0.5rem; }
     #activity-range { display: grid; grid-template-columns: repeat(5, 1fr) auto; }
-    #activity-range button, #tseries-dim button { min-height: 34px; padding: 0.25rem 0.45rem; font-size: 0.65rem; border-color: transparent; }
-    #activity-range, #tseries-dim { gap: 0; border: 1px solid var(--line); border-radius: 7px; padding: 2px; }
+    #activity-range button, #tseries-dim button, #tseries-mode button { min-height: 34px; padding: 0.25rem 0.45rem; font-size: 0.65rem; border-color: transparent; }
+    #activity-range, #tseries-dim, #tseries-mode { gap: 0; border: 1px solid var(--line); border-radius: 7px; padding: 2px; }
     #activity-range button { min-height:44px; }
     #activity-range #custom-range.active { color:var(--accent); border-color:var(--accent); }
-    #activity-range button.active, #tseries-dim button.active { border-color: var(--line-2); }
+    #activity-range button.active, #tseries-dim button.active, #tseries-mode button.active { border-color: var(--line-2); }
     .traffic-series > .ranged-header { display: flex; flex-wrap: nowrap; gap: 0.5rem; }
     #tseries-dim { display: inline-flex; }
+    #tseries-mode { flex-shrink: 0; }
+    /* traffic: the picker takes the row and the grain is only read out.
+       latency: the grain shows, and the height of the totals row goes to the
+       plot, so switching never moves the page below. */
+    .traffic-series #tseries-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .traffic-series[data-dim="latency"] #tseries-label { position: static; width: auto; height: auto; clip-path: none; margin-left: auto; font-size: 0.7rem; }
+    .traffic-series[data-dim="latency"] :is(#tseries-dim, .tseries-totals, .tseries-hint, #clear-series) { display: none; }
+    .traffic-series[data-dim="latency"] .tseries-foot { justify-content: flex-end; min-height: 36px; }
+    .traffic-series[data-dim="latency"] :is(.tseries-plot, .tseries-axis) { width: calc(100% - 3rem); }
+    .traffic-series[data-dim="latency"] .tseries-plot { height: calc(112px + 20px + 0.6rem); }
+    #tseries-scale { position: absolute; inset: 0; pointer-events: none; font-size: 0.65rem; line-height: 1; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    #tseries-scale span { position: absolute; left: calc(100% + 0.4rem); transform: translateY(-50%); }
+    #tseries-scale .peak { left: auto; transform: translate(-50%, -100%); font-size: 0.6rem; }
+    #tseries line.grid { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
     #tseries-chips { display: flex; gap: 0.35rem; height: 40px; align-items: center; overflow-x: auto; scrollbar-width: none; }
     .ts-chip { display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0; height: 30px; padding: 0 0.55rem; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-size: 0.65rem; cursor: pointer; }
     .ts-chip.selected { background: var(--panel-2); border-color: var(--line-2); color: var(--text); }
@@ -582,10 +597,14 @@ export function statsPage(d: StatsData): string {
       .summary-3 > :last-child { grid-column: 1 / -1; display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
       #pie { width: 200px; height: 200px; }
       .tseries-plot { aspect-ratio: auto; height: 72px; }
+      .traffic-series[data-dim="latency"] .tseries-plot { height: calc(72px + 20px + 0.6rem); }
+    }
+    @media (max-width: 389px) {
+      #tseries-dim button, #tseries-mode button { padding-inline: 0.3rem; }
     }
     @media (max-width: 360px) {
       #activity-period { display: block; margin: 0.2rem 0 0; }
-      #tseries-dim button { padding-inline: 0.3rem; font-size: 0.6rem; }
+      #tseries-dim button, #tseries-mode button { padding-inline: 0.2rem; font-size: 0.6rem; }
       .traffic-series h2 { font-size: 0.65rem; }
     }
     #pie { width: 100%; height: auto; aspect-ratio: 1; margin: 0; overflow: visible; touch-action: pan-y; }
@@ -686,6 +705,10 @@ export function statsPage(d: StatsData): string {
            a selector that silently governed it. -->
       <div class="traffic-series" id="traffic-chart">
         <div class="ranged-header">
+          <span class="range-btns dim-btns" id="tseries-mode" role="group" aria-label="chart">
+            <button data-mode="traffic" class="active" aria-pressed="true">traffic</button>
+            <button data-mode="latency" aria-pressed="false">latency</button>
+          </span>
           <h2 id="tseries-label">traffic over time — all sources</h2>
           <span class="range-btns dim-btns" id="tseries-dim" aria-label="slice by">
             <button data-dim="source" class="active">source</button>
@@ -702,6 +725,7 @@ export function statsPage(d: StatsData): string {
           </svg>
           <div id="range-band" hidden></div>
           <div id="tseries-empty" style="display:none">no traffic in this window</div>
+          <div id="tseries-scale" aria-hidden="true"></div>
         </div>
         <div class="tseries-axis"><span id="tseries-t0"></span><span id="tseries-t1"></span></div>
         <form id="range-editor" hidden novalidate>
@@ -1026,7 +1050,9 @@ export function statsPage(d: StatsData): string {
       source:   { all: 'all sources',  title: 'traffic over time',  hint: 'Tap to compare' },
       endpoint: { all: 'all requests', title: 'requests by endpoint', hint: 'Tap to toggle' },
       status:   { all: 'all requests', title: 'requests by status',   hint: 'Tap to toggle' },
+      latency:  { all: '', title: 'average search latency', hint: '' },
     };
+    ${LATENCY_CHART}
     const ENDPOINT_ORDER = ['search', 'getProfiles', 'request-indexing', 'page', 'admin/ingest', 'admin/delete', 'admin', 'health', 'debug', 'other'];
     // Okabe–Ito: distinguishable under deuteranopia/protanopia/tritanopia and
     // on both backgrounds. Hue is still not the only cue — status lines also
@@ -1118,6 +1144,7 @@ export function statsPage(d: StatsData): string {
     // whether it's most of the traffic or a rounding error. It is dismissable
     // (click the line or its chip) since it also compresses everything under it.
     function activeSpecs() {
+      if (tsDim === 'latency') return [{ domain: latencyKind, name: latencyKind, color: LATENCY_COLORS[latencyKind] }];
       const all = DIMS[tsDim].all;
       if (pinned.length === 0) {
         return hovered != null && tsDim === 'source'
@@ -1230,6 +1257,7 @@ export function statsPage(d: StatsData): string {
       return [...sums.entries()].sort((a,b) => a[0] - b[0]);
     }
     function showSeries() {
+      const latency = tsDim === 'latency';
       refreshPie();
       if (!tseriesLines) return;
       const cfg = selectedConfig();
@@ -1238,18 +1266,22 @@ export function statsPage(d: StatsData): string {
       const zoom = interval && [interval[0] / cfg.stepSec, Math.ceil(interval[1] / cfg.stepSec) - 1];
       const minUnit = zoom ? zoom[0] : cfg.secs == null ? -Infinity : nowUnit - cfg.secs / cfg.stepSec;
       const specs = activeSpecs();
-      const raws = specs.map(s => plottedRows(s.domain, cfg).filter(([t]) => t >= minUnit && (!zoom || t <= zoom[1])));
+      const raws = specs.map(s => (latency ? latencyRows(HISTORY.rows, s.domain, cfg.stepSec, interval) : plottedRows(s.domain, cfg)).filter(([t]) => t >= minUnit && (!zoom || t <= zoom[1])));
       // Deliberately short: what is plotted is named by the chips, and the true
       // span is printed on the axis below. This used to append the domain, "all
       // sources", and "· last 30d" — enough text to overflow the header on a
       // phone to say what two other elements already said.
-      if (tseriesLabel) tseriesLabel.textContent = cfg.grain + ' traffic';
+      if (tseriesLabel) tseriesLabel.textContent = cfg.grain + (latency ? ' average' : ' traffic');
       if (tseriesHint) tseriesHint.textContent = pinned.length ? '× removes a line' : DIMS[tsDim].hint;
       const nonEmpty = raws.filter(r => r.length > 0);
       const empty = !zoom && (nonEmpty.length === 0 || Math.max(...raws.map(r => r.length)) < 2);
       if (tseriesEl) tseriesEl.style.display = empty ? 'none' : 'block';
-      if (tseriesEmpty) tseriesEmpty.style.display = empty ? 'flex' : 'none';
+      if (tseriesEmpty) {
+        tseriesEmpty.textContent = latency ? 'no searches in this window' : 'no traffic in this window';
+        tseriesEmpty.style.display = empty || (latency && nonEmpty.length === 0) ? 'flex' : 'none';
+      }
       tseriesLines.replaceChildren();
+      tseriesScale.replaceChildren();
       if (empty) { tsView = null; renderTotals(); if (tseriesT0) tseriesT0.textContent = ''; if (tseriesT1) tseriesT1.textContent = ''; return; }
       // ONE grid for every line — a shared t0/tN and a shared max. Per-series
       // extents would put two lines on silently different axes, which is worse
@@ -1260,17 +1292,23 @@ export function statsPage(d: StatsData): string {
       const series = specs.map((s, i) => {
         const byUnit = new Map(raws[i]);
         const counts = [];
-        // fill gaps with 0 so quiet periods read as quiet, not skipped
-        for (let k = 0; k < nPts; k++) counts.push(byUnit.get(t0 + k) || 0);
+        // fill gaps with 0 so quiet periods read as quiet, not skipped; an
+        // average over no searches has no value, so the line spans it instead
+        for (let k = 0; k < nPts; k++) counts.push(byUnit.get(t0 + k) ?? (latency ? null : 0));
         return { ...s, counts };
       });
       const bands = interval && interval[1] % cfg.stepSec ? null : bandsFor(specs, cfg, t0, nPts);
-      const max = Math.max(1, ...series.map(s => Math.max(...s.counts)), ...(bands ? bands.map(b => b.p90) : []));
+      const max = latency ? latencyCeiling(series[0].counts)
+        : Math.max(1, ...series.map(s => Math.max(...s.counts)), ...(bands ? bands.map(b => b.p90) : []));
       const step = nPts > 1 ? TS_W / (nPts - 1) : 0;
-      const toY = c => TS_PAD + (1 - c / max) * (TS_H - 2 * TS_PAD);
+      const toY = c => TS_PAD + (1 - Math.min(c, max) / max) * (TS_H - 2 * TS_PAD);
+      if (latency && nonEmpty.length) drawLatencyScale(series[0].counts, max, step, toY);
       if (bands) drawBands(bands, step, toY);
       for (const s of series) {
-        const pts = s.counts.map((c, i) => (i * step).toFixed(1) + ',' + toY(c).toFixed(1)).join(' ');
+        const at = s.counts.flatMap((c, i) => c == null ? [] : [[i * step, toY(c)]]);
+        // a lone bucket among empty ones still needs some width to be seen
+        if (latency && at.length === 1 && nPts > 1) at.push([at[0][0] + 4, at[0][1]]);
+        const pts = at.map(([x, y]) => x.toFixed(1) + ',' + y.toFixed(1)).join(' ');
         if (s.baseline) {
           const hit = document.createElementNS(SVGNS, 'polyline');
           hit.setAttribute('points', pts);
@@ -1279,7 +1317,7 @@ export function statsPage(d: StatsData): string {
           tseriesLines.appendChild(hit);
         }
         const line = document.createElementNS(SVGNS, 'polyline');
-        line.setAttribute('points', nPts === 1 ? pts + ' ' + TS_W + ',' + toY(s.counts[0]) : pts);
+        line.setAttribute('points', nPts === 1 && at.length ? pts + ' ' + TS_W + ',' + at[0][1] : pts);
         if (s.baseline) line.setAttribute('class', 'baseline');
         else if (tsDim === 'status' && STATUS_DASH[s.domain]) line.setAttribute('stroke-dasharray', STATUS_DASH[s.domain]);
         line.style.stroke = s.color;
@@ -1288,8 +1326,8 @@ export function statsPage(d: StatsData): string {
       }
       const showClock = cfg.stepSec < 86400 && (zoom || cfg.secs <= 604800);
       if (tseriesT0) tseriesT0.textContent = fmtSec(t0 * cfg.stepSec, showClock);
-      if (tseriesT1) tseriesT1.textContent = fmtSec(interval?.[1] ?? (tN + 1) * cfg.stepSec, showClock || Boolean(interval?.[1] % 86400));
-      tsView = { t0Sec: t0 * cfg.stepSec, stepSec: cfg.stepSec, step, toY, series, bands };
+      if (tseriesT1) tseriesT1.textContent = fmtSec(interval?.[1] ?? Math.min((tN + 1) * cfg.stepSec, cfg.stepSec === 86400 ? PAGE_TIME : Infinity), showClock || Boolean(interval?.[1] % 86400));
+      tsView = { t0Sec: t0 * cfg.stepSec, stepSec: cfg.stepSec, step, toY, series, bands, max };
       renderTotals();
     }
     const SOURCE_BRANDS = ${jsonScript(SOURCE_BRANDS)};
@@ -1402,6 +1440,7 @@ export function statsPage(d: StatsData): string {
       if (!tseriesChips || !tseriesTotals) return;
       const scrollLeft = tseriesChips.scrollLeft;
       const existing = new Map([...tseriesChips.children].map(el => [el.dataset.key, el]));
+      if (tsDim === 'latency') { renderLatencyChips(existing); return; }
       const cfg = selectedConfig();
       const since = cfg.secs == null ? -Infinity : Math.floor(Date.now() / 1000 / cfg.stepSec) - cfg.secs / cfg.stepSec;
       const sumFor = domain => plottedRows(domain, cfg)
@@ -1515,15 +1554,31 @@ export function statsPage(d: StatsData): string {
       g.fillText(tseriesLabel.textContent.replace(DIMS[tsDim].title + ' · ', '')
         + ' · ' + tseriesT0.textContent + ' → ' + tseriesT1.textContent + ' UTC', PAD, 56);
       const n = apps[0].counts.length;
-      const max = Math.max(1, ...apps.map(a => Math.max(...a.counts)));
-      const plotW = W - PAD * 2, step = n > 1 ? plotW / (n - 1) : 0;
-      const y = c => PLOT_T + (1 - c / max) * PLOT_H;
+      const latency = tsDim === 'latency';
+      const max = latency ? tsView.max : Math.max(1, ...apps.map(a => Math.max(...a.counts)));
+      const plotW = W - PAD * 2 - (latency ? 48 : 0), step = n > 1 ? plotW / (n - 1) : 0;
+      const y = c => PLOT_T + (1 - Math.min(c, max) / max) * PLOT_H;
       g.strokeStyle = v('--line');
       g.lineWidth = 1;
-      g.beginPath(); g.moveTo(PAD, y(0)); g.lineTo(W - PAD, y(0)); g.stroke();
+      g.beginPath(); g.moveTo(PAD, y(0)); g.lineTo(PAD + plotW, y(0)); g.stroke();
+      if (latency) {
+        g.fillStyle = v('--dim');
+        for (const value of [max / 2, max]) {
+          g.beginPath(); g.moveTo(PAD, y(value)); g.lineTo(PAD + plotW, y(value)); g.stroke();
+          g.fillText(fmtMs(value), PAD + plotW + 6, y(value) + 4);
+        }
+        g.textAlign = 'center';
+        for (const peak of latencyPeaks(apps[0].counts, max)) g.fillText('↑' + fmtMs(peak.value), Math.max(PAD + 20, PAD + peak.at * step), PLOT_T - 6);
+        g.textAlign = 'left';
+      }
       for (const a of apps) {
         g.beginPath();
-        a.counts.forEach((c, i) => i ? g.lineTo(PAD + i * step, y(c)) : g.moveTo(PAD, y(c)));
+        let started = false;
+        a.counts.forEach((c, i) => {
+          if (c == null) return;
+          if (started) g.lineTo(PAD + i * step, y(c)); else g.moveTo(PAD + i * step, y(c));
+          started = true;
+        });
         g.strokeStyle = cssColor(a.color);
         g.lineWidth = a.baseline ? 1 : 1.5;
         g.setLineDash(a.baseline ? [3, 3] : []);
@@ -1541,7 +1596,7 @@ export function statsPage(d: StatsData): string {
         g.fillStyle = v('--muted');
         g.fillText(a.name, PAD + 16, ly);
         g.fillStyle = v('--text');
-        g.fillText(sum.toLocaleString() + ' hits', PAD + 220, ly);
+        if (!latency) g.fillText(sum.toLocaleString() + ' hits', PAD + 220, ly);
         ly += 20;
       }
       if (leadLine) {
@@ -1561,7 +1616,7 @@ export function statsPage(d: StatsData): string {
       // revoking in the same tick has historically raced the download start
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
     }
-    function fileName(ext) { return 'typeahead-traffic-' + tsRange + '.' + ext; }
+    function fileName(ext) { return (tsDim === 'latency' ? 'typeahead-latency-' : 'typeahead-traffic-') + tsRange + '.' + ext; }
     async function copyImage() {
       const blob = await cardBlob();
       if (!blob) return;
@@ -1584,10 +1639,10 @@ export function statsPage(d: StatsData): string {
     function exportCsv() {
       if (!tsView) return;
       const q = v => /[",\\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
-      const lines = [['time_utc', ...tsView.series.map(s => q(s.name))].join(',')];
+      const lines = [['time_utc', ...tsView.series.map(s => q(tsDim === 'latency' ? s.name + '_ms' : s.name))].join(',')];
       for (let i = 0; i < tsView.series[0].counts.length; i++) {
         const t = new Date((tsView.t0Sec + i * tsView.stepSec) * 1000).toISOString().replace('.000Z', 'Z');
-        lines.push([t, ...tsView.series.map(s => s.counts[i])].join(','));
+        lines.push([t, ...tsView.series.map(s => tsDim === 'latency' ? s.counts[i]?.toFixed(1) ?? '' : s.counts[i])].join(','));
       }
       download(new Blob([lines.join('\\n') + '\\n'], { type: 'text/csv' }), fileName('csv'));
     }
@@ -1633,6 +1688,8 @@ export function statsPage(d: StatsData): string {
       p.delete('apps'); p.delete('sel');
       if (tsDim === 'source') {
         if (pinned.length) p.set('apps', pinned.join(','));
+      } else if (tsDim === 'latency') {
+        if (latencyKind !== 'cold') p.set('sel', latencyKind);
       } else {
         // default (everything on) is the bare URL; '-' is the one state that
         // needs a marker: nothing pinned, just the total
@@ -1664,6 +1721,11 @@ export function statsPage(d: StatsData): string {
         openEditor(); draft = requested; displayDraft();
       }
       const view = p.get('view');
+      if (view === 'latency') {
+        latencyKind = p.get('sel') === 'cached' ? 'cached' : 'cold';
+        setDim('latency');
+        return;
+      }
       if (DIMS[view] && view !== 'source') {
         tsDim = view;
         setActiveDimBtn();
@@ -1704,20 +1766,37 @@ export function statsPage(d: StatsData): string {
     const tseriesWrap = document.querySelector('.traffic-series');
     function setActiveDimBtn() {
       if (tseriesWrap) tseriesWrap.dataset.dim = tsDim;
+      for (const b of tseriesMode.querySelectorAll('button')) {
+        const on = (b.dataset.mode === 'latency') === (tsDim === 'latency');
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', String(on));
+      }
       if (!tseriesDim) return;
       tseriesDim.querySelectorAll('button[data-dim]').forEach(b => b.classList.toggle('active', b.dataset.dim === tsDim));
     }
     function setDim(dim) {
       if (!DIMS[dim] || dim === tsDim) return;
+      if (dim === 'latency') trafficView = { tsDim, pinned, showBaseline, inspectedSource };
       tsDim = dim;
       // the picker views start with every line ON — the first thing you see is
       // the whole breakdown, and 'clear' is one tap if you want to pick instead
       inspectedSource = null;
-      pinned = dim === 'source' ? [] : dimKeys(); hovered = null; showBaseline = true;
+      pinned = dim === 'source' || dim === 'latency' ? [] : dimKeys(); hovered = null; showBaseline = true;
       setActiveDimBtn();
       showSeries();
       syncUrl();
     }
+    // back to traffic lands on the slice and apps that were picked before
+    tseriesMode.addEventListener('click', e => {
+      const mode = e.target.closest('button[data-mode]')?.dataset.mode;
+      if (mode === 'latency') { setDim('latency'); return; }
+      if (mode !== 'traffic' || tsDim !== 'latency') return;
+      ({ tsDim, pinned, showBaseline, inspectedSource } = trafficView);
+      hovered = null;
+      setActiveDimBtn();
+      showSeries();
+      syncUrl();
+    });
     if (tseriesDim) tseriesDim.addEventListener('click', e => {
       const b = e.target.closest('button[data-dim]');
       if (b) setDim(b.dataset.dim);
@@ -1772,13 +1851,14 @@ export function statsPage(d: StatsData): string {
       const rows = [];
       for (const s of tsView.series) {
         const c = s.counts[idx];
+        rows.push({ name: s.name, color: s.color, c, baseline: s.baseline });
+        if (c == null) continue;
         const dot = document.createElementNS(SVGNS, 'circle');
         dot.setAttribute('r', '2.5');
         dot.setAttribute('cx', (idx * tsView.step).toFixed(1));
         dot.setAttribute('cy', tsView.toY(c).toFixed(1));
         dot.style.stroke = s.color;
         tseriesDots.appendChild(dot);
-        rows.push({ name: s.name, color: s.color, c, baseline: s.baseline });
       }
       if (tseriesGuide) {
         tseriesGuide.setAttribute('x1', (idx * tsView.step).toFixed(1));
@@ -1800,7 +1880,8 @@ export function statsPage(d: StatsData): string {
         const txt = document.createElement('span');
         // always named: a lone dot beside a number says nothing about WHICH line
         // it is, and the user reading this may not see the dot's colour at all
-        txt.textContent = r.name + ' — ' + r.c + (r.c === 1 ? ' hit' : ' hits');
+        txt.textContent = r.name + ' — ' + (tsDim === 'latency' ? r.c == null ? 'no searches' : fmtMs(r.c)
+          : r.c + (r.c === 1 ? ' hit' : ' hits'));
         row.append(dot, txt);
         seriesTip.appendChild(row);
       }

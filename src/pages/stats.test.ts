@@ -146,6 +146,11 @@ describe("request slices", () => {
     expect(html).toContain('<button data-dim="endpoint">endpoint</button>');
     expect(html).toContain('<button data-dim="status">status</button>');
   });
+
+  test("the chart opens on traffic, with latency one tap away", () => {
+    expect(html).toContain('<button data-mode="traffic" class="active" aria-pressed="true">traffic</button>');
+    expect(html).toContain('<button data-mode="latency" aria-pressed="false">latency</button>');
+  });
 });
 
 // A half-deleted rule left `display: inline-block; …; }` with no selector in

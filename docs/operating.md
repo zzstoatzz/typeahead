@@ -668,6 +668,11 @@ the single-writer requirement and optional external scheduling.
 counts. `/stats?view=status` is the first place to look when something seems
 wrong.
 
+The activity chart's `latency` side (`/stats?view=latency`) draws the average
+time inside the Worker over the same ranges, from `metrics`: `cold` is searches
+that missed the cache, `cached` those that hit it (`&sel=cached`). A few extreme
+buckets run off the top of the axis and carry their value.
+
 The activity card's "unusual in the last 24h" list names the apps whose
 searches in a complete hour jumped well past their own previous 7 days
 (`src/stats/unusual.ts` has the thresholds); a button pins that app on the
