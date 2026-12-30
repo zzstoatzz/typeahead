@@ -927,3 +927,33 @@ test "both formats hold the same actor, whatever its fields look like" {
     var later: Input = .{ .bytes = &.{0x7f} };
     try testing.expectError(error.UnsupportedRecordFormat, later.coded(&.{}));
 }
+
+// The full actor above, written by eab21e7 (plain) and d8200d5 (compact).
+// Keep these bytes fixed. A new layout gets its own fixture so the reader
+// must still understand rows written by the preceding releases.
+test "historical actor bytes decode to the original fields and brief" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var out: std.ArrayList(u8) = .empty;
+    const brief: Actor.Brief = .{
+        .status = .deactivated,
+        .hidden = true,
+        .has_handle = true,
+        .has_avatar = true,
+        .scored = true,
+    };
+    for ([_][]const u8{ @embedFile("fixtures/v1.bin"), @embedFile("fixtures/v2.bin") }, [_]ActorFormat{ .plain, .compact }) |row, version| {
+        const actor = try Actor.decode(a, row);
+        try testing.expectEqualDeep(full, actor);
+        try testing.expectEqualDeep(brief, try Actor.brief(row));
+        try actor.encode(version, a, &out);
+        try testing.expectEqualSlices(u8, row, out.items);
+        for (0..row.len) |end| {
+            if (Actor.decode(a, row[0..end])) |_| return error.AcceptedTruncation else |err| switch (err) {
+                error.CorruptRecord => {},
+                else => return err,
+            }
+        }
+    }
+}

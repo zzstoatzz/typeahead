@@ -160,3 +160,16 @@ test "every listed text is found at its own position" {
     for (associated, 0..) |text, i| try std.testing.expectEqual(@as(?u16, @intCast(i)), associatedText(text));
     try std.testing.expectEqual(null, host("https://pds.example.com"));
 }
+
+// A round trip through today's dictionary cannot catch a reordered table.
+// Compare the published prefix with d8200d5. Pin new positions on append.
+test "compact records keep their published dictionary positions" {
+    inline for (.{ "hosts", "associated" }, .{ &hosts, &associated }) |field, entries| {
+        var old = std.mem.splitScalar(u8, std.mem.trimEnd(u8, @embedFile("fixtures/" ++ field ++ ".txt"), "\n"), '\n');
+        var i: usize = 0;
+        while (old.next()) |expected| : (i += 1) {
+            try std.testing.expect(i < entries.len);
+            try std.testing.expectEqualStrings(expected, entries[i]);
+        }
+    }
+}
