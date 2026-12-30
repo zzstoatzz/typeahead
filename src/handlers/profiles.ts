@@ -1,7 +1,7 @@
 import { filterIdentityResponse, isSearchExcludedHandle } from "../identity-policy";
 import type { Env } from "../types";
 import { CORS_HEADERS } from "../types";
-import { json, avatarUrl, avatarFallbackUrl, bannerUrl, type ProfileAssociated } from "../utils";
+import { json, avatarUrl, avatarFallbackUrl, bannerUrl, pdsOrigin, type ProfileAssociated } from "../utils";
 import { slotActors, SlotReadError, type SlotActor, type SlotEnv } from "../slot-read";
 
 /** one actor in the response, keys in the order the wire contract serializes them.
@@ -10,6 +10,8 @@ import { slotActors, SlotReadError, type SlotActor, type SlotEnv } from "../slot
 export interface ProfileView {
   did: string;
   handle: string;
+  /** HTTPS origin from the last indexed identity, when available. */
+  pds?: string;
   displayName?: string;
   description?: string;
   avatar?: string;
@@ -31,6 +33,8 @@ export interface ProfileView {
  *  nonzero: nonzero counts only ever come from that read. */
 export function slotProfileView(a: SlotActor): ProfileView {
   const view: ProfileView = { did: a.did, handle: a.handle };
+  const origin = a.pds && pdsOrigin(a.pds);
+  if (origin) view.pds = origin;
   if (a.display_name) view.displayName = a.display_name;
   if (a.description) view.description = a.description;
   if (a.avatar_url) {

@@ -82,6 +82,10 @@ createdAt, indexedAt. counts are sourced from the bluesky appview by the enrichm
 are omitted (not zero) until that path has seen the actor. no viewer state, verification, or
 status — those need the caller's graph, which typeahead does not hold. edge-cached 5 minutes.
 
+both endpoints also return an optional pds field with the HTTPS origin from the last
+indexed identity, including Bluesky hosts and accounts without avatars. it can lag a
+migration. a missing or invalid origin is omitted and tells you nothing about the host.
+
 ## other endpoints
 
 - POST https://typeahead.waow.tech/request-indexing?handle=<handle-or-did> — surface an account

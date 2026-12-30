@@ -120,6 +120,7 @@ const { actors } = await (await fetch(url)).json();
       <pre><code>GET /xrpc/app.bsky.actor.getProfile?actor=zzstoatzz.io
 GET /xrpc/app.bsky.actor.getProfiles?actors=zzstoatzz.io&amp;actors=...</code></pre>
       <p>Accepts handles or DIDs; the batch endpoint accepts up to 25 actors. Responses include available profile text, images, account counts, labels and timestamps. They omit viewer state, verification and live status.</p>
+      <p>Both endpoints include <code>pds</code> when the last indexed identity has a valid HTTPS origin, such as <code>https://pds.parakeet.at</code>. This includes Bluesky hosts and accounts without avatars. The value can lag a migration. If it’s missing, the host is unknown.</p>
       <p>Counts come from enrichment and are omitted until known. <code>indexedAt</code> is the source row’s last write time. Profile responses are cached for five minutes.</p>
     </section>
 

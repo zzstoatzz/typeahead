@@ -92,6 +92,7 @@ const events = (name: string) => logged.map((line) => JSON.parse(line)).filter((
 const EXPECTED_ALICE = {
   did: ALICE,
   handle: "alice.test",
+  pds: "https://pds.alice.test",
   displayName: "Alice",
   description: "line one\nline two",
   avatar: `https://cdn.bsky.app/img/avatar/plain/${ALICE}/bafkreialice`,
@@ -137,6 +138,22 @@ test("hidden actors and excluded handles are left out, and the order asked for i
   const res = await handleGetProfiles(getProfiles(["bob.test", HIDDEN, "did:plc:unverified", ALICE]), env(backend), background().ctx);
   const answer: { profiles: ProfileView[] } = await res.json();
   expect(answer.profiles.map((p) => p.did)).toEqual([BOB, ALICE]);
+});
+
+test("profiles expose the indexed PDS even for a Bluesky account without an avatar", async () => {
+  const backend = slot([{ ...SLOT_BOB, pds: "https://Puffball.us-east.host.bsky.network/" }]);
+  const res = await handleGetProfiles(getProfiles([BOB]), env(backend), background().ctx);
+  const answer: { profiles: ProfileView[] } = await res.json();
+  expect(answer).toEqual({
+    profiles: [{ ...EXPECTED_BOB, pds: "https://puffball.us-east.host.bsky.network" }],
+  });
+  expect(backend.asked).toHaveLength(1);
+});
+
+test("a missing or invalid PDS leaves the rest of the profile intact", () => {
+  for (const pds of ["", "http://pds.test", "https://user@pds.test", "https://pds.test/path", "invalid"]) {
+    expect(slotProfileView({ ...SLOT_BOB, pds })).toEqual(EXPECTED_BOB);
+  }
 });
 
 test("a view renders the profile-card fields", () => {

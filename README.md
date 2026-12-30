@@ -22,6 +22,9 @@ credited on the stats page; browsers are credited by `Origin`. the
 filter, profile lookups and a [sign-in handle picker](https://typeahead.waow.tech/docs#sign-in),
 and [llms.txt](https://typeahead.waow.tech/llms.txt) has the same as plain text.
 
+`getProfile` and `getProfiles` include the last indexed PDS origin in `pds`
+when available. it can lag a migration. a missing field means the host is unknown.
+
 ## develop
 
 needs [Bun](https://bun.sh/), [Node.js](https://nodejs.org/) 22.18 or newer and
