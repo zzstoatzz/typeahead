@@ -210,6 +210,37 @@ three, and a repeat check found zero pending. This is a point-in-time
 check. Any future switch must account for writes during the transition
 and repeat the check at the boundary.
 
+### Private operator reasons
+
+Routine comparisons and drills exclude the operator's private notes.
+The actor policy digest therefore cannot establish admin list parity.
+For an approved migration to a trusted destination, freeze policy edits,
+reconcile policy first, and use a separate private pipe. Keep stdout off
+terminals, logs and files. The destination and its backups will contain
+the private notes once applied.
+
+```sh
+set -o pipefail
+uv run --no-project python deploy/preview/reasons.py --export-private |
+  ssh -o StrictHostKeyChecking=yes "$PREVIEW_HOST" \
+    'runuser -u ta66web -- python3 /opt/ta66-live/reasons.py --check'
+```
+
+Exit 2 means missing notes. To fill them during migration repeat with
+`--fill-empty` instead of `--check` on the receiver only. Repeat the
+check and confirm local policy adoption before reopening traffic. The
+transaction requires matching rules and edit times. It refuses to
+overwrite differing nonempty reasons, preserves timestamps, and advances
+the local policy revision for each updated row. Resolve conflicts with
+the policy editor. A rollback after new policy edits requires comparing
+the private metadata again in addition to the enforcement rules.
+
+On January 1 the source had a reason on one override and three domains.
+A read-only source query substituted synthetic text for all four fields.
+A memory copy of the Helsinki database detected four missing reasons,
+filled all four and then reported zero missing. Neither live database
+was modified and no real reasons were exported.
+
 ## Recovery checks
 
 Keep a restored instance off the public route. The index watermark says

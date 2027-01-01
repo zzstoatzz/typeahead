@@ -12,7 +12,7 @@ from urllib.request import urlopen
 
 ROOT = Path("/var/lib/ta66web")
 # One statement so a policy change can't separate its revision from its rows.
-# Operator notes are never exported.
+# The routine comparison excludes operator notes.
 SNAPSHOT = """
 SELECT unixepoch() AS sampled,
  (SELECT value FROM control_meta WHERE name='generation') AS generation,
@@ -24,7 +24,7 @@ SELECT unixepoch() AS sampled,
 """
 
 
-def export():
+def export(sql=SNAPSHOT):
     if sys.stdout.isatty():
         raise SystemExit("Pipe directly to the isolated host over SSH")
     config = Path(__file__).resolve().parents[2] / "cloudflare.config.ts"
@@ -32,7 +32,7 @@ def export():
         r'export const CONTROL_DB_ID = "([a-f0-9-]{36})"', config.read_text()
     )[1]
     result = subprocess.run(
-        ["cf", "d1", "query", db_id, "--sql", SNAPSHOT],
+        ["cf", "d1", "query", db_id, "--sql", sql],
         stdout=subprocess.PIPE,
         check=True,
         timeout=30,

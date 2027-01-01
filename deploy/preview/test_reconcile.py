@@ -122,3 +122,48 @@ class Reconciliation(unittest.TestCase):
         self.assertEqual(
             self.db.execute("SELECT COUNT(*) FROM index_requests").fetchone()[0], 1
         )
+
+    def test_private_reasons(self):
+        from reasons import FIXTURE, PRIVATE, transfer
+
+        self.db.execute("UPDATE mod_overrides SET reason=''")
+        self.db.commit()
+        row = dict(self.src.execute(PRIVATE).fetchone())
+        self.assertNotIn(
+            "private", json.dumps(dict(self.src.execute(FIXTURE).fetchone()))
+        )
+        self.assertEqual(transfer(self.db, self.seed, row), {"missing": 1, "filled": 0})
+        self.assertEqual(
+            transfer(self.db, self.seed, row, True), {"missing": 1, "filled": 1}
+        )
+        self.assertEqual(
+            transfer(self.db, self.seed, row, True), {"missing": 0, "filled": 0}
+        )
+        self.assertEqual(
+            self.db.execute("SELECT reason FROM mod_overrides").fetchone()[0], "private"
+        )
+        self.assertEqual(
+            dict(self.db.execute("SELECT * FROM control_meta"))["policy_revision"], 2
+        )
+
+    def test_private_reason_conflicts_roll_back(self):
+        from reasons import PRIVATE, transfer
+
+        self.db.execute("UPDATE mod_overrides SET reason=''")
+        self.db.commit()
+        row = dict(self.src.execute(PRIVATE).fetchone())
+        for change in (
+            {"domains": "[]"},
+            {"generation": 0},
+            {"sampled": 0},
+            {"domains": '[["test.invalid",2,"changed"]]'},
+        ):
+            with self.assertRaises(ValueError):
+                transfer(self.db, self.seed, row | change, True)
+        self.assertEqual(
+            self.db.execute("SELECT reason FROM mod_overrides").fetchone()[0], ""
+        )
+        self.db.execute("UPDATE mod_overrides SET reason='different'")
+        self.db.commit()
+        with self.assertRaises(ValueError):
+            transfer(self.db, self.seed, row, True)
