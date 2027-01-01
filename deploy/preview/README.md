@@ -44,6 +44,57 @@ span multiple revisions. The gateway admits three simultaneous scoped searches.
 Sparse matches can still exhaust the deadline. Deploy the patched index before
 the gateway and restart both when upgrading from the file-only version.
 
+## Cutover assessment · 2027-01-01 10:49 UTC
+
+**Hold production on Fly.** The serving tests passed on the Helsinki
+builder. The affordable target is unavailable and has not run this stack.
+The builder alone costs $70.09/month. Project prices put a CX43 with IPv4
+at $19.09 and a 120 GB volume at $9.20. Allowing $5 for the edge gives
+$33.29/month before overages. Fly compute and provisioned disks were
+estimated at $47.56/month excluding edge costs. The volume and CX43
+have not been ordered.
+
+### Paired public API reads
+
+Two clients queried production and preview at the same time using HTTP/2
+with compression, limit 8, on the tech.waow search route. Each sent the
+first one through four characters of 20 names in order, 36 requests per
+minute per hostname. All 160 pairs had identical ordered DIDs. Excluding
+the first request per connection leaves 79 warm pairs per client.
+Durations cover the complete response, including body transfer. The
+p95 is the nearest rank. The sample covers short global searches only.
+
+| Client and Cloudflare location | Fly median / p95 | Preview median / p95 | Preview faster |
+| --- | ---: | ---: | ---: |
+| Chicago via ORD | 67 / 94 ms | 158 / 224 ms | 0 of 79 |
+| Helsinki via WAW | 154 / 329 ms | 70 / 91 ms | 69 of 79 |
+
+The Chicago preview gateway p95 across all 80 reads was 6.6 ms.
+The US API regression survives connection reuse. A separate Chicago
+browser sample of 24 inputs saw a faster median result frame (237 vs
+282 ms) but a slower p95 (477 vs 350 ms). Shorter input delay helps
+the site and does nothing for third-party API clients. The Helsinki
+client shares the origin's location and only samples one European path.
+
+### Capacity and remaining checks
+
+On the builder the local gateway completed 21,600 requests at 36/s
+during live updates, with global p95/p99 of 22/29 ms and scoped
+p95/p99 of 95/108 ms. Current service data occupied about 59 GB.
+A separate synthetic import of 200M profiles built 20 partitions,
+198,661,713 searchable profiles and 64.22 GB of indexes including
+prefix files. That trial excluded a matching full store and growing
+graph. The 160 GB target has no demonstrated capacity at that scale.
+
+Before switching, restore a full independent backup to the intended
+host, verify upstream replay, repeat load during updates on that host
+and exercise the real edge ingress and monitoring. The alternate
+Worker ran in isolation. Real notifications and remote restore remain
+untested. Repeat control reconciliation at the write boundary, including
+private reasons and late requests. The January 1 rollback rehearsal
+identified one newer preview request to account for on a reverse move.
+Do not replace the original route or retire the builder during rehearsal.
+
 ## Isolated install
 
 1. On a clean checkout with dependencies installed, run `bash deploy/preview/package.sh`. Copy the contents of `dist` and a Linux Bun executable to `/opt/ta66-live`. Use Bun 1.4.0. Check `git apply --check deploy/preview/scope.patch` in a disposable checkout and apply it there before building the slot binaries. Keep those binaries off production. The container needs bash 5.2, sed, nice, CA certificates and the slot's system libraries.
