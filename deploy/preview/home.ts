@@ -52,32 +52,40 @@ export function render(config = site) {
   change(
     "</style>",
     `
-    .note { color: var(--dim); }
-    .index-form :disabled { opacity: .58; cursor: not-allowed; }
-    #relation { margin-bottom: .6rem; font: inherit; font-size: .85rem; border-radius: 8px;
-      padding: .6rem; min-height:44px; width:100%; color:var(--text); background:var(--panel-2); border:1px solid var(--line-2); }
-    .filter-panel { max-height: min(66dvh, 420px); overflow:auto; }
+    .modes, .circle { display:flex; align-items:center; gap:clamp(.65rem,4vw,1.3rem); }
+    .modes { border-bottom:1px solid var(--line); margin-bottom:.65rem; }
+    .modes button, .circle button { font:inherit; font-size:clamp(.72rem,3.5vw,.85rem); cursor:pointer;
+      min-height:44px; border:0; background:none; color:var(--muted); }
+    .modes button { border-bottom:2px solid transparent; }
+    .modes button[aria-pressed=true] { color:var(--accent); border-color:currentColor; }
+    .circle { gap:.35rem; margin:-.45rem 0 .25rem; color:var(--muted); font-size:.8rem; }
+    .circle[hidden] { display:none; }
+    .circle #account { color:var(--accent); text-overflow:ellipsis; white-space:nowrap; overflow:hidden; min-width:0; }
+    .circle #cancel { margin-left:auto; width:44px; font-size:1.2rem; flex-shrink:0; }
+    .modes button[aria-pressed=false]:hover, .circle button:hover { color:var(--bright); }
+    .result .handle { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .api { text-decoration:none; }
     .api:hover .path { color:var(--text); }
   </style>`,
   );
-  change('aria-label="Hosting server filter"', 'aria-label="Search filters"');
   change(
-    '<label for="pds">',
-    `<label for="relation">Search within</label>
-          <select id="relation">
-            <option value="">Everyone</option>
-            <option value="followingOf">People this account follows</option>
-            <option value="followersOf">Followers of this account</option>
-          </select>
-          <div id="subject-box" hidden>
-            <label for="subject">Account</label>
-            <input id="subject" placeholder="handle or DID" maxlength="512" autocomplete="off" autocapitalize="none" spellcheck="false">
-            <p>Uses the live follow graph.</p>
-          </div>
-          <label for="pds">`,
+    '<label for="q">try it</label>',
+    `
+      <div class="modes" role="group" aria-label="Search within">
+        <button type="button" data-mode="">Everyone</button>
+        <button type="button" data-mode="followingOf">Following</button>
+        <button type="button" data-mode="followersOf">Followers</button>
+      </div>
+      <div class="circle" hidden>
+        <span id="scope-label"></span><button type="button" id="account" title="Change account"></button>
+        <button type="button" id="cancel" aria-label="Clear account filter">×</button>
+      </div>`,
   );
-  change(">All servers</button>", ">Clear filters</button>");
+  change('<button type="submit">Apply</button>', "");
+  change(
+    "Search people hosted on this server, including custom handles. This is not a handle suffix.",
+    "Press Enter or leave this field to filter by hosting server.",
+  );
   change(
     '<div class="api">',
     '<a class="api" title="Open JSON" target="_blank" rel="noopener">',
@@ -89,19 +97,45 @@ export function render(config = site) {
   change(
     "let appliedPds = '';",
     `let appliedPds = '';
-    const relation = document.getElementById('relation');
-    const subject = document.getElementById('subject');
-    const box = document.getElementById('subject-box');
     const api = document.querySelector('.api');
     const scopeKeys = ['followingOf','followersOf'];
-    let direction = '', account = '';
-    function fields() {
-      box.hidden = !relation.value;
-      subject.required = !!relation.value;
-      subject.setCustomValidity('');
+    const circle = document.querySelector('.circle');
+    const edit = document.getElementById('account');
+    const cancel = document.getElementById('cancel');
+    const tabs = document.querySelectorAll('[data-mode]');
+    let direction = '', account = '', picking = '', savedQuery = '';
+    function paintScope() {
+      const key = picking || direction;
+      tabs.forEach(t => t.setAttribute('aria-pressed', String(t.dataset.mode === key)));
+      circle.hidden = !key;
+      filterToggle.hidden = !!picking;
+      edit.hidden = !!picking;
+      edit.textContent = account.startsWith('did:') ? account : '@' + account;
+      const label = picking ? 'Choose an account' : key === 'followersOf' ? 'Followers of' : 'Followed by';
+      document.getElementById('scope-label').textContent = label;
+      cancel.setAttribute('aria-label',picking ? 'Cancel account selection' : 'Clear account filter');
+      q.placeholder = picking ? 'name, handle or DID…' : key ? 'search this list…' : 'search handles...';
+      q.setAttribute('aria-label', picking ? label : key ? label + ' ' + account : 'Search handles');
+      results.setAttribute('aria-label',picking ? 'Account suggestions' : 'Search results');
     }
-    relation.onchange = () => { fields(); if (relation.value) subject.focus(); };
-    subject.oninput = () => subject.setCustomValidity('');
+    function startPicker(key) {
+      if (!picking) { savedQuery = q.value; q.value = ''; }
+      picking = key; picked.hidden = true;
+      closeFilter(); paintScope(); q.focus(); search();
+    }
+    function switchScope(key,target) {
+      if (picking) q.value = savedQuery;
+      picking = ''; direction = key; account = target; picked.hidden = true;
+      paintScope(); saveUrl(true); q.focus(); search();
+    }
+    tabs.forEach(t => t.onclick = () => {
+      const key = t.dataset.mode;
+      if (!key) switchScope('', '');
+      else if (!account || picking) startPicker(key);
+      else switchScope(key,account);
+    });
+    edit.onclick = () => startPicker(direction);
+    cancel.onclick = () => picking ? switchScope(direction,account) : switchScope('', '');
     function includeScope(params) {
       for (const key of scopeKeys) params.delete(key);
       if (direction) params.set(direction,account);
@@ -116,22 +150,51 @@ export function render(config = site) {
     }`,
   );
   change(
-    "String(Boolean(appliedPds))",
-    "String(Boolean(appliedPds || direction))",
+    "function choose(actor) {",
+    "function choose(actor) { if (picking) { switchScope(picking,actor.handle); return; }",
   );
   change(
-    "filterToggle.title = appliedPds || 'Filter by hosting server';",
-    `const summary = [appliedPds, direction && ((direction === 'followersOf' ? 'Followers of ' : 'Followed by ') + account)].filter(Boolean).join(' · ');
-      filterToggle.title = summary || 'Filter by follow graph or hosting server';
-      filterToggle.setAttribute('aria-label', filterToggle.title);`,
+    "const value = q.value.trim();",
+    "const value = picking ? q.value.trim().replace(/^@/, '') : q.value.trim();",
+  );
+  change(
+    "if (appliedPds && !normalizePds",
+    "if (!picking && appliedPds && !normalizePds",
+  );
+  change(
+    "saveUrl(false); search(200);",
+    "if (!picking) saveUrl(false); search(150);",
+  );
+  change(
+    "if (!results.classList.contains('show')",
+    `if (picking && !event.isComposing) {
+        if (event.key === 'Escape') { event.preventDefault(); cancel.click(); return; }
+        if (event.key === 'Enter' && active < 0 && shown.length) { event.preventDefault(); choose(shown[0]); return; }
+      }
+      if (!results.classList.contains('show')`,
+  );
+  change(
+    "if (appliedPds) params.set('pds', appliedPds);",
+    "if (!picking && appliedPds) params.set('pds', appliedPds);",
+  );
+  change("message(appliedPds ?", "message(!picking && appliedPds ?");
+  change(
+    "if (!event.target.closest('.search-wrap'))",
+    "if (!event.target.closest('.search-wrap, .modes, .circle, .result'))",
   );
   change(
     "if (url.href !== location.href)",
     "includeScope(url.searchParams); updateApi();\n      if (url.href !== location.href)",
   );
   change(
-    "const response = await fetch('/xrpc/",
-    "includeScope(params);\n          const response = await fetch('/xrpc/",
+    "const response = await fetch('/xrpc/tech.waow.typeahead.searchActors?' + params, {signal: request.signal});",
+    `if (!picking) includeScope(params);
+          const did = picking && value.startsWith('did:');
+          const response = await fetch(did ? '/xrpc/app.bsky.actor.getProfiles?actors=' + encodeURIComponent(value) : '/xrpc/tech.waow.typeahead.searchActors?' + params, {signal: request.signal});`,
+  );
+  change(
+    "const data = await response.json();",
+    "const data = await response.json(); if (did) data.actors = data.profiles;",
   );
   change(
     "const raw = params.get('pds');",
@@ -141,36 +204,24 @@ export function render(config = site) {
   );
   change(
     "updateFilter(); closeFilter(); search();",
-    "updateFilter(); updateApi(); closeFilter(); search();",
-  );
-  change(
-    "pdsInput.value = appliedPds;",
-    "relation.value = direction; subject.value = account; fields(); pdsInput.value = appliedPds;",
-  );
-  change(
-    "setOpen(false); pdsInput.focus();",
-    "setOpen(false); (direction ? subject : relation).focus();",
+    "picking = ''; paintScope(); updateFilter(); updateApi(); closeFilter(); search();",
   );
   change(
     "applyPds(normalized);",
-    `const target = subject.value.trim().replace(/^@/, '');
-      if (relation.value && !target) {
-        subject.setCustomValidity('Enter a handle or DID.'); subject.reportValidity(); return;
-      }
-      direction = relation.value;
-      account = direction ? target : '';
-      picked.hidden = true;
-      applyPds(normalized);`,
+    "picked.hidden = true; applyPds(normalized); q.focus();",
   );
   change(
-    "() => applyPds('')",
-    "() => { direction = account = ''; picked.hidden = true; applyPds(''); }",
+    "document.getElementById('pds-clear').addEventListener",
+    `pdsInput.addEventListener('change', () => {
+      if (!filterPanel.hidden && pdsInput.value.trim() !== appliedPds) filterPanel.requestSubmit();
+    });
+    document.getElementById('pds-clear').addEventListener`,
   );
   change(
     "if (!response.ok) {",
     `if (!response.ok) {
             if (response.status === 429) { message('Rate limited. Try again later.'); return; }
-            if (direction && response.status === 404) { message('Filter account not found.'); return; }`,
+            if (!picking && direction && response.status === 404) { message('Filter account not found.'); return; }`,
   );
   return html;
 }

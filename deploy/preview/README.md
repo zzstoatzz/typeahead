@@ -9,6 +9,8 @@ preview tunnel -> Bun on loopback -> local Tantivy <- Zig/ZKV <- relay, PLC, lab
                     +-> stats.db   control.db <- local control reads
 ```
 
+On the homepage choose Following or Followers, then type a name, handle or DID. Account suggestions search everyone. Selecting one restores the search query and immediately narrows it. Switch tabs to keep the account, choose its handle to change it, or choose Everyone to clear it. The hosting server filter remains independent.
+
 Global requests use the existing Worker handlers directly. Add exactly one of
 `followingOf` and `followersOf` to either search endpoint with a handle or DID.
 The gateway resolves the subject locally, reads a bounded set of follows, then

@@ -64,3 +64,12 @@ test("homepage is independent", () => {
   for (const m of page.matchAll(/<script>([\s\S]*?)<\/script>/g))
     new Function(m[1]);
 });
+test("account selection uses global suggestions and preserves an existing search", () => {
+  const page = render();
+  for (const key of ["followingOf", "followersOf"])
+    expect(page).toContain('data-mode="' + key + '"');
+  expect(page).not.toContain(">Apply</button>");
+  expect(page).toContain("if (!picking) includeScope(params)");
+  expect(page).toContain("switchScope(picking,actor.handle)");
+  expect(page).toContain("if (picking) q.value = savedQuery");
+});
