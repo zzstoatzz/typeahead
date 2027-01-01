@@ -14,7 +14,8 @@ def get(path, expected=200):
     assert response.status == expected, (path, response.status)
     return response.read()
 
-assert json.loads(get("/health/freshness"))["ok"]
+health = json.loads(get("/health/freshness"))
+assert health["ok"] and health["policy_match"]
 assert origin.encode() in get("/sitemap.xml")
 for path in ["/docs", "/llms.txt"]:
     page = get(path)

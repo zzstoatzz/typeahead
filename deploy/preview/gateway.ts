@@ -7,11 +7,11 @@ import { rateLimited } from "../../src/utils";
 import { localSlot } from "./local-slot";
 import { serviceDid } from "./identity";
 import { followCheck, serveMembership } from "./membership";
-import { assess } from "./admission";
+import { assess, PolicyGate } from "./admission";
 import renderer from "../../src/image-renderer/image-renderer";
 import worker from "../../src/index";
 import { slotProfiles } from "../../src/handlers/profiles";
-import { controlDb, controlMeta } from "../../src/control/control-store";
+import { controlDb, policySnapshot } from "../../src/control/control-store";
 import {
   handleSlotPolicy,
   handleSlotIndexRequests,
@@ -94,6 +94,7 @@ const env: any = {
   PDS_UI_ENABLED: "1",
 };
 env.IMAGE_RENDERER = { fetch: (r: Request) => renderer.fetch(r, env) };
+const gate = new PolicyGate();
 const admin = dir + "/admin.sock";
 try {
   unlinkSync(admin);
@@ -110,10 +111,8 @@ Bun.serve({
       )
     )
       return fail("NotFound", 404);
-    if (r.method !== "GET") checked = 0;
-    const res = await worker.fetch(r, { ...env, GATEWAY_COUNTS_REQUESTS: undefined }, ctx);
-    if (r.method !== "GET") checked = 0;
-    return res;
+    const invoke = () => worker.fetch(r, { ...env, GATEWAY_COUNTS_REQUESTS: undefined }, ctx);
+    return r.method === "GET" ? invoke() : gate.write(invoke);
   },
 });
 chmodSync(admin, 0o600);
@@ -186,13 +185,12 @@ const json = async (url: string) => {
   if (!r.ok) throw Error("health");
   return r.json();
 };
-let checked = 0,
-  details: any = {};
+let details: any = {};
 async function poll() {
   const [s, index, policy, meta, graphLag] = await Promise.all([
     json("http://127.0.0.1:18882/health"),
     json(base + "/health"),
-    controlMeta(controlDb(env)),
+    policySnapshot(controlDb(env)),
     json(base + "/index/status"),
     fetch("http://127.0.0.1:17302/metrics", {
       signal: AbortSignal.timeout(1500),
@@ -215,16 +213,25 @@ async function poll() {
       .catch(() => null),
   ]);
   const now = Math.floor(Date.now() / 1000);
-  details = assess(s, index, policy, meta, graphLag, now);
-  checked = Date.now();
+  return assess(s, index, policy, meta, graphLag, now);
 }
-const tick = () =>
-  poll().catch(() => {
-    checked = 0;
-  });
+let polling = false;
+async function tick() {
+  if (polling) return;
+  polling = true;
+  const epoch = gate.snapshot();
+  try {
+    const observed = await poll();
+    if (gate.observe(epoch, observed.ok)) details = observed;
+  } catch {
+    gate.observe(epoch, false);
+  } finally {
+    polling = false;
+  }
+}
 await tick();
 setInterval(tick, 5000);
-const ready = () => checked > Date.now() - 15000 && details.ok;
+const ready = () => gate.ready();
 async function refresh() {
   if (!ready()) return;
   await recordSnapshot(env);
@@ -284,6 +291,11 @@ const pricey = limiter(20),
   all = limiter(300);
 let active = 0,
   scoped = 0;
+function needsPolicy(path: string) {
+  return paths.includes(path) || path.startsWith("/first") ||
+    path === "/request-indexing" || path === "/debug/reputation" ||
+    path === "/og-image/first";
+}
 async function run(r: Request) {
   const u = new URL(r.url),
     path = u.pathname,
@@ -335,7 +347,7 @@ async function run(r: Request) {
       );
     const res = await worker.fetch(r, env, ctx);
     const f = await res.json();
-    const good = f.ok && !f.stale && f.probe_ok === true && details.graph_ready;
+    const good = ready() && f.ok && !f.stale && f.probe_ok === true && details.graph_ready;
     return Response.json(
       { ...details, ...f, ok: good, stale: !good },
       {
@@ -344,15 +356,7 @@ async function run(r: Request) {
       },
     );
   }
-  if (
-    !ready() &&
-    (paths.includes(path) ||
-      path.startsWith("/first") ||
-      path === "/request-indexing" ||
-      path === "/debug/reputation" ||
-      path === "/og-image/first")
-  )
-    return fail("StaleSlot");
+  if (!ready() && needsPolicy(path)) return fail("StaleSlot");
   const keys = ["followersOf", "followingOf"];
   const scopes = keys.flatMap((k) => p.getAll(k));
   active++;
@@ -480,10 +484,15 @@ Bun.serve({
   async fetch(r) {
     const received = Date.now();
     const start = performance.now();
-    const result = await run(r).catch((e) => {
+    const epoch = gate.snapshot();
+    let result = await run(r).catch((e) => {
       console.error("handler", e.message);
       return fail("Unavailable");
     });
+    if (result.ok && r.method === "GET" && needsPolicy(new URL(r.url).pathname) && !gate.ready(epoch)) {
+      void result.body?.cancel().catch(() => {});
+      result = fail("StaleSlot");
+    }
     // Include early refusals and the final graph verification outcome.
     if (r.method !== "OPTIONS") {
       const endpoint = endpointLabel(new URL(r.url).pathname);

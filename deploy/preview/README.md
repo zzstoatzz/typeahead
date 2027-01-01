@@ -135,6 +135,13 @@ must never reuse a global response. The preview has no edge result cache.
 
 ### Compare production controls before a rehearsal
 
+The gateway checks the engine’s compiled moderation rules against the
+bundled rules artifact. It also compares Tantivy’s policy digest with the
+ordered overrides and blocked domains from one SQLite transaction. Check
+`policy_match` on `/health/freshness`. A mismatch stops actor reads even if
+both sides report the same revision. An admin write invalidates pending
+polls and actor reads. Admission resumes after a new successful poll.
+
 The preview keeps its own authority. From the repository root on a trusted
 operator workstation with read access to production D1, pipe a single
 snapshot to a verified preview SSH host. Keep the payload out of logs.

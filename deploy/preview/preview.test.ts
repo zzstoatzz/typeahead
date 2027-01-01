@@ -1,9 +1,10 @@
+import artifact from "../../src/moderation-regexes.json";
 import { localSlot } from "./local-slot";
 import { slotActors } from "../../src/slot-read";
 import { serviceDid } from "./identity";
 import { followCheck } from "./membership";
 import { test, expect } from "bun:test";
-import { assess } from "./admission";
+import { assess, PolicyGate, policyDigest } from "./admission";
 import { render } from "./home";
 import site from "./site.json";
 const now = 1798785600;
@@ -18,10 +19,13 @@ const s = {
   bridge: { last_push_at: now },
 };
 const index = { ready: true, sync_lag_s: 2 };
-const policy = { generation: 2, revision: 3 };
+const policy = { generation: 2, revision: 3, blocked_domains: ["a.invalid"], overrides: [] };
 const meta = {
   full_source: true,
-  moderation: { complete: true, fresh: true, enabled: true },
+  moderation: {
+    canonical_rules_source_sha256: artifact.canonical_source_sha256,
+    sha256: policyDigest(policy), complete: true, fresh: true, enabled: true,
+  },
 };
 test("freshness depends on all upstreams and policy publication", () => {
   expect(assess(s, index, policy, meta, 0, now).ok).toBe(true);
@@ -191,4 +195,39 @@ test("only one profile retry can be in flight, bounded by the caller's timeout",
     release();
     server.stop(true);
   }
+});
+
+test("equal counts and timestamps cannot mask stale moderation after a restart", () => {
+  const old = { ...meta, moderation: { ...meta.moderation, canonical_rules_source_sha256: "old" } };
+  expect(assess(s, index, policy, old, 0, now).ok).toBe(false);
+  const stale = { ...policy, blocked_domains: ["b.invalid"] };
+  const restarted = { ...s, control: { ...s.control, policy: { ...s.control.policy, applied_at: 0 } } };
+  expect(assess(restarted, index, stale, meta, 0, now)).toMatchObject({ ok: false, policy_match: false });
+  expect(assess(restarted, index, policy, meta, 0, now)).toMatchObject({ ok: true, policy_match: true });
+});
+
+test("overlapping edits invalidate old polls and in-flight reads, even on error", async () => {
+  const gate = new PolicyGate();
+  const before = gate.snapshot();
+  expect(gate.ready()).toBe(false);
+  gate.observe(before, true);
+  expect(gate.ready()).toBe(true);
+  let during = 0;
+  await gate.write(async () => {
+    expect(gate.ready()).toBe(false);
+    expect(gate.observe(before, true)).toBe(false);
+    await expect(gate.write(async () => { throw Error("aborted"); })).rejects.toThrow("aborted");
+    during = gate.snapshot();
+    expect(gate.observe(during, true)).toBe(false);
+  });
+  expect(gate.observe(during, true)).toBe(false);
+  expect(gate.ready()).toBe(false);
+  expect(gate.observe(gate.snapshot(), true)).toBe(true);
+  expect(gate.ready(before)).toBe(false);
+  expect(gate.ready()).toBe(true);
+  const current = gate.snapshot();
+  gate.observe(current, false);
+  expect(gate.ready()).toBe(false);
+  gate.observe(gate.snapshot(), true);
+  expect(gate.ready(current)).toBe(false);
 });
