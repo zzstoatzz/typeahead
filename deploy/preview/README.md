@@ -434,10 +434,19 @@ moderation, stats and scope checks.
   a new random 32-byte secret encoded as 64 lowercase hex characters
   in `API_INGRESS_SECRET` on each side. Never use the admin or slot key.
   Do not put credentials in source, logs or browser code.
-- In the existing Worker's request handler call `edgeRead(request, env)`
-  from `edge.ts` before its ordinary limiter. Return its response directly
-  for the four supported GET methods. A null result leaves other routes
-  to the caller. Do not retry a failed handoff against another backend.
+- Build `deploy/preview/edge-worker.ts` as the alternate entry point
+  using the public Worker's compatibility settings and both rate limit
+  bindings. Keep production configuration unchanged during rehearsals.
+  The wrapper forwards the four GET methods, preserves the original
+  scheduled handler, RouteAuthority and other routes, and returns 503
+  for transport errors or redirects. It never retries a failed scoped
+  search against a backend that might ignore the scope. Restore the
+  original entry point to roll back. Removing credentials alone will
+  make reads fail.
+- This is an API rehearsal only. The original handler still owns pages,
+  control writes, stats reads and scheduled jobs. Do not split writes
+  and reads across databases during a real switch. Arrange a consistent
+  route for the rest of the site and reconcile controls first.
 - `API_INGRESS_ORIGIN` must be a dedicated HTTPS origin with no path or
   trailing slash. Bind it to the isolated gateway through a trusted tunnel,
   restrict it to those four reads, disable caching, and set the tunnel's
@@ -450,8 +459,19 @@ moderation, stats and scope checks.
 - Test both quotas, aliases, scoped reads, direct rejection and latency
   before considering a switch. Revert routing to the prior Worker before
   disabling the gateway credential. No route or binding is provisioned
-  by the preview package. `bun test deploy/preview/edge.test.ts` uses a
-  synthetic list and an in-process transport.
+  by the preview package.
+
+`bun test deploy/preview/edge.test.ts deploy/preview/edge-worker.test.ts`
+checks single-use permits and runs the alternate entry point in workerd
+with Miniflare rate limit bindings, a synthetic allowlist and a fixture
+origin. It verifies that requests 61 and 1,201 receive 429 across the
+four methods, plus preflight, service identity and redirect handling.
+
+On January 1, 2027 an isolated workerd run used SSH to reach a disposable
+Helsinki gateway with separate databases. Both test tiers returned 200
+for all four reads, with identical ordered DIDs on the two scoped aliases.
+A direct unauthenticated search returned 403. This does not exercise
+distributed Cloudflare counters, deployed secrets or public tunnel timing.
 
 ### Rehearse writes during switch and rollback
 

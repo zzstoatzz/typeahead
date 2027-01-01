@@ -12,7 +12,7 @@ export const paths = [
   "/xrpc/app.bsky.actor.getProfiles",
 ];
 
-type Edge = Pick<
+export type Edge = Pick<
   Env,
   "RATE_LIMITER" | "RATE_LIMITER_ALLOWED" | "RATE_LIMIT_ALLOWLIST"
 > & {
