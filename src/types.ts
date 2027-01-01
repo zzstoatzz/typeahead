@@ -8,6 +8,8 @@ export interface Env {
   /// 20000: a write must finish within the 30 s a Worker keeps running after
   /// its response. Unset in production (10 s); tests set 0.
   STATS_WINDOW_MS?: string;
+  /** Set only by an outer gateway that counts the final HTTP response. */
+  GATEWAY_COUNTS_REQUESTS?: true;
   CF_VERSION_METADATA?: WorkerVersionMetadata;
   KV: KVNamespace;
   ADMIN_SECRET: string;

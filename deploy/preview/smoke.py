@@ -33,6 +33,8 @@ for key in ("followingOf", "followersOf"):
     scoped = json.loads(get(search + scope))
     assert 0 < len(scoped["actors"]) <= 5 and scoped != a
 assert b"local traffic only" in get("/stats")
+assert get("/source-icon?d=homepage").startswith(b"\x89PNG")
+get("/source-icon?d=unknown.invalid", 404)
 get(search + "&followersOf=a&followingOf=b", 400)
 get(search + "&shadow_scope=test", 400)
 get("/admin/mod-overrides", 404)

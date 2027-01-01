@@ -352,3 +352,19 @@ Before rollback, account for writes that landed on the preview and
 confirm that the destination has consumed them. The rehearsal cannot
 write production D1 or change routing. It does not prove that a live
 traffic switch has drained writes or that profile updates succeeded.
+
+### Response statistics and source icons
+
+The public gateway accounts for each non-OPTIONS request after the final
+graph check. This includes rejections before the Worker handles the request.
+The nested Worker still records search performance. Standalone Workers and
+the local administration socket count their own responses.
+
+The homepage icon uses the instance's local renderer. For other icons the
+gateway checks the brand list or the local traffic source table. A helper
+uses Python 3 with a public IPv4 address pinned for each HTTPS connection
+and rechecks redirects. No client cookies, authorization or gateway
+credentials are passed to the helper. It accepts images up to 256 KiB and
+has a 4.5 second process timeout. IPv6-only sources and unavailable icons
+use the stats page fallback. Responses are sandboxed. The process cache
+holds at most 128 entries and allows four concurrent external fetches.

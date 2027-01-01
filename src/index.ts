@@ -149,7 +149,7 @@ export default {
         console.log(JSON.stringify({ event: "worker_request_timing", endpoint, method: request.method,
           status, ingress_colo: request.cf?.colo ?? "unknown", cf_ray: request.headers.get("CF-Ray"),
           worker_ms: timing.elapsedMs(), rate_limit_ms: timing.rateLimitMs }));
-        if (request.method !== "OPTIONS") {
+        if (request.method !== "OPTIONS" && env.GATEWAY_COUNTS_REQUESTS !== true) {
           const domain = trafficDomain(request);
           recordStats(ctx, env, (tally, now) => tally.request(domain, endpoint, status, now));
         }

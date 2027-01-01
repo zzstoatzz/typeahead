@@ -1,3 +1,4 @@
+import { sourceIcon } from "./icon";
 import { limiter, apiLimits, reserveScope } from "./limits";
 import { rateLimited } from "../../src/utils";
 import { localSlot } from "./local-slot";
@@ -13,7 +14,8 @@ import {
   handleSlotIndexRequests,
 } from "../../src/handlers/slot-control";
 import { recordSnapshot, recordExclusions } from "../../src/stats/corpus";
-import { statsDb } from "../../src/stats/stats-store";
+import { endpointLabel, trafficDomain } from "../../src/stats/metrics";
+import { recordStats, statsDb } from "../../src/stats/stats-store";
 import { materializeStats } from "../../src/stats/enrichment";
 import { database } from "./db";
 import site from "./site.json";
@@ -80,6 +82,7 @@ const env: any = {
   CONTROL_DB: control,
   KV: stats.KV,
   STATS_WINDOW_MS: "500",
+  GATEWAY_COUNTS_REQUESTS: true,
   ADMIN_SECRET: process.env.ADMIN_SECRET,
   SLOT_CONTROL_SECRET: process.env.SLOT_CONTROL_SECRET,
   SEARCH_BACKEND_URL: base,
@@ -105,7 +108,7 @@ Bun.serve({
     )
       return fail("NotFound", 404);
     if (r.method !== "GET") checked = 0;
-    const res = await worker.fetch(r, env, ctx);
+    const res = await worker.fetch(r, { ...env, GATEWAY_COUNTS_REQUESTS: undefined }, ctx);
     if (r.method !== "GET") checked = 0;
     return res;
   },
@@ -251,6 +254,7 @@ const paths = [
 const allowed = new Set([
   "/",
   "/stats",
+  "/source-icon",
   "/apple-touch-icon.png",
   "/favicon.ico",
   "/og-image",
@@ -349,6 +353,14 @@ async function run(r: Request) {
   const scopes = keys.flatMap((k) => p.getAll(k));
   active++;
   try {
+    if (path === "/source-icon" && r.method === "GET") {
+      const source = p.get("d") ?? "";
+      if (source === "homepage") {
+        const response = await env.IMAGE_RENDERER.fetch(new Request(site.origin + "/apple-touch-icon.png"));
+        return new Response(response.body, { status: response.status, headers: response.headers });
+      }
+      return sourceIcon(source, statsDb(env));
+    }
     if (scopes.length && path !== "/") {
       if (!details.graph_ready) return fail("StaleGraph");
       if (
@@ -461,7 +473,16 @@ Bun.serve({
       console.error("handler", e.message);
       return fail("Unavailable");
     });
+    // Include early refusals and the final graph verification outcome.
+    if (r.method !== "OPTIONS") {
+      const endpoint = endpointLabel(new URL(r.url).pathname);
+      const domain = trafficDomain(r);
+      recordStats(ctx, env, (tally, now) => tally.request(domain, endpoint, result.status, now));
+    }
     for (const [k, v] of Object.entries(headers)) result.headers.set(k, v);
+    if (new URL(r.url).pathname === "/source-icon") {
+      result.headers.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+    }
     // Worker time excludes graph traversal and membership checks.
     result.headers.append(
       "Server-Timing",

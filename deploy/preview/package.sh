@@ -2,11 +2,11 @@
 # Produce the isolated host payload. No production Worker deployment.
 set -euo pipefail
 cd "$(dirname "$0")"
-bun test preview.test.ts limits.test.ts db.test.ts import-eval.test.ts
+bun test preview.test.ts limits.test.ts icon.test.ts db.test.ts import-eval.test.ts
 mkdir -p dist
 bun build.ts
 bun build import-eval.ts --target=bun --outfile dist/import-eval.js
 bun build integration.ts --target=bun --outfile dist/integration.js
 cp ../../node_modules/workers-og/dist/*.wasm dist/
 cp -R ../../migrations/{control,stats}-d1 dist/
-cp backup.{py,service,timer} monitor.{py,service,timer} eval.{service,timer} site.json smoke.py recovery.py scope-test.py rehearse.py reconcile.py run control.ts unit provision.sh slot.sh dist/
+cp backup.{py,service,timer} monitor.{py,service,timer} eval.{service,timer} site.json icon.py smoke.py recovery.py scope-test.py rehearse.py reconcile.py run control.ts unit provision.sh slot.sh dist/
