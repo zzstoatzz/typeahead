@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 MOUNT = Path("/mnt/ta66-backup")
 RESERVE = 2 * 1024**3
 BLOCK = 1024**2
-CONTENTS = {"gateway": ("gateway",), "full": ("graph", "slot", "gateway")}
+CONTENTS = {"gateway": ("gateway",), "full": ("runtime", "graph", "slot", "gateway")}
 
 
 def mounted(path, uuid):
@@ -28,7 +28,8 @@ def mounted(path, uuid):
     ):
         raise ValueError("missing dedicated mount")
     actual = subprocess.check_output(
-        ["findmnt", "--first-only", "-n", "-o", "UUID", "--mountpoint", str(path)], text=True
+        ["findmnt", "--first-only", "-n", "-o", "UUID", "--mountpoint", str(path)],
+        text=True,
     ).strip()
     if not uuid or actual != uuid:
         raise ValueError("wrong backup volume")
@@ -157,6 +158,12 @@ def main():
     if slot not in ("fresh", "data"):
         raise ValueError("unknown slot directory")
     commands = {
+        "runtime": [
+            sys.executable,
+            HERE / "runtime_copy.py",
+            "--capture",
+            "/root/live66slot/app",
+        ],
         "graph": [sys.executable, HERE / "graph_copy.py", "--capture", "/data/snap"],
         "slot": [
             sys.executable,

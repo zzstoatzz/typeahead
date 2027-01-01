@@ -393,7 +393,7 @@ Do not store the age identity on the builder.
    Inspect abandoned `.writing-*` directories after an interrupted run.
 
 The hourly job archives the gateway first. Once a day it also captures
-the graph, actor slot and another gateway snapshot in sequence. These
+the runtime, graph, actor slot and another gateway snapshot in sequence. These
 are distinct checkpoints. The receiver verifies ciphertext checksums
 by reading each file back, then renames the staged set before expiring
 older sets. It keeps the latest full set and 24 hourly sets. A readback
@@ -413,6 +413,26 @@ synthetic requests at 36/s with live ingestion. Global p95/p99 were
 22/26 ms and scoped p95/p99 were 98/110 ms. Maximum sampled index
 lag was 5 s. This excludes network latency and volume I/O.
 
+Runtime capture includes only Bun, the supervisor, the baseline and
+accelerated Zig stores and the scoped Tantivy binary. Before a slot
+upgrade, review and update the SHA-256 pins in `runtime_copy.py` from
+the release artifacts. Keep the matching git revision with each backup.
+An unrecognized binary stops the backup before rotation. Use the
+trusted checkout of that revision for restore, including the gateway
+package, control proxy, launch scripts and verification code. Never
+execute code supplied by the backup without checking those pins.
+No environment files, tunnel credentials or private keys are included.
+
+In a January 1 network-isolated drill, the runtime stream used
+54,331,528 encrypted bytes. All five executables matched their pins.
+The pinned Bun base below ran the restored index (15,136,331 actors)
+without the builder's image. At the snapshot clock exact, prefix and
+Unicode searches returned 200. At wall time the supervisor and control
+proxy started, the bridge advanced from 63,101,544 to 63,101,584 with
+zero resyncs and policy matched. Admission rejected the disconnected
+store. A separate replay probe received the exact saved sequence
+37,066,826,284. This used scratch disk on the same host.
+
 On a private recovery host with a trusted temporary identity, mount the
 volume read-only. Choose the full directory and the latest verified
 gateway directory. Run the following only with empty destination paths
@@ -427,6 +447,12 @@ umask 077
 cd /opt/ta66-live
 python3 vault.py --verify "$FULL"
 python3 vault.py --verify "$GATEWAY"
+mkdir -p /root/live66slot /data
+age -d -i "$IDENTITY" "$FULL/runtime.zst.age" | zstd -dc |
+  python3 runtime_copy.py --restore /root/live66slot/app
+install -m755 /root/live66slot/app/bun /opt/ta66-live/bun
+export SLOT_IMAGE=oven/bun@sha256:5ff609364c049b54eb0ff560ec96319729a972078ef2c755d758f0c6ef89c2d6
+docker pull --platform linux/amd64 "$SLOT_IMAGE"
 age -d -i "$IDENTITY" "$FULL/graph.zst.age" | zstd -dc |
   python3 graph_copy.py --restore /data/snap
 age -d -i "$IDENTITY" "$FULL/slot.zst.age" | zstd -dc |
