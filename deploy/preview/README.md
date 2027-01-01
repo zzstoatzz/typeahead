@@ -306,6 +306,13 @@ pages and failed segment writes or checkpoints. Cumulative error counts
 stay visible until Marco restarts. Investigate the original error and
 whether counters are increasing. A probe exception fails the service.
 
+The probe also checks that the committed directory, shard bases and patches
+exist and are nonempty, and that the remaining numbered replay segments
+have no gaps. It reports a checkpoint older than 25 hours (24-hour trigger
+plus one hour to finish) or no new durable segment for two minutes on the
+busy live feed. Check ingestion and disk progress before restarting. These
+checks do not validate payloads or detect loss of the newest segment alone.
+
 The disk warning is at 15 GiB available on either the graph or web state
 filesystem. This is an early warning for the current layout. Recheck space
 separately before merges, imports or copies. A matching nonempty pair of

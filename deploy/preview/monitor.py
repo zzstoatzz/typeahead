@@ -2,11 +2,15 @@
 
 import json
 import math
+import os
+import re
 import shutil
+import stat
 import time
+from http.client import HTTPException
 from pathlib import Path
-from urllib.request import Request, urlopen
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 ROOT = Path("/var/lib/ta66web")
 HOST = urlsplit(
@@ -74,6 +78,67 @@ def check(now, free, pair, health, metrics, eval_check):
     )
 
 
+def nonempty_file(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0
+
+
+def graph_files(root, now):
+    # A checkpoint or compaction may replace the manifest and retire files
+    # while we scan. Only report against one stable generation.
+    manifest = root / "manifest.json"
+    for _ in range(3):
+        raw = manifest.read_bytes()
+        m = json.loads(raw)
+        files = ["directory.marco"]
+        for shard in m["shards"].values():
+            if isinstance(shard, str):
+                files.append(shard)
+            else:
+                files.extend([shard["base"], *shard["patches"]])
+        alerts = []
+        if not m["shards"] or any(
+            Path(name).name != name or not nonempty_file(root / name) for name in files
+        ):
+            alerts.append("graph_files")
+        cutoff = m["segment"]
+        segments = {
+            int(hit[1]): name
+            for name in os.listdir(root)
+            if (hit := re.fullmatch(r"seg-([0-9]+)\.marco", name))
+            and int(hit[1]) > cutoff
+        }
+        end = max(segments, default=cutoff)
+        if len(segments) != end - cutoff:
+            alerts.append("graph_segment_gap")
+        try:
+            stamp = (
+                (root / segments[end]).stat().st_mtime
+                if segments
+                else manifest.stat().st_mtime
+            )
+        except FileNotFoundError:
+            continue
+        if raw != manifest.read_bytes():
+            continue
+        age = int(now - m["written_ms"] / 1000)
+        lag = int(now - stamp)
+        if age > 25 * 3600 or age < -5:
+            alerts.append("graph_checkpoint_age")
+        if lag > 120 or lag < -5:
+            alerts.append("graph_segment_age")
+        return {
+            "checkpoint": m["checkpoint"],
+            "checkpoint_age_s": age,
+            "segment_age_s": lag,
+            "replay_segments": len(segments),
+        }, alerts
+    raise RuntimeError("unstable graph snapshot")
+
+
 def main():
     with urlopen(
         Request(
@@ -94,6 +159,9 @@ def main():
         metrics,
         marker.stat().st_mtime if marker.exists() else 0,
     )
+    graph, alerts = graph_files(Path("/data/snap"), time.time())
+    report.update(graph)
+    report["alerts"].extend(alerts)
     print(json.dumps(report))
     return bool(report["alerts"])
 
@@ -101,6 +169,15 @@ def main():
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except Exception as exc:
+    except (
+        OSError,
+        HTTPException,
+        ValueError,
+        KeyError,
+        TypeError,
+        RuntimeError,
+        AttributeError,
+        OverflowError,
+    ) as exc:
         print(json.dumps({"alerts": ["probe_failed"], "error": type(exc).__name__}))
-        raise SystemExit(1)
+        raise SystemExit(1) from None

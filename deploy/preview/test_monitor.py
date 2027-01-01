@@ -1,11 +1,12 @@
-from pathlib import Path
-from tempfile import TemporaryDirectory
+import json
 import os
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from monitor import check, last_pair
+from monitor import check, graph_files, last_pair
 
-HEALTH = dict(ok=True, probe_ok=True, graph_ready=True, checked_at=9999)
+HEALTH = {"ok": True, "probe_ok": True, "graph_ready": True, "checked_at": 9999}
 METRICS = "marco_store_bad_pages 0\nmarco_segment_errors_total 0\n"
 
 
@@ -38,6 +39,54 @@ class Monitor(unittest.TestCase):
             check(10000, 20 * 1024**3, 9900, HEALTH, "", 9000)["alerts"],
             ["marco_store_bad_pages", "marco_segment_errors_total"],
         )
+
+    def test_graph_checkpoint_and_replay(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = {
+                "checkpoint": 1,
+                "segment": 6,
+                "written_ms": 100000000,
+                "shards": {"0": "base", "1": {"base": "other", "patches": ["patch"]}},
+            }
+            (root / "manifest.json").write_text(json.dumps(manifest))
+            for name in [
+                "directory.marco",
+                "base",
+                "other",
+                "patch",
+                "seg-0000000005.marco",
+                "seg-0000000007.marco",
+                "seg-0000000008.marco",
+                "seg-0000000010.marco.tmp",
+            ]:
+                (root / name).write_bytes(b"x")
+                os.utime(root / name, (100095, 100095))
+            state, alerts = graph_files(root, 100100)
+            self.assertEqual(alerts, [])
+            self.assertEqual(
+                state,
+                {
+                    "checkpoint": 1,
+                    "checkpoint_age_s": 100,
+                    "segment_age_s": 5,
+                    "replay_segments": 2,
+                },
+            )
+            (root / "patch").unlink()
+            (root / "seg-0000000007.marco").unlink()
+            self.assertEqual(
+                graph_files(root, 200000)[1],
+                [
+                    "graph_files",
+                    "graph_segment_gap",
+                    "graph_checkpoint_age",
+                    "graph_segment_age",
+                ],
+            )
+            (root / "seg-0000000008.marco").unlink()
+            os.utime(root / "manifest.json", (100100, 100100))
+            self.assertEqual(graph_files(root, 100101)[1], ["graph_files"])
 
     def test_require_matching_nonempty_files(self):
         with TemporaryDirectory() as tmp:
