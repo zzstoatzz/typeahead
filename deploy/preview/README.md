@@ -282,3 +282,20 @@ Ten active pairs and ten removed pairs matched in both directions for
 80 checks. Each actor had to be globally searchable by its full handle.
 Three other pairs lacked two visible profiles and were excluded. This
 sample checked state after ingestion. It did not measure transition delay.
+
+### Local monitoring
+
+The enabled `ta66-monitor.timer` runs every minute, including after a
+reboot. Inspect `journalctl -u ta66-monitor.service` and the last service
+result. The probe reads the gateway on loopback, checks the configured host,
+the last successful poll and graph readiness, and checks Marco for bad
+pages and failed segment writes or checkpoints. Cumulative error counts
+stay visible until Marco restarts. Investigate the original error and
+whether counters are increasing. A probe exception fails the service.
+
+The disk warning is at 15 GiB available on either the graph or web state
+filesystem. This is an early warning for the current layout. Recheck space
+separately before merges, imports or copies. A matching nonempty pair of
+local backups must be younger than 90 minutes. This checks file age only.
+Rehearse a restore separately. The probe records local results without
+sending messages. An external check is still needed to detect host loss.

@@ -1,0 +1,102 @@
+"""Bounded local health checks. Report failures to the journal, never mutate data."""
+
+import json
+import math
+import shutil
+import time
+from pathlib import Path
+from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+
+ROOT = Path("/var/lib/ta66web")
+HOST = urlsplit(
+    json.loads(Path(__file__).with_name("site.json").read_text())["origin"]
+).hostname
+
+
+def last_pair(backups):
+    controls = {f.name[8:] for f in backups.glob("control-*.db") if f.stat().st_size}
+    times = []
+    for f in backups.glob("stats-*.db"):
+        if f.name[6:] in controls and f.stat().st_size:
+            times.append(
+                min(
+                    f.stat().st_mtime,
+                    (backups / ("control-" + f.name[6:])).stat().st_mtime,
+                )
+            )
+    return max(times, default=0)
+
+
+def check(now, free, pair, health, metrics):
+    alerts = []
+    if free < 15 * 1024**3:
+        alerts.append("disk")
+    if not 0 <= now - pair < 90 * 60:
+        alerts.append("backup")
+    if health.get("ok") is not True or health.get("probe_ok") is not True:
+        alerts.append("search")
+    if health.get("graph_ready") is not True:
+        alerts.append("graph")
+    if not 0 <= now - health.get("checked_at", 0) < 20:
+        alerts.append("poll")
+    for field in (
+        "marco_store_bad_pages",
+        "marco_segment_errors_total",
+        "marco_checkpoint_errors_total",
+    ):
+        values = [
+            float(line.split()[-1])
+            for line in metrics.splitlines()
+            if line.startswith((field + " ", field + "{"))
+        ]
+        # Checkpoint counters are absent until a checkpoint has run.
+        if (not values and field != "marco_checkpoint_errors_total") or any(
+            v != 0 for v in values
+        ):
+            alerts.append(field)
+    return dict(
+        alerts=alerts,
+        free_gib=round(free / 1024**3, 1),
+        backup_age_s=math.floor(now - pair),
+        **{
+            k: health.get(k)
+            for k in (
+                "graph_lag_s",
+                "index_lag_s",
+                "relay_lag_s",
+                "actor_count",
+                "policy_revision",
+            )
+        },
+    )
+
+
+def main():
+    with urlopen(
+        Request(
+            "http://127.0.0.1:18688/health/freshness",
+            headers={"Host": HOST, "X-Client": "typeahead-ops"},
+        ),
+        timeout=4,
+    ) as r:
+        health = json.load(r)
+    with urlopen("http://127.0.0.1:17302/metrics", timeout=4) as r:
+        metrics = r.read(2**20).decode()
+    report = check(
+        time.time(),
+        min(shutil.disk_usage(p).free for p in [ROOT, Path("/data/snap")]),
+        last_pair(ROOT / "backups"),
+        health,
+        metrics,
+    )
+    print(json.dumps(report))
+    return bool(report["alerts"])
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        print(json.dumps({"alerts": ["probe_failed"], "error": type(exc).__name__}))
+        raise SystemExit(1)

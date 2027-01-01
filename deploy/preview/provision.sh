@@ -48,6 +48,7 @@ docker network create ta66-live-net
 install -m644 /opt/ta66-live/unit /etc/systemd/system/ta66-live.service
 for ext in timer service; do
  install -m644 "/opt/ta66-live/backup.$ext" "/etc/systemd/system/ta66-backup.$ext"
+ install -m644 "/opt/ta66-live/monitor.$ext" "/etc/systemd/system/ta66-monitor.$ext"
 done
 systemctl daemon-reload
-systemctl enable --now ta66-live.service ta66-backup.timer
+systemctl enable --now ta66-live.service ta66-backup.timer ta66-monitor.timer

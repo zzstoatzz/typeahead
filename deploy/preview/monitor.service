@@ -1,0 +1,15 @@
+[Unit]
+Description=Check preview freshness, disk, graph persistence and backup age
+After=ta66-live.service
+[Service]
+Type=oneshot
+User=ta66web
+ExecStart=/usr/bin/python3 /opt/ta66-live/monitor.py
+TimeoutStartSec=15
+NoNewPrivileges=yes
+ProtectHome=true
+ProtectSystem=strict
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
