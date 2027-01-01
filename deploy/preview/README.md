@@ -155,3 +155,46 @@ already had a newer preview request. The preview consumed the remaining
 three, and a repeat check found zero pending. This is a point-in-time
 check. Any future switch must account for writes during the transition
 and repeat the check at the boundary.
+
+## Recovery checks
+
+Keep a restored instance off the public route. The index watermark says
+when the bridge pushed, even if the store has no upstream connections.
+A green index and a zero bridge lag alone are insufficient.
+
+1. Restore the store and Tantivy into an empty directory. Verify file
+   sizes and hashes before opening either database. Use a disposable
+   copy for tests because opening it can advance durable state.
+2. Start the matching binaries with networking disabled, a disposable
+   bridge credential and the original index source ID. Set
+   `STORE_OFFLINE=1`. Check the store's `/health` after the index starts.
+   Wait for a successful push after any startup errors and verify the
+   bridge position, index position and next change converge without a
+   full resync. An offline restore must fail the gateway admission check.
+3. Recover Marco from the manifest, directory, referenced shards and
+   every subsequent committed change segment in order. Check the replay
+   cursor before allowing ingestion to resume. Verify current graph
+   membership and ingestion lag after reconnecting.
+4. Restore the matching control and stats databases and original
+   `initial.used`. Reconcile the control state before serving traffic.
+   Start the store with upstreams enabled on an isolated route. Require
+   the gateway's `/health/freshness` to pass and verify a new update
+   reaches search. Check moderation, both follow directions and stats.
+
+The January 1, 2027 local rehearsal verified 1,596 files (16.84 GB)
+against SHA-256 digests recorded during a 76-second live copy.
+At the snapshot clock the index served an exact handle, a prefix and
+a Unicode query. On the real clock the stale index initially returned
+503. The bridge replayed two changes and converged at 63,042,375.
+On restart internal search returned 200 while disconnected. The
+gateway admission function correctly rejected that store.
+
+In a separate test a network-isolated Marco process opened the live
+graph directory read-only in 98 seconds with two CPUs and a 5 GiB
+store budget. Readiness passed after 102 seconds with 39,395,406 DIDs.
+This demonstrates startup from existing files. The test did not verify
+the final replay cursor or reconnect the copy to Stream.
+
+This rehearsal did not recover from host loss. Keep an independently
+restorable copy outside the host and repeat the checks on a clean
+machine before relying on this procedure.
