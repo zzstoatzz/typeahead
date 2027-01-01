@@ -1,5 +1,6 @@
+import { cursorResponse, hourlyDue } from "./cursor";
 import { reference } from "./reference";
-import { moderationRoute, publicPath, paths, searchPaths, validSecret } from "./edge";
+import { operatorRoute, publicPath, paths, searchPaths, validSecret } from "./edge";
 import { admittedRead } from "./ingress";
 import { sourceIcon } from "./icon";
 import { limiter, apiLimits, reserveScope } from "./limits";
@@ -103,11 +104,16 @@ try {
   if (e.code !== "ENOENT") throw e;
 }
 function moderate(r: Request, privateSocket: boolean) {
-  if (!moderationRoute(r.method, new URL(r.url).pathname))
+  if (!operatorRoute(r.method, new URL(r.url).pathname))
     return fail("NotFound", 404);
   // Do not invalidate live reads for a rejected credential.
   if (r.headers.get("authorization") !== "Bearer " + env.ADMIN_SECRET)
     return fail("unauthorized", 401);
+  if (new URL(r.url).pathname === "/admin/cursor")
+    return cursorResponse(
+      () => json("http://127.0.0.1:18882/health"),
+      () => stats.KV.get("cron_last_attempt"),
+    );
   const invoke = () => worker.fetch(
     r,
     privateSocket ? { ...env, GATEWAY_COUNTS_REQUESTS: undefined } : env,
@@ -243,20 +249,27 @@ async function refresh() {
   await recordExclusions(env.KV, env);
   await materializeStats(statsDb(env), env);
 }
-let last = 0;
-setInterval(async () => {
-  if (!ready() || Date.now() - last < 300000) return;
-  last = Date.now();
+let lastRefresh = 0;
+let maintaining = false;
+async function maintain() {
+  if (maintaining || !ready()) return;
+  maintaining = true;
   try {
-    await refresh();
+    const now = Date.now();
+    if (hourlyDue(await stats.KV.get("cron_last_attempt"), now)) {
+      await worker.scheduled({ cron: "0 * * * *" }, env, ctx);
+    } else if (now - lastRefresh >= 300000) {
+      await refresh();
+    } else return;
+    lastRefresh = now;
   } catch (e) {
-    last = 0;
-    console.error("refresh", e.message);
+    console.error("maintenance", e.message);
+  } finally {
+    maintaining = false;
   }
-}, 15000);
-setInterval(() => {
-  if (ready()) ctx.waitUntil(worker.scheduled({ cron: "0 * * * *" }, env, ctx));
-}, 3600000);
+}
+setTimeout(maintain, 1000);
+setInterval(maintain, 15000);
 const edgeSecret = process.env.API_INGRESS_SECRET;
 if (edgeSecret !== undefined && (!validSecret(edgeSecret) ||
     edgeSecret === env.ADMIN_SECRET || edgeSecret === env.SLOT_CONTROL_SECRET))
@@ -285,7 +298,7 @@ async function run(r: Request) {
       status: 308,
       headers: { Location: site.origin + path + u.search },
     });
-  if (moderationSecret && moderationRoute(r.method, path)) {
+  if (moderationSecret && operatorRoute(r.method, path)) {
     const verified = admittedRead(r, moderationSecret);
     if (!verified) return fail("Forbidden", 403);
     const request = verified.request;

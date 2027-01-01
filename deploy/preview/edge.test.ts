@@ -137,3 +137,64 @@ test("moderation requires its own credential and strips operator headers", async
   expect(result?.status).toBe(200);
   expect(count).toBe(1);
 });
+
+test("cursor is restricted to the operator link and uses committed position", async () => {
+  const { cursorResponse } = await import("./cursor");
+  const env = {
+    ...environment(),
+    ADMIN_SECRET: "operator",
+    MODERATION_INGRESS_SECRET: "cd".repeat(32),
+  };
+  const url = origin + "/admin/cursor";
+  const request = (auth: string) =>
+    new Request(url, {
+      headers: {
+        "cf-connecting-ip": "192.0.2.1",
+        authorization: "Bearer " + auth,
+      },
+    });
+  const reject = async () => {
+    throw Error("must not forward");
+  };
+  expect((await edgeRead(request(secret), env, reject))?.status).toBe(401);
+  expect(
+    (await edgeRead(request("operator"), environment(), reject))?.status,
+  ).toBe(404);
+  const res = await edgeRead(request("operator"), env, async (req) => {
+    expect(admittedRead(req, secret)).toBeNull();
+    expect(admittedRead(req, env.MODERATION_INGRESS_SECRET)).not.toBeNull();
+    return cursorResponse(
+      async () => ({ relay: { cursor: 42, handed_cursor: 80 } }),
+      async () => "123",
+    );
+  });
+  expect(res?.headers.get("cache-control")).toContain("no-store");
+  expect<unknown>(await res?.json()).toEqual({ cursor: 42, cron_last_attempt: 123 });
+  for (const value of [undefined, 0, -1, 2 ** 54]) {
+    const bad = await cursorResponse(
+      async () => ({ relay: { cursor: value } }),
+      async () => null,
+    );
+    expect(bad.status).toBe(503);
+  }
+  expect((await cursorResponse(reject, async () => null)).status).toBe(503);
+  const first = await cursorResponse(
+    async () => ({ relay: { cursor: 1 } }),
+    async () => null,
+  );
+  expect<unknown>(await first.json()).toEqual({ cursor: 1, cron_last_attempt: null });
+});
+
+test("hourly maintenance survives restarts and late readiness", async () => {
+  const { hourlyDue } = await import("./cursor");
+  const now = Date.UTC(2027, 0, 1, 10, 23);
+  for (const prior of [
+    null,
+    "bad",
+    String(now + 1),
+    String(Date.UTC(2027, 0, 1, 9, 59, 59)),
+  ])
+    expect(hourlyDue(prior, now)).toBe(true);
+  expect(hourlyDue(String(now), now + 1000)).toBe(false);
+  expect(hourlyDue(String(now), Date.UTC(2027, 0, 1, 11))).toBe(true);
+});

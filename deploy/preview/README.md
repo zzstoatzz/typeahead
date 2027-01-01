@@ -629,9 +629,12 @@ read the summary through the dedicated ingress with a five-second
 timeout. Two failed observations open an incident. Delivery uses the
 existing alert bindings. Failed deliveries retry, and a webhook reports
 recovery. The marker in KV is best effort across locations. Propagation
-delay can duplicate or delay notifications. The hourly edge trigger
-records its own attempt for the existing cursor diagnostic. Stats
-materialization, snapshots and request pruning run on the gateway.
+delay can duplicate or delay notifications. The gateway checks its local SQLite timestamp
+on startup and every 15 seconds once ready. It attempts maintenance
+once per UTC hour, including after a restart in an unserved hour.
+The five-minute stats refresh and hourly job cannot overlap.
+The timestamp records an attempt. Inspect cron_step_failed and
+cron_budget_exhausted in the gateway journal for incomplete work.
 The old Fly checks do not run in this alternate entry point.
 
 On January 1, 2027 the public preview returned 200 before and after
@@ -678,8 +681,8 @@ moderation, stats and scope checks.
   bodies, cookies and inbound authorization. It permits the local 302s for
   `/first` and `/request-indexing` and returns 503 for other redirects
   or transport failures. It never retries a failed search or write.
-- The original handlers still serve preflight, legacy slot reads,
-  the cursor and alert test. The alternate schedule checks Helsinki
+- The original handlers still serve preflight, legacy slot reads
+  and the alert test. The alternate schedule checks Helsinki
   as described under local monitoring. Moderation uses the private socket
   by default. Reconcile changes before switching or rolling
   back. Restore the original entry point to roll back. Removing credentials
@@ -723,15 +726,20 @@ the existing operator API, configure a second independent random 32-byte
 hex secret as `MODERATION_INGRESS_SECRET` on both isolated processes.
 Keep the Worker admin credential at the edge and the gateway admin
 credential in Helsinki. The gateway rejects reuse of the local slot,
-admin or API ingress secret. Allow only the additional moderation
+admin or API ingress secret. Allow only the additional operator
 routes on the private link. Never expose either Unix socket.
 
 The Worker authenticates the operator, replaces the incoming bearer
-with the dedicated moderation credential and forwards only the two
-list GETs and POST/DELETE for overrides and domain blocks. The gateway
+with the dedicated moderation credential and forwards only GET
+/admin/cursor, the two list GETs and POST/DELETE for overrides and
+domain blocks. The gateway
 verifies that credential before using the same handler and policy checks
 as the private socket. Missing handoff configuration leaves the routes
 disabled. No request falls back to writing the old control database.
+GET /admin/cursor reads the committed relay position from the local
+store and cron_last_attempt from the gateway stats database. It returns
+503 on an unavailable store or invalid position. Before the first
+hourly attempt the timestamp is null. No edge KV cursor is consulted.
 After any change wait for slot adoption before relying on search. If a
 write times out, list the rules before retrying.
 

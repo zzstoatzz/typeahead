@@ -4,14 +4,13 @@ import { watch } from "./watch";
 import original from "../../src/worker";
 import type { Env } from "../../src/types";
 import { json } from "../../src/utils";
-import { edgeRead, moderationRoute, type Edge } from "./edge";
+import { edgeRead, operatorRoute, type Edge } from "./edge";
 
 export { RouteAuthority } from "../../src/worker";
 
 export default {
   async scheduled(event: ScheduledEvent, env: Env & Edge) {
     if (event.cron === "* * * * *") await watch(env);
-    else await env.KV.put("cron_last_attempt", String(Date.now()));
   },
   async fetch(request: Request, env: Env & Edge, ctx: ExecutionContext) {
     const path = new URL(request.url).pathname;
@@ -21,9 +20,8 @@ export default {
     if (
       path.startsWith("/admin/") &&
       request.method !== "OPTIONS" &&
-      path !== "/admin/cursor" &&
       path !== "/admin/test-alert" &&
-      !moderationRoute(request.method, path)
+      !operatorRoute(request.method, path)
     )
       return json({ error: "NotFound" }, 404);
     try {

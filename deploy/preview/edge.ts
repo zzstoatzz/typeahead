@@ -48,9 +48,13 @@ export function publicPath(path: string) {
   return allowed.has(path) || path.startsWith("/first/");
 }
 
-export function moderationRoute(method: string, path: string) {
+export function operatorRoute(method: string, path: string) {
   if (method === "GET")
-    return path === "/admin/mod-overrides" || path === "/admin/domain-blocks";
+    return (
+      path === "/admin/cursor" ||
+      path === "/admin/mod-overrides" ||
+      path === "/admin/domain-blocks"
+    );
   return (
     (method === "POST" || method === "DELETE") &&
     (path === "/admin/mod-override" || path === "/admin/domain-block")
@@ -79,7 +83,7 @@ export async function edgeRead(
   send: (request: Request) => Promise<Response> = fetch,
 ) {
   const url = new URL(request.url);
-  const moderation = moderationRoute(request.method, url.pathname);
+  const moderation = operatorRoute(request.method, url.pathname);
   if (request.method === "OPTIONS") return null;
   if (!moderation && !publicPath(url.pathname)) return null;
   let credential = env.API_INGRESS_SECRET;
