@@ -43,6 +43,19 @@ class Recovery(unittest.TestCase):
         self.control.execute("DELETE FROM index_requests")
         self.control.commit()
         report = restore(self.buffer, self.target)
+        self.assertTrue(report["generation_rotated"])
+        with closing(sqlite3.connect(self.target / "control.db")) as restored:
+            generation = dict(restored.execute("SELECT name,value FROM control_meta"))[
+                "generation"
+            ]
+            self.assertNotIn(generation, [1, 2])
+            self.assertTrue(0 < generation < 2**53)
+        self.assertEqual(
+            dict(self.control.execute("SELECT name,value FROM control_meta"))[
+                "generation"
+            ],
+            2,
+        )
         self.assertEqual(report["index_requests"], 1)
         self.assertEqual(report["searches"], 30)
         with closing(sqlite3.connect(self.target / "control.db")) as copy:

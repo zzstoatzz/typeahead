@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import secrets
 import sqlite3
 import sys
 from contextlib import closing
@@ -92,6 +93,25 @@ def restore(stream, destination=None):
         data.mkdir(mode=0o700)
         report = unpack(bundle, data)
         if destination is not None:
+            # The running store may have advanced beyond this backup. Reusing
+            # its generation would let it skip newly reused sequence numbers.
+            seed = json.loads((data / "initial.used").read_bytes())
+            upstream = {r["name"]: r["value"] for r in seed[0]}["generation"]
+            with closing(sqlite3.connect(data / "control.db")) as db, db:
+                previous = dict(db.execute("SELECT name,value FROM control_meta"))[
+                    "generation"
+                ]
+                while True:
+                    fresh = secrets.randbelow(2**53 - 1) + 1
+                    if fresh not in (upstream, previous):
+                        break
+                changed = db.execute(
+                    "UPDATE control_meta SET value=? WHERE name='generation'", (fresh,)
+                )
+                if changed.rowcount != 1:
+                    raise ValueError("Missing or ambiguous generation")
+            report = check(data)
+            report["generation_rotated"] = True
             data.rename(destination)
         return report
 

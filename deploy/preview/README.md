@@ -230,7 +230,11 @@ mv "$scratch/state.age" "preview-$(date -u +%Y%m%dT%H%M%SZ).zip.age"
 
 For recovery, decrypt a trusted copy to private scratch as above. Replace
 `--verify` with `--restore /path/to/new-directory`. The new directory must
-not exist. The output contains both databases and the original seed. The
+not exist. The output contains both databases and the original seed. Restore rotates
+the local control generation before publishing the directory. A store
+that has seen a later sequence will then replay retained requests and
+refresh policy. Verification alone leaves the archive unchanged. Never
+copy an old control database directly over a running one. The
 two SQLite backups are individually consistent and taken sequentially.
 Compare the restored policy and queued requests with the current authority
 before switching. This manual copy is separate from the local hourly timer.
@@ -319,3 +323,32 @@ reading the graph. The nested search handler uses that same permit. Test
 both quotas with synthetic addresses on an isolated listener. Before any
 switch verify the approved exception list or arrange for the existing
 edge check to stay authoritative without charging requests twice.
+
+### Rehearse writes during switch and rollback
+
+Use the same pinned host as the read-only policy comparison. Only the
+current control projection travels over SSH. The preview database opens
+read-only and all rehearsal writes go to disposable in-memory copies.
+
+```sh
+set -o pipefail
+uv run --no-project python deploy/preview/reconcile.py --export |
+  ssh -o StrictHostKeyChecking=yes "$PREVIEW_HOST" \
+    'runuser -u ta66web -- python3 /opt/ta66-live/rehearse.py'
+```
+
+The rehearsal checks the seed and policy, simulates a late write on
+either side of each transition and repeats the replay until both queues
+agree. It deliberately changes a blocked domain on one copy and requires
+the comparison to stop. The reported forward and reverse counts exclude
+the four synthetic requests. A nonzero reverse count is work to replay
+if returning to the original authority.
+
+For a real switch, keep one policy editor and pause policy edits during
+the handoff. Repeat the read-only comparison after in-flight writes have
+drained. A local generation, policy or request change during the adoption
+check invalidates that check. Reconcile any late arrivals and recheck.
+Before rollback, account for writes that landed on the preview and
+confirm that the destination has consumed them. The rehearsal cannot
+write production D1 or change routing. It does not prove that a live
+traffic switch has drained writes or that profile updates succeeded.

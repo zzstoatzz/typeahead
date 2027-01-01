@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from reconcile import SNAPSHOT, adopted, reconcile
+from rehearse import rehearse
 
 
 def control():
@@ -74,6 +75,38 @@ class Reconciliation(unittest.TestCase):
         self.assertTrue(adopted(self.db, report, health))
         health["policy"]["checked_at"] -= 100
         self.assertFalse(adopted(self.db, report, health))
+
+    def test_writes_while_polling_force_a_new_check(self):
+        report = reconcile(self.db, self.seed, self.row, True)
+        health = {
+            "state": "on",
+            "generation": report["preview_generation"],
+            "policy": {"revision": 1, "checked_at": self.now},
+            "index_requests": {"sequence": 2, "checked_at": self.now},
+        }
+        self.assertTrue(adopted(self.db, report, health))
+        self.db.execute(
+            "INSERT INTO index_requests(did,requested_at) VALUES('did:example:new',?)",
+            (self.now,),
+        )
+        self.db.commit()
+        health["index_requests"]["sequence"] = 3
+        self.assertFalse(adopted(self.db, report, health))
+        report = reconcile(self.db, self.seed, self.row)
+        self.assertTrue(adopted(self.db, report, health))
+        self.db.execute(
+            "UPDATE control_meta SET value=value+1 WHERE name='policy_revision'"
+        )
+        self.db.commit()
+        self.assertFalse(adopted(self.db, report, health))
+
+    def test_round_trip_without_touching_live_rows(self):
+        before = list(self.db.iterdump())
+        result = rehearse(self.db, self.seed, self.row)
+        self.assertEqual(result["forward_copied"], 1)
+        self.assertEqual(result["reverse_copied"], 1)
+        self.assertTrue(result["policy_mismatch_blocked"])
+        self.assertEqual(list(self.db.iterdump()), before)
 
     def test_refuse_drift(self):
         for changes in [

@@ -110,6 +110,7 @@ def reconcile(db, seed, row, apply=False):
             "domains": len(domains),
             "source_revision": row["revision"],
             "preview_revision": meta["policy_revision"],
+            "preview_generation": meta["generation"],
             "retained": len(requests),
             "distinct": len(latest),
             "pending": len(pending),
@@ -119,15 +120,20 @@ def reconcile(db, seed, row, apply=False):
 
 
 def adopted(db, report, control):
-    (generation,) = db.execute(
-        "SELECT value FROM control_meta WHERE name='generation'"
-    ).fetchone()
+    # The HTTP poll happened after the comparison transaction. If a writer
+    # advanced either position, require another comparison at the new cut.
+    generation, revision, end = db.execute("""
+        SELECT (SELECT value FROM control_meta WHERE name='generation'),
+               (SELECT value FROM control_meta WHERE name='policy_revision'),
+               (SELECT coalesce(max(seq),0) FROM index_requests)
+    """).fetchone()
     queue = control["index_requests"]
     policy = control["policy"]
     return (
         control["state"] == "on"
-        and control["generation"] == generation
-        and policy["revision"] == report["preview_revision"]
+        and control["generation"] == generation == report["preview_generation"]
+        and end == report["local_high_water"]
+        and policy["revision"] == revision == report["preview_revision"]
         and queue["sequence"] >= report["local_high_water"]
         and all(-5 <= time.time() - r["checked_at"] <= 60 for r in (queue, policy))
     )
