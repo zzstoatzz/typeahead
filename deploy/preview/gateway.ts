@@ -1,3 +1,4 @@
+import { serviceDid } from "./identity";
 import { followCheck, serveMembership } from "./membership";
 import { assess } from "./admission";
 import renderer from "../../src/image-renderer/image-renderer";
@@ -83,6 +84,7 @@ function limiter(max: number) {
   };
 }
 const env: any = {
+  SERVICE_DID: serviceDid(site.origin, site.identity),
   STATS_DB: stats,
   CONTROL_DB: control,
   KV: stats.KV,
@@ -277,6 +279,10 @@ const allowed = new Set([
   "/reputation",
   "/debug/reputation",
   "/wrapped",
+  "/wrapped/",
+  "/wrapped/og.png",
+  "/sitemap.xml",
+  "/.well-known/atproto-did",
   "/robots.txt",
   ...paths,
 ]);
@@ -413,7 +419,9 @@ async function run(r: Request) {
       });
     if (
       response.ok &&
-      response.headers.get("content-type")?.match(/text\/(html|plain)/)
+      /^(?:text\/(?:html|plain)|application\/(?:xml|manifest\+json))\b/i.test(
+        response.headers.get("content-type") ?? "",
+      )
     ) {
       let text = (await response.text()).replaceAll(
         "https://typeahead.waow.tech",
@@ -441,7 +449,7 @@ const headers = {
   "Access-Control-Expose-Headers": "Server-Timing",
   "Cache-Control": "private, no-store",
   "Referrer-Policy": "same-origin",
-  "X-Robots-Tag": "noindex, nofollow",
+  ...(env.SERVICE_DID ? {} : { "X-Robots-Tag": "noindex, nofollow" }),
   "X-Content-Type-Options": "nosniff",
   "Strict-Transport-Security": "max-age=3600",
   "Content-Security-Policy":

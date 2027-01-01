@@ -15,6 +15,14 @@ def get(path, expected=200):
     return response.read()
 
 assert json.loads(get("/health/freshness"))["ok"]
+assert origin.encode() in get("/sitemap.xml")
+assert get("/wrapped/") == get("/wrapped")
+assert get("/wrapped/og.png").startswith(b"\x89PNG")
+identity = json.loads(Path(__file__).with_name("site.json").read_text())["identity"]
+if origin == "https://" + identity["host"]:
+    assert get("/.well-known/atproto-did").decode() == identity["did"]
+else:
+    get("/.well-known/atproto-did", 404)
 search = "/xrpc/tech.waow.typeahead.searchActors?q=alex&limit=5"
 a = json.loads(get(search))
 assert a["actors"]

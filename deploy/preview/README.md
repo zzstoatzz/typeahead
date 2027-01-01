@@ -226,3 +226,11 @@ two SQLite backups are individually consistent and taken sequentially.
 Compare the restored policy and queued requests with the current authority
 before switching. This manual copy is separate from the local hourly timer.
 It excludes secrets, the store, the index and the graph.
+
+### Public identity
+
+Set `site.json` before building. The gateway serves the configured service
+DID only when the origin exactly matches the HTTPS identity host. Keep
+the preview on its own hostname with no identity claim and no indexing.
+The sitemap, manifest and Wrapped links use the configured origin. The
+public hostname is checked independently of the incoming Host header.

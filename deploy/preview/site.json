@@ -1,6 +1,10 @@
 {
   "name": "typeahead",
   "origin": "https://new-typeahead.waow.tech",
+  "identity": {
+    "host": "typeahead.waow.tech",
+    "did": "did:plc:y6kywgnb7xletjpa5hhxmd4k"
+  },
   "operator": "waow.tech",
   "operatorURL": "https://waow.tech/",
   "source": "https://tangled.org/zzstoatzz.io/typeahead"

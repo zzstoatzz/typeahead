@@ -1,3 +1,4 @@
+import { serviceDid } from "./identity";
 import { followCheck } from "./membership";
 import { test, expect } from "bun:test";
 import { assess } from "./admission";
@@ -109,4 +110,11 @@ test("membership keeps only active follows and observes removals", async () => {
   } finally {
     server.stop(true);
   }
+});
+
+test("service identity is bound to the configured canonical host only", () => {
+  const { identity } = site;
+  expect(serviceDid("https://" + identity.host, identity)).toBe(identity.did);
+  expect(serviceDid("https://preview." + identity.host, identity)).toBeUndefined();
+  expect(serviceDid("https://" + identity.host + ".example", identity)).toBeUndefined();
 });
