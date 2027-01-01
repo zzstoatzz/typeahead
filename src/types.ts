@@ -30,6 +30,7 @@ export interface Env {
   SEARCH_BACKEND_URL?: string;
   SEARCH_BACKEND?: Fetcher;
   SEARCH_CACHE_GENERATION?: string;
+  SEARCH_CANARY?: string;
   PDS_SEARCH_DISABLED?: string;
   PDS_UI_ENABLED?: string;
   /// DID of the service's own atproto account (@typeahead.waow.tech).

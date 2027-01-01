@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 762" role="img" aria-labelledby="search-title search-desc" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif">
   <title id="search-title">A search request</title>
-  <desc id="search-desc">An app sends a search to the public Worker, which checks parameters and rate limits and answers from its cache when it can. On a cache miss it reads the route record to learn which slot is serving and sends the query to that slot's search engine, which matches handles and names by prefix, ranks them and returns profiles.</desc>
+  <desc id="search-desc">An app sends a search to the public Worker, which checks parameters and rate limits and answers from its cache when it can. An optional 5% canary tries Helsinki first. Otherwise it reads the route record to learn which slot is serving and sends the query to that slot's search engine, which matches handles and names by prefix, ranks them and returns profiles.</desc>
   <style>
     svg { --fg: #1f2328; --muted: #59636e; --line: #8c959f; --panel: #f6f8fa; --accent: #0969da; --accent-soft: #ddf4ff; --bg: #ffffff; }
     @media (prefers-color-scheme: dark) {
@@ -64,5 +64,5 @@
   <text class="body" x="74" y="636">Ranks them, an exact handle first, and returns profiles.</text>
   <g class="icon" transform="translate(50 674) scale(0.917)"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.500h.01M7 16.500h.01M11 7.500h6M11 16.500h6"/></g>
   <text class="name" x="82" y="691">The serving slot</text>
-  <text class="note" x="20" y="740">The answer returns the same way, and the Worker caches it for 60 seconds.</text>
+  <text class="note" x="20" y="740">Fly fills the cache. The optional 5% Helsinki canary skips cache writes.</text>
 </svg>

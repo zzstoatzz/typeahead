@@ -3,6 +3,31 @@
 Procedures for the running system. [How it works](how-it-works.md) explains the
 parts; read it first.
 
+## Search canary
+
+The public Worker samples each origin search independently after cache lookup.
+Both aliases qualify. Only the value `hel-1` at KV key `search-canary-v1`
+enables the trial. The fraction is fixed at 5%. To stop, put `off` at that
+key in the public KV namespace. Allow for KV propagation and verify that
+`search_canary_v1` logs show only Fly. No scheduled promotion.
+For an immediate origin veto, restore the previous preview gateway without
+the canary response header. Keep both Fly slots serving their usual roles.
+
+Only validated query parameters are sent to the Helsinki preview. A
+500 ms deadline covers the switch, D1 check and preview request. On
+failure the original Fly path still runs. The preview cannot fill the
+shared cache. Writes, profiles and administrative routes stay unchanged.
+A policy edit or database restore on either side invalidates the pinned
+comparison. Compare policy rows and slot adoption again before updating
+the paired generation and revision pins. Never advance a pin on faith.
+
+Compare `search_canary_v1` by arm, region, length_group and scoped within
+the same interval. Use search_ms including fallback, attempt_ms for the
+first try, result for the reason and status for the user-visible outcome.
+Exclude result=off when comparing. A Helsinki failure followed by a Fly
+success stays in the Helsinki arm. These times start at the Worker.
+No queries, account identifiers or client IPs are in this event.
+
 ## What runs
 
 | part | where | name |

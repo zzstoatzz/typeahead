@@ -103,7 +103,7 @@ const STORIES: { name: string; steps: Step[] }[] = [
   { name: "a search", steps: [
     { words: "Someone types <b>nat</b>. The app asks the <b>Worker</b>.", lit: ["app", "worker"], paths: [TO_WORKER] },
     { words: "Asked in the last minute? The answer comes straight from the <b>cache</b>.", lit: ["worker", "cache"], paths: [TO_CACHE] },
-    { words: "If not, the <b>route record</b> says which slot is serving.", lit: ["worker", "route"], paths: [TO_ROUTE] },
+    { words: "On a miss, the optional canary tries Helsinki for 5% of searches. The usual Fly path follows the <b>route record</b>.", lit: ["worker", "route"], paths: [TO_ROUTE] },
     { words: "That slot’s <b>search engine</b> finds the matches and ranks them.", lit: ["worker", "engineA"], paths: [ASK.A] },
     { words: "The answer goes back to the app, and into the cache for the next person.", lit: ["app", "worker", "cache", "engineA"], paths: ["M148 250V194H170V114", "M112 74V36", TO_CACHE] },
   ] },

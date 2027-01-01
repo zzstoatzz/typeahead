@@ -9,6 +9,11 @@ both together.
 
 ## A search request
 
+The diagram shows the default Fly path. When the [canary](operating.md#search-canary)
+is enabled, the Worker first tries Helsinki for a random 5% of cache misses.
+Only Fly answers can populate the shared cache. Both paths use the same
+search limits and identity checks.
+
 <img src="diagrams/search.svg" alt="An app sends a search to the public Worker, which answers from its cache when it can. On a miss it reads the route record and sends the query to the serving slot's search engine." width="600" />
 
 The public Worker checks the parameters and the rate limit, then looks in its
