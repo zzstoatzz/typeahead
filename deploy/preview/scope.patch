@@ -1,34 +1,77 @@
+diff --git a/services/tantivy/src/engine.rs b/services/tantivy/src/engine.rs
+index 4392868..c301501 100644
 --- a/services/tantivy/src/engine.rs
 +++ b/services/tantivy/src/engine.rs
-@@ -226,6 +226,8 @@
+@@ -1,3 +1,4 @@
++mod sparse;
+ use crate::{Error, Result, actor::Actor, moderation::ModerationPolicy, normalizer};
+ use serde::{Deserialize, Serialize};
+ use serde_json::{Value, json};
+@@ -202,6 +203,32 @@ impl Fields {
+             .ok_or_else(|| Error::Storage("committed profile missing".into()))?;
+         serde_json::from_str(raw).map_err(Error::from)
+     }
++    // Cache immutable stored bytes only. Live-doc checks, ranking, policy,
++    // and the time-sensitive checks run on every request.
++    fn cached(&self, searcher: &Searcher, address: DocAddress) -> Result<Actor> {
++        use std::hash::{DefaultHasher, Hash, Hasher};
++        use tantivy::index::SegmentId;
++        type Entry = ((SegmentId, u32), Arc<str>);
++        static SLOTS: std::sync::LazyLock<Vec<Mutex<Option<Entry>>>> =
++            std::sync::LazyLock::new(|| (0..32768).map(|_| Mutex::new(None)).collect());
++        let key = (searcher.segment_reader(address.segment_ord).segment_id(), address.doc_id);
++        let mut hasher = DefaultHasher::new();
++        key.hash(&mut hasher);
++        let slot = &SLOTS[hasher.finish() as usize % SLOTS.len()];
++        let hit = slot.lock().unwrap().as_ref()
++            .filter(|(tag, _)| *tag == key).map(|(_, v)| v.clone());
++        if let Some(raw) = hit {
++            return serde_json::from_str(&raw).map_err(Error::from);
++        }
++        let doc = searcher.doc::<TantivyDocument>(address)?;
++        let raw = doc.get_first(self.actor).and_then(|v| v.as_str())
++            .ok_or_else(|| Error::Storage("committed profile missing".into()))?;
++        let actor = serde_json::from_str(raw)?;
++        if raw.len() <= 1024 {
++            *slot.lock().unwrap() = Some((key, Arc::from(raw)));
++        }
++        Ok(actor)
++    }
+     fn find(&self, searcher: &Searcher, did: &str) -> Result<Option<Actor>> {
+         let q = TermQuery::new(
+             Term::from_field_text(self.did, did),
+@@ -226,6 +253,9 @@ pub struct Generation {
      /// per segment when a generation is built, never per query. `None` is a
      /// segment without the column, which a query reports as it always has.
      ranks: Vec<Option<StrColumn>>,
 +    // Immutable, in segment order. Four bytes per document. No graph data.
 +    fingerprints: Vec<Arc<[u32]>>,
++    excluded: Vec<Arc<[u32]>>,
  }
  impl Generation {
      /// A segment's files never change, so a column the previous generation
-@@ -237,6 +239,7 @@
+@@ -237,6 +267,9 @@ impl Generation {
          policy_sha256: Option<String>,
          previous: Option<&Generation>,
      ) -> Result<Self> {
 +        let mut fingerprints = Vec::new();
++        let mut excluded = Vec::new();
++        let field = searcher.schema().get_field("key")?;
          let mut ranks = Vec::with_capacity(searcher.segment_readers().len());
          for segment in searcher.segment_readers() {
              let shared = previous.and_then(|old| {
-@@ -244,12 +247,21 @@
+@@ -244,12 +277,35 @@ impl Generation {
                      .segment_readers()
                      .iter()
                      .position(|reader| reader.segment_id() == segment.segment_id())
 -                    .map(|ordinal| old.ranks[ordinal].clone())
-+                    .map(|ordinal| (old.ranks[ordinal].clone(), old.fingerprints[ordinal].clone()))
-             });
+-            });
 -            ranks.push(match shared {
 -                Some(column) => column,
 -                None => segment.fast_fields().str("rank")?,
--            });
-+            let (rank, hashes) = match shared {
++                    .map(|ordinal| (old.ranks[ordinal].clone(), old.fingerprints[ordinal].clone(), old.excluded[ordinal].clone()))
+             });
++            let (rank, hashes, blocked) = match shared {
 +                Some(pair) => pair,
 +                None => {
 +                    let column = segment.fast_fields().str("rank")?;
@@ -36,26 +79,54 @@
 +                        Some(rank) => rank_merge::fingerprints(rank, segment.max_doc())?,
 +                        None => Arc::from([]),
 +                    };
-+                    (column, hashes)
++                    use tantivy::DocSet;
++                    let index = segment.inverted_index(field)?;
++                    let mut blocked = Vec::new();
++                    for handle in std::iter::once("handle.invalid").chain(QUARANTINED_HANDLES.iter().map(String::as_str)) {
++                        let term = Term::from_field_text(field, &format!("e:{handle}"));
++                        if let Some(mut p) = index.read_postings(&term, IndexRecordOption::Basic)? {
++                            while p.doc() != TERMINATED {
++                                blocked.push(p.doc());
++                                p.advance();
++                            }
++                        }
++                    }
++                    blocked.sort_unstable();
++                    (column, hashes, Arc::from(blocked))
 +                }
 +            };
 +            ranks.push(rank);
 +            fingerprints.push(hashes);
++            excluded.push(blocked);
          }
          Ok(Self {
              searcher,
-@@ -257,6 +269,7 @@
+@@ -257,6 +313,8 @@ impl Generation {
              policy,
              policy_sha256,
              ranks,
 +            fingerprints,
++            excluded,
          })
      }
      fn load(searcher: Searcher, metadata: Metadata) -> Result<Self> {
-@@ -920,10 +933,24 @@
+@@ -881,9 +939,9 @@ impl Engine {
+             if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                 return Err(Error::Deadline);
+             }
+-            Ok((*address, self.fields.hydrate(searcher, *address)?))
++            Ok((*address, self.fields.cached(searcher, *address)?))
+         };
+-        if addresses.len() < 2 {
++        if addresses.len() < 2 || HYDRATE_THREADS == 1 {
+             return addresses.iter().map(read).collect();
+         }
+         let per_thread = addresses.len().div_ceil(HYDRATE_THREADS);
+@@ -919,11 +977,25 @@ impl Engine {
+         pds_first: bool,
          boost: Option<f32>,
          deadline: Option<Instant>,
-     ) -> Result<SearchResult> {
++    ) -> Result<SearchResult> {
 +        self.scoped_until(q,limit,pds,preference,pds_first,boost,deadline,None,None)
 +    }
 +    pub fn scoped_until(
@@ -69,7 +140,7 @@
 +        deadline: Option<Instant>,
 +        members: Option<&[String]>,
 +        socket: Option<&str>,
-+    ) -> Result<SearchResult> {
+     ) -> Result<SearchResult> {
          // A relaxed key can visit more candidates than the range it stands
          // for; when that runs out of budget the ranges answer instead.
 -        match self.search_with(q, limit, pds, preference, pds_first, boost, Some(self.relax_after_terms), deadline) {
@@ -79,7 +150,7 @@
              result => result,
          }
      }
-@@ -938,6 +965,8 @@
+@@ -938,6 +1010,8 @@ impl Engine {
          boost: Option<f32>,
          relax_after: Option<usize>,
          deadline: Option<Instant>,
@@ -88,7 +159,7 @@
      ) -> Result<SearchResult> {
          let generation = self.snapshot();
          if !self.generation_ready(&generation) {
-@@ -984,6 +1013,23 @@
+@@ -984,6 +1058,23 @@ impl Engine {
                  segments: generation.searcher.segment_readers().len(),
              });
          }
@@ -112,7 +183,16 @@
          let mut budget = Budget {
              remaining: self.max_candidates,
              visited: 0,
-@@ -1041,6 +1087,16 @@
+@@ -1008,7 +1099,7 @@ impl Engine {
+             let cached = prefetched.borrow().get(&address).cloned();
+             let actor = match cached {
+                 Some(actor) => actor,
+-                None => self.fields.hydrate(&generation.searcher, address)?,
++                None => self.fields.cached(&generation.searcher, address)?,
+             };
+             hydration_ns += start.elapsed().as_nanos();
+             hydrated_candidates += 1;
+@@ -1041,6 +1132,16 @@ impl Engine {
                          generation.policy.is_some(),
                          relax_after,
                      )?;
@@ -129,12 +209,21 @@
                      let weight =
                          query.weight(EnableScoring::disabled_from_searcher(&generation.searcher))?;
                      let hydrating = generation.policy.is_some()
-@@ -1140,18 +1196,41 @@
+@@ -1127,7 +1228,7 @@ impl Engine {
+                                     let doc = scorer.doc();
+                                     budget.visit()?;
+                                     segments_visited.insert(ordinal);
+-                                    if !segment.is_deleted(doc) {
++                                    if !segment.is_deleted(doc) && generation.excluded[ordinal].binary_search(&doc).is_err() {
+                                         let key = rank_merge::rank_key(rank, doc)?;
+                                         rank_head_reads += 1;
+                                         if consider(key, DocAddress::new(ordinal as u32, doc))? {
+@@ -1140,18 +1241,41 @@ impl Engine {
                          }
                          RetrievalStrategy::GlobalMerge => {
                              let mut merge =
 -                                rank_merge::RankMerge::new(&generation.searcher, &generation.ranks, weight.as_ref(), deadline)?;
-+                                rank_merge::RankMerge::new(&generation.searcher, &generation.ranks, weight.as_ref(), deadline, filter.as_ref())?;
++                                rank_merge::RankMerge::new(&generation.searcher, &generation.ranks, weight.as_ref(), deadline, filter.as_ref(), &generation.excluded)?;
                              scorers_opened += generation.searcher.segment_readers().len();
                              let mut accepted = 0;
                              let mut ahead = std::collections::VecDeque::new();
@@ -178,7 +267,7 @@
                                          }
                                      }
                                      if hydrating {
-@@ -1235,6 +1314,37 @@
+@@ -1235,9 +1359,40 @@ impl Engine {
  /// its handle. Larger values buried the answer for longer queries
  /// (docs/investigations/2026-11-22-handle-prefix-ranking.md).
  const HANDLE_PREFIX_BONUS: f32 = 50.0;
@@ -215,55 +304,83 @@
 +
  /// How many candidates the global merge reads ahead, and on how many threads.
  const PREFETCH: usize = 32;
- const HYDRATE_THREADS: usize = 8;
---- a/services/tantivy/src/server.rs
-+++ b/services/tantivy/src/server.rs
-@@ -277,16 +277,40 @@
-     let engine = app.engine.clone();
-     let debug_q = q.clone();
-     let start = Instant::now();
-+    let scope = values.get("shadow_scope").cloned();
-     let job = tokio::task::spawn_blocking(move || {
-         let _permit = permit;
--        engine.search_until(
-+        let mut socket = None;
-+        let members = match scope {
-+            None => None,
-+            Some(key) => {
-+                if key.len()!=32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
-+                    return Err(Error::Invalid("invalid scope".into()));
-+                }
-+                use std::os::unix::fs::FileTypeExt;
-+                let path = format!("/run/ta66/{key}");
-+                let kind = std::fs::symlink_metadata(&path)
-+                    .map_err(|_| Error::Storage("missing scope".into()))?.file_type();
-+                if kind.is_socket() {
-+                    socket = Some(path);
-+                    None
-+                } else if kind.is_file() {
-+                    let body = std::fs::read_to_string(path)
-+                        .map_err(|_| Error::Storage("missing scope".into()))?;
-+                    Some(body.lines().map(str::to_owned).collect::<Vec<_>>())
-+                } else {
-+                    return Err(Error::Invalid("invalid scope".into()));
-+                }
+-const HYDRATE_THREADS: usize = 8;
++const HYDRATE_THREADS: usize = 1;
+
+ /// The threads stored documents are read on: started by the first engine to
+ /// open and shared by every search after, so no search starts a thread.
+@@ -1385,18 +1540,21 @@ fn key_held(keys: &HashSet<String>, value: &str, prefix_chars: usize) -> bool {
+ /// "m-w-t-d7" (a few hundred handles under a key millions of spam handles
+ /// hold) stays a range; "chris" (thousands of handles, each one document)
+ /// is relaxed once a few thousand have been counted.
+-fn relax_pays(searcher: &Searcher, field: Field, start: &str, short: &str, limit: usize) -> Result<bool> {
++fn relax_pays(searcher: &Searcher, field: Field, start: &str, short: &str, limit: usize, ranges: &mut sparse::Ranges) -> Result<bool> {
+     let mut under = 0u64;
+-    for segment in searcher.segment_readers() {
+-        under += u64::from(segment.inverted_index(field)?.doc_freq(&Term::from_field_text(field, short))?);
+-    }
+     let (mut terms_seen, mut inside) = (0u64, 0u64);
+     for segment in searcher.segment_readers() {
+         let index = segment.inverted_index(field)?;
+         let mut terms = index.terms().range().ge(start.as_bytes()).lt(range_end(start)).into_stream()?;
++        let mut postings = Vec::new();
+         while terms.advance() {
++            postings.push(terms.value().clone());
+             terms_seen += 1;
+             inside += u64::from(terms.value().doc_freq);
++            if terms_seen - 1 == limit as u64 {
++                let term = Term::from_field_text(field, short);
++                under = searcher.doc_freq(&term)?;
 +            }
-+        };
-+        engine.scoped_until(
-             &q,
-             limit,
-             pds.as_deref(),
-             preferred.as_deref(),
-             pds_first,
-             boost,
--            Some(deadline),
-+            Some(deadline), members.as_deref(), socket.as_deref(),
-         )
-     });
-     let result = match tokio::time::timeout_at((deadline + DEADLINE_GRACE).into(), job).await {
+             if terms_seen > limit as u64 && terms_seen.saturating_mul(inside) >= RELAX_COST_RATIO.saturating_mul(under) {
+                 return Ok(true);
+             }
+@@ -1404,6 +1562,7 @@ fn relax_pays(searcher: &Searcher, field: Field, start: &str, short: &str, limit
+                 return Ok(terms_seen > limit as u64);
+             }
+         }
++        ranges.push((segment.segment_id(), postings));
+     }
+     Ok(false)
+ }
+@@ -1423,18 +1582,16 @@ fn plan_key(
+     let Some(start) = range_start(value, prefix_chars) else {
+         return Ok((key_term(field, value), false));
+     };
++    let mut ranges = Vec::new();
+     if let Some(limit) = relax_after {
+         let colon = value.find(':').unwrap() + 1;
+         let short = &value[..value[colon..].char_indices().nth(prefix_chars).map_or(value.len(), |(i, _)| colon + i)];
+-        if limit == 0 || relax_pays(searcher, field, &start, short, limit)? {
++        if limit == 0 || relax_pays(searcher, field, &start, short, limit, &mut ranges)? {
+             return Ok((key_term(field, short), true));
+         }
+     }
+     Ok((
+-        Box::new(RangeQuery::new(
+-            Bound::Included(Term::from_field_text(field, &start)),
+-            Bound::Excluded(Term::from_field_bytes(field, &range_end(&start))),
+-        )),
++        Box::new(sparse::Prefix(field, start, Arc::new(ranges))),
+         false,
+     ))
+ }
+@@ -1571,10 +1728,6 @@ fn make_query(
+             clauses.push((Occur::MustNot, key_term(fields.key, value)));
+         }
+     }
+-    clauses.push((Occur::MustNot, key_term(fields.key, "e:handle.invalid")));
+-    for handle in QUARANTINED_HANDLES.iter() {
+-        clauses.push((Occur::MustNot, key_term(fields.key, &format!("e:{handle}"))));
+-    }
+     if let Some(pds) = pds {
+         clauses.push((Occur::Must, key_term(fields.pds, pds)));
+     }
+diff --git a/services/tantivy/src/engine/rank_merge.rs b/services/tantivy/src/engine/rank_merge.rs
+index 35e20ee..d03e5fd 100644
 --- a/services/tantivy/src/engine/rank_merge.rs
 +++ b/services/tantivy/src/engine/rank_merge.rs
-@@ -16,6 +16,56 @@
+@@ -16,6 +16,56 @@ pub(super) fn rank_key(rank: &StrColumn, doc: u32) -> Result<String> {
      Ok(value)
  }
 
@@ -320,43 +437,49 @@
  /// Deleted documents passed between two looks at the clock.
  const DEADLINE_STRIDE: usize = 1024;
 
-@@ -28,6 +78,7 @@
+@@ -28,6 +78,8 @@ pub(super) struct RankMerge<'a> {
      heads: BinaryHeap<Reverse<(String, usize, u32)>>,
      advance: Option<usize>,
      pub head_reads: usize,
 +    filter: Option<&'a Filter<'a>>,
++        excluded: &'a [Arc<[u32]>],
  }
  impl<'a> RankMerge<'a> {
      /// `ranks` holds each segment's rank column in `segment_readers()` order.
-@@ -36,6 +87,7 @@
+@@ -36,6 +88,8 @@ impl<'a> RankMerge<'a> {
          ranks: &'a [Option<StrColumn>],
          weight: &dyn Weight,
          deadline: Option<Instant>,
 +        filter: Option<&'a Filter<'a>>,
++        excluded: &'a [Arc<[u32]>],
      ) -> Result<Self> {
          let mut merge = Self {
              segments: searcher.segment_readers(),
-@@ -45,6 +97,7 @@
+@@ -45,6 +99,8 @@ impl<'a> RankMerge<'a> {
              heads: BinaryHeap::new(),
              advance: None,
              head_reads: 0,
 +            filter,
++            excluded,
          };
          for (ordinal, segment) in merge.segments.iter().enumerate() {
              merge.streams.push(weight.scorer(segment, 1.0)?);
-@@ -62,7 +115,8 @@
+@@ -62,7 +118,9 @@ impl<'a> RankMerge<'a> {
              .ok_or_else(|| Error::Storage("rank column missing".into()))?;
          let scorer = &mut self.streams[ordinal];
          let mut passed = 0;
 -        while scorer.doc() != TERMINATED && self.segments[ordinal].is_deleted(scorer.doc()) {
 +        while scorer.doc() != TERMINATED && (self.segments[ordinal].is_deleted(scorer.doc())
++            || self.excluded[ordinal].binary_search(&scorer.doc()).is_ok()
 +            || self.filter.is_some_and(|f| !f.possible(ordinal, scorer.doc()))) {
              scorer.advance();
              passed += 1;
              if passed % DEADLINE_STRIDE == 0 && self.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+diff --git a/services/tantivy/src/engine/rank_merge_tests.rs b/services/tantivy/src/engine/rank_merge_tests.rs
+index 5417ef8..2b432b9 100644
 --- a/services/tantivy/src/engine/rank_merge_tests.rs
 +++ b/services/tantivy/src/engine/rank_merge_tests.rs
-@@ -205,6 +205,6 @@
+@@ -205,7 +205,7 @@ fn a_relaxed_long_prefix_answers_exactly_what_its_range_does() {
      assert!(ranges[16].is_empty());
      // a relaxed key that runs out of candidates falls back to its range
      engine.max_candidates = 30;
@@ -364,3 +487,113 @@
 +    assert!(matches!(engine.search_with("christop", 100, None, None, false, None, Some(0), None, None, None), Err(Error::Budget)));
      assert_eq!(search(&engine, "christop"), ranges[3]);
  }
+
+diff --git a/services/tantivy/src/engine/sparse.rs b/services/tantivy/src/engine/sparse.rs
+new file mode 100644
+index 0000000..24e4e9f
+--- /dev/null
++++ b/services/tantivy/src/engine/sparse.rs
+@@ -0,0 +1,56 @@
++use super::{range_end, Bound, Field, RangeQuery, Term};
++use tantivy::{DocSet, SegmentReader, TERMINATED, Result};
++use tantivy::query::{ConstScorer, EnableScoring, Explanation, Query, Scorer, Weight};
++use tantivy::schema::IndexRecordOption;
++
++pub(super) type Ranges = Vec<(tantivy::index::SegmentId, Vec<tantivy::postings::TermInfo>)>;
++#[derive(Debug, Clone)]
++pub(super) struct Prefix(pub Field, pub String, pub std::sync::Arc<Ranges>);
++
++struct Plan(Prefix, Box<dyn Weight>);
++impl Query for Prefix {
++    fn weight(&self, mode: EnableScoring<'_>) -> Result<Box<dyn Weight>> {
++        let dense = RangeQuery::new(
++            Bound::Included(Term::from_field_text(self.0, &self.1)),
++            Bound::Excluded(Term::from_field_bytes(self.0, &range_end(&self.1))),
++        ).weight(mode)?;
++        Ok(Box::new(Plan(self.clone(), dense)))
++    }
++}
++
++struct Hits(Vec<u32>, usize);
++impl DocSet for Hits {
++    fn doc(&self) -> u32 { self.0.get(self.1).copied().unwrap_or(TERMINATED) }
++    fn advance(&mut self) -> u32 { self.1 += 1; self.doc() }
++    fn size_hint(&self) -> u32 { self.0.len().saturating_sub(self.1) as u32 }
++}
++
++impl Weight for Plan {
++    fn explain(&self, reader: &SegmentReader, doc: u32) -> Result<Explanation> {
++        self.1.explain(reader, doc)
++    }
++    fn scorer(&self, reader: &SegmentReader, boost: f32) -> Result<Box<dyn Scorer>> {
++        let Prefix(field, _, ranges) = &self.0;
++        let Some((_, infos)) = ranges.iter().find(|(id,_)| *id == reader.segment_id()) else {
++            return self.1.scorer(reader, boost);
++        };
++        if infos.is_empty() {
++            return Ok(Box::new(ConstScorer::new(Hits(vec![], 0), boost)));
++        }
++        let index = reader.inverted_index(*field)?;
++        let mut docs = Vec::new();
++        for info in infos {
++            if docs.len() + info.doc_freq as usize > 4096 {
++                return self.1.scorer(reader, boost);
++            }
++            let mut postings = index.read_postings_from_terminfo(info, IndexRecordOption::Basic)?;
++            while postings.doc() != TERMINATED {
++                docs.push(postings.doc());
++                postings.advance();
++            }
++        }
++        docs.sort_unstable();
++        docs.dedup();
++        Ok(Box::new(ConstScorer::new(Hits(docs, 0), boost)))
++    }
++}
+diff --git a/services/tantivy/src/server.rs b/services/tantivy/src/server.rs
+index cf847ae..311645f 100644
+--- a/services/tantivy/src/server.rs
++++ b/services/tantivy/src/server.rs
+@@ -277,16 +277,40 @@ async fn search_impl(app: App, values: HashMap<String, String>, debug: bool) ->
+     let engine = app.engine.clone();
+     let debug_q = q.clone();
+     let start = Instant::now();
++    let scope = values.get("shadow_scope").cloned();
+     let job = tokio::task::spawn_blocking(move || {
+         let _permit = permit;
+-        engine.search_until(
++        let mut socket = None;
++        let members = match scope {
++            None => None,
++            Some(key) => {
++                if key.len()!=32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
++                    return Err(Error::Invalid("invalid scope".into()));
++                }
++                use std::os::unix::fs::FileTypeExt;
++                let path = format!("/run/ta66/{key}");
++                let kind = std::fs::symlink_metadata(&path)
++                    .map_err(|_| Error::Storage("missing scope".into()))?.file_type();
++                if kind.is_socket() {
++                    socket = Some(path);
++                    None
++                } else if kind.is_file() {
++                    let body = std::fs::read_to_string(path)
++                        .map_err(|_| Error::Storage("missing scope".into()))?;
++                    Some(body.lines().map(str::to_owned).collect::<Vec<_>>())
++                } else {
++                    return Err(Error::Invalid("invalid scope".into()));
++                }
++            }
++        };
++        engine.scoped_until(
+             &q,
+             limit,
+             pds.as_deref(),
+             preferred.as_deref(),
+             pds_first,
+             boost,
+-            Some(deadline),
++            Some(deadline), members.as_deref(), socket.as_deref(),
+         )
+     });
+     let result = match tokio::time::timeout_at((deadline + DEADLINE_GRACE).into(), job).await {

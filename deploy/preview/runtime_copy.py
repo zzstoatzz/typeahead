@@ -16,7 +16,7 @@ PINS = {
     "supervise": "56902818d1397b5b45fe85f04cf87e27ad51b1e62812ba6413e7f4ec3e94b4ff",
     "typeahead-store": "026d2a781690804510c9f5b9c63755251f8db594c1aed95369824787be512411",
     "typeahead-store.aes": "92d3ee77043edb2f1584dc8a6f37b3ac0386cb3c92668d033cdd35d3c6a490dd",
-    "typeahead-tantivy": "a6c4a8039363e6720c238c18b939698d5627c3d0f9b8ab976e924e0a50284dc8",
+    "typeahead-tantivy": "142c6fd4b13f608078c2af8be4fe49168883b124048e409661e4d4ec406214ef",
 }
 LIMIT = 128 * 1024**2
 

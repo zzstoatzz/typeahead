@@ -15,6 +15,12 @@ describe the optional query parameters `followingOf` and `followersOf`
 on both search methods. These pages are built into the gateway. They
 share the site's layout and do not change the production route output.
 
+The preview reader in `scope.patch` reuses prefix scans, collects sparse
+matches per segment and falls back to the dense path above 4,096 hits.
+It loads profiles on the search thread and caches up to 32,768 raw
+profiles of at most 1 KiB each, keyed by immutable segment ID and document
+ID. Each search still checks exclusions and graph membership.
+
 On the homepage choose Following or Followers, then type a name, handle or DID. Account suggestions search everyone. Selecting one restores the search query and immediately narrows it. Switch tabs to keep the account, choose its handle to change it, or choose Everyone to clear it. The hosting server filter remains independent.
 
 Global requests use the existing Worker handlers directly. Add exactly one of
