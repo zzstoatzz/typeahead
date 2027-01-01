@@ -20,6 +20,7 @@ import { recordSnapshot, recordExclusions } from "../../src/stats/corpus";
 import { endpointLabel, trafficDomain } from "../../src/stats/metrics";
 import { recordStats, statsDb } from "../../src/stats/stats-store";
 import { materializeStats } from "../../src/stats/enrichment";
+import { operations } from "./operations";
 import { checkState } from "./state";
 import { database } from "./db";
 import site from "./site.json";
@@ -303,7 +304,7 @@ async function run(r: Request) {
     return fail("MethodNotAllowed", 405);
   let admission: ReturnType<typeof admittedRead> = null;
   // The local monitor uses loopback without tunnel headers.
-  const localProbe = path === "/health/freshness" && r.method === "GET" &&
+  const localProbe = ["/health/freshness","/health/control","/health/search"].includes(path) && r.method === "GET" &&
     !r.headers.has("cf-connecting-ip") && !r.headers.has("authorization");
   if (edgeSecret && !localProbe) {
     const verified = admittedRead(r, edgeSecret);
@@ -330,6 +331,11 @@ async function run(r: Request) {
       (r.headers.get("origin") && r.headers.get("origin") !== site.origin))
   )
     return fail("RateLimitExceeded", 429);
+  if (path === "/health/operations" && r.method === "GET") {
+    const status = await Bun.file("/run/ta66-monitor/status.json").json().catch(() => null);
+    const ok = ready() && details.graph_ready === true && operations(status,Date.now());
+    return Response.json({ok, checked_at: status?.checked_at ?? null}, {status:ok ? 200 : 503});
+  }
   if (path === "/health/freshness") {
     if (!ready())
       return Response.json(

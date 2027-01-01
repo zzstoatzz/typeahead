@@ -11,6 +11,7 @@ import time
 from contextlib import closing
 from http.client import HTTPException
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
@@ -154,15 +155,30 @@ def evaluation_age(path, now):
     return math.floor(now - runs[0]["startedAt"] / 1000)
 
 
+def probe(name):
+    try:
+        return urlopen(
+            Request(
+                "http://127.0.0.1:18688/health/" + name,
+                headers={"Host": HOST, "X-Client": "typeahead-ops"},
+            ),
+            timeout=4,
+        )
+    except HTTPError as error:
+        return error
+
+
+def publish(root, ok, now):
+    temp = root / "status.tmp"
+    temp.write_text(json.dumps({"ok": ok, "checked_at": int(now)}))
+    temp.replace(root / "status.json")
+
+
 def main():
-    with urlopen(
-        Request(
-            "http://127.0.0.1:18688/health/freshness",
-            headers={"Host": HOST, "X-Client": "typeahead-ops"},
-        ),
-        timeout=4,
-    ) as r:
+    with probe("freshness") as r:
         health = json.load(r)
+        if r.status != 200:
+            health["ok"] = False
     with urlopen("http://127.0.0.1:17302/metrics", timeout=4) as r:
         metrics = r.read(2**20).decode()
     marker = ROOT / "eval.checked"
@@ -174,6 +190,10 @@ def main():
         metrics,
         marker.stat().st_mtime if marker.exists() else 0,
     )
+    for name, field, expected in [("control", "ok", True), ("search", "state", "ok")]:
+        with probe(name) as r:
+            if r.status != 200 or json.load(r).get(field) != expected:
+                report["alerts"].append(name + "_health")
     age = evaluation_age(ROOT / "stats.db", time.time())
     report["evaluation_age_s"] = age
     if age is None or not 0 <= age < 30 * 3600:
@@ -187,7 +207,9 @@ def main():
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        failed = main()
+        publish(Path("/run/ta66-monitor"), not failed, time.time())
+        raise SystemExit(failed)
     except (
         OSError,
         sqlite3.Error,
@@ -200,4 +222,5 @@ if __name__ == "__main__":
         OverflowError,
     ) as exc:
         print(json.dumps({"alerts": ["probe_failed"], "error": type(exc).__name__}))
+        publish(Path("/run/ta66-monitor"), False, time.time())
         raise SystemExit(1) from None

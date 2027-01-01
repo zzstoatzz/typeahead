@@ -28,6 +28,7 @@ const allowed = new Set([
   "/site.webmanifest",
   "/favicon.svg",
   "/health/freshness",
+  "/health/operations",
   "/health/control",
   "/health/search",
   "/first",

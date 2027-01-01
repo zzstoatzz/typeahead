@@ -2,7 +2,7 @@
 # Produce the isolated host payload. No production Worker deployment.
 set -euo pipefail
 cd "$(dirname "$0")"
-bun test state.test.ts reference.test.ts edge.test.ts edge-worker.test.ts preview.test.ts limits.test.ts icon.test.ts db.test.ts import-eval.test.ts
+bun test watch.test.ts state.test.ts reference.test.ts edge.test.ts edge-worker.test.ts preview.test.ts limits.test.ts icon.test.ts db.test.ts import-eval.test.ts
 mkdir -p dist
 bun build.ts
 bun build import-eval.ts --target=bun --outfile dist/import-eval.js

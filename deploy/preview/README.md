@@ -487,8 +487,33 @@ The disk warning is at 15 GiB available on either the graph or web state
 filesystem. This is an early warning for the current layout. Recheck space
 separately before merges, imports or copies. A matching nonempty pair of
 local backups must be younger than 90 minutes. This checks file age only.
-Rehearse a restore separately. The probe records local results without
-sending messages. An external check is still needed to detect host loss.
+Rehearse a restore separately. The probe checks the local control
+database and search incident state too. It writes only a boolean and
+timestamp to `/run/ta66-monitor/status.json` using atomic replacement.
+Install the monitor unit together with the Python script so systemd
+creates and preserves the runtime directory. The host sends no messages.
+
+`GET /health/operations` exposes that summary. It responds 503 if the
+last check failed, is missing, is 150 seconds old, or if the gateway
+or graph is currently unready. Probe it from outside the machine.
+Inspect the local journal for the specific cause. A 503 here does not
+itself stop the gateway from serving otherwise healthy searches.
+
+The alternate edge entry point uses the existing minute trigger to
+read the summary through the dedicated ingress with a five-second
+timeout. Two failed observations open an incident. Delivery uses the
+existing alert bindings. Failed deliveries retry, and a webhook reports
+recovery. The marker in KV is best effort across locations. Propagation
+delay can duplicate or delay notifications. The hourly edge trigger
+records its own attempt for the existing cursor diagnostic. Stats
+materialization, snapshots and request pruning run on the gateway.
+The old Fly checks do not run in this alternate entry point.
+
+On January 1, 2027 the public preview returned 200 before and after
+a simulated transport outage in local workerd. Three consecutive
+failures produced one incident and a successful read produced one
+recovery at a local test receiver. The scheduled Worker and real
+notifications have not been deployed for this preview.
 
 ### Search and profile quotas
 
@@ -528,10 +553,9 @@ moderation, stats and scope checks.
   bodies, cookies and inbound authorization. It permits the local 302s for
   `/first` and `/request-indexing` and returns 503 for other redirects
   or transport failures. It never retries a failed search or write.
-- The original Worker still handles preflight, legacy slot reads and
-  scheduled jobs. Those jobs monitor the original stack. Do not treat
-  them as evidence of Helsinki health. The existing cursor and alert test
-  handlers also stay on that Worker. Moderation uses the private socket
+- The original handlers still serve preflight, legacy slot reads,
+  the cursor and alert test. The alternate schedule checks Helsinki
+  as described under local monitoring. Moderation uses the private socket
   by default. Reconcile changes before switching or rolling
   back. Restore the original entry point to roll back. Removing credentials
   alone will make reads fail.

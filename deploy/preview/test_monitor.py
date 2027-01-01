@@ -6,13 +6,24 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from monitor import check, evaluation_age, graph_files, last_pair
+from monitor import check, evaluation_age, graph_files, last_pair, publish
 
 HEALTH = {"ok": True, "probe_ok": True, "graph_ready": True, "checked_at": 9999}
 METRICS = "marco_store_bad_pages 0\nmarco_segment_errors_total 0\n"
 
 
 class Monitor(unittest.TestCase):
+    def test_status_replaces_prior_success_without_exposing_host_details(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for ok, stamp in [(True, 1000), (False, 1060), (True, 1120)]:
+                publish(root, ok, stamp + 0.1)
+                self.assertEqual(
+                    json.loads((root / "status.json").read_text()),
+                    {"ok": ok, "checked_at": stamp},
+                )
+                self.assertFalse((root / "status.tmp").exists())
+
     def test_evaluation_age_reads_published_time(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "stats.db"

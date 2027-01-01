@@ -1,5 +1,6 @@
 // Alternate entry point for an isolated site rehearsal. No route changes.
 import { handleEval } from "../../src/handlers/eval";
+import { watch } from "./watch";
 import original from "../../src/worker";
 import type { Env } from "../../src/types";
 import { json } from "../../src/utils";
@@ -8,7 +9,10 @@ import { edgeRead, moderationRoute, type Edge } from "./edge";
 export { RouteAuthority } from "../../src/worker";
 
 export default {
-  ...original,
+  async scheduled(event: ScheduledEvent, env: Env & Edge) {
+    if (event.cron === "* * * * *") await watch(env);
+    else await env.KV.put("cron_last_attempt", String(Date.now()));
+  },
   async fetch(request: Request, env: Env & Edge, ctx: ExecutionContext) {
     const path = new URL(request.url).pathname;
     if (path.startsWith("/admin/") && !env.ADMIN_SECRET)
