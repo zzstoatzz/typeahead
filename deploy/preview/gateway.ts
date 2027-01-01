@@ -1,3 +1,4 @@
+import { followCheck, serveMembership } from "./membership";
 import { assess } from "./admission";
 import renderer from "../../src/image-renderer/image-renderer";
 import worker from "../../src/index";
@@ -134,7 +135,7 @@ Bun.serve({
   },
 });
 chmodSync(socket, 0o660);
-async function scopeFor(did: string, inbound: boolean, signal: AbortSignal) {
+async function assertGraph(signal: AbortSignal) {
   const metrics = await (
     await fetch("http://127.0.0.1:17302/metrics", { signal })
   ).text();
@@ -149,6 +150,8 @@ async function scopeFor(did: string, inbound: boolean, signal: AbortSignal) {
     /^marco_ingest_behind_microseconds\{[^}]*\} (\S+)$/m,
   );
   if (!lag || !(Number(lag[1]) < 120000000)) throw Error("stale");
+}
+async function scopeFor(did: string, inbound: boolean, signal: AbortSignal) {
   const ids = new Set<string>();
   let cursor;
   for (let i = 0; i < 400; i++) {
@@ -362,16 +365,21 @@ async function run(r: Request) {
       scoped++;
       const key = crypto.randomUUID().replaceAll("-", ""),
         file = dir + "/scope/" + key;
+      let close: (() => void) | undefined;
       try {
         const [target] = await slotProfiles(env, [scopes[0].replace(/^@/, "")]);
         if (!target) return fail("ScopeActorNotFound", 404);
-        const ids = await scopeFor(
-          target.did,
-          p.has("followersOf"),
-          AbortSignal.timeout(4500),
-        );
+        const inbound = p.has("followersOf");
+        const signal = AbortSignal.timeout(4500);
+        await assertGraph(signal);
+        const { count, check } = await followCheck(graph, target.did, inbound, signal);
+        if (count >= 20000) {
+          close = await serveMembership(file, check);
+        } else {
+          const ids = await scopeFor(target.did, inbound, signal);
+          await Bun.write(file, ids.join("\n"), { mode: 0o640 });
+        }
         if (!ready() || !details.graph_ready) return fail("StaleSlot");
-        await Bun.write(file, ids.join("\n"), { mode: 0o640 });
         const backend = {
           fetch: (url: string, init: RequestInit) =>
             fetch(url + "&shadow_scope=" + key, init),
@@ -382,14 +390,17 @@ async function run(r: Request) {
           ctx,
         );
         if (response.ok) {
-          const allowed = new Set(ids);
           const data = await response.clone().json();
+          const allowed = await check(data.actors.map((a) => a.did));
+          await assertGraph(signal);
+          if (!ready() || !details.graph_ready) return fail("StaleSlot");
           if (data.actors.some((a) => !allowed.has(a.did)))
             return fail("ScopeMismatch");
         }
         return response;
       } finally {
         scoped--;
+        close?.();
         try {
           unlinkSync(file);
         } catch {}

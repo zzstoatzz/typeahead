@@ -1,3 +1,4 @@
+import { followCheck } from "./membership";
 import { test, expect } from "bun:test";
 import { assess } from "./admission";
 import { render } from "./home";
@@ -73,4 +74,39 @@ test("account selection uses global suggestions and preserves an existing search
   expect(page).toContain("search(direction && !picking ? 150 : 55)");
   expect(page).toContain("switchScope(picking,actor.handle)");
   expect(page).toContain("if (picking) q.value = savedQuery");
+});
+
+test("membership keeps only active follows and observes removals", async () => {
+  let present = true;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (request.url.endsWith("/Counts"))
+        return Response.json({
+          counts: [{ actor: "target", rels: [{ rel: "follow", inActors: "30000", outSubjects: "1" }] }],
+        });
+      const { drop } = await request.json();
+      return Response.json({
+        actors: present ? [] : ["member"],
+        dropped: [
+          { actor: "hidden", rel: "status" },
+          ...(present ? [{ actor: "member", rel: "follow", dir: drop[0].memberOf.dir }] : []),
+        ],
+      });
+    },
+  });
+  try {
+    const connect = (inbound: boolean) =>
+      followCheck(server.url.origin, "target", inbound, AbortSignal.timeout(2000));
+    const { count, check } = await connect(true);
+    expect(count).toBe(30000);
+    expect((await connect(false)).count).toBe(1);
+    expect([...await check(["member", "hidden"])]).toEqual(["member"]);
+    present = false;
+    expect((await check(["member", "hidden"])).size).toBe(0);
+    await expect(check(["member", "hidden", "missing"])).rejects.toThrow("incomplete");
+  } finally {
+    server.stop(true);
+  }
 });

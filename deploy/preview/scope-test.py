@@ -2,6 +2,8 @@
 
 import json
 import secrets
+import socketserver
+import threading
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -32,3 +34,29 @@ for size in (0, 1, 1024, 1025, 100000):
         path.unlink()
 assert search(1) == global_hits[:1]
 print("Scope ranking passed")
+
+# Ranking must continue when every preceding candidate
+# fails membership. Expose only the 41st ranked DID through the live protocol.
+
+
+class Membership(socketserver.StreamRequestHandler):
+    def handle(self):
+        batch = json.loads(self.rfile.readline())
+        assert 0 < len(batch) <= 512
+        self.wfile.write(bytes(actor == target for actor in batch))
+
+
+key = secrets.token_hex(16)
+path = Path("/var/lib/ta66web/scope") / key
+with socketserver.UnixStreamServer(str(path), Membership) as server:
+    try:
+        path.chmod(0o660)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            assert search(1, key) == [target]
+        finally:
+            server.shutdown()
+    finally:
+        path.unlink()
+print("Live membership passed")

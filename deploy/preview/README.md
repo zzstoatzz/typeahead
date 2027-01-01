@@ -13,17 +13,21 @@ On the homepage choose Following or Followers, then type a name, handle or DID. 
 
 Global requests use the existing Worker handlers directly. Add exactly one of
 `followingOf` and `followersOf` to either search endpoint with a handle or DID.
-The gateway resolves the subject locally, reads a bounded set of follows, then
-checks membership during ranking. For up to 1,024 members the query intersects
-DID postings. Larger groups use a request-local hash set to check each rank
-key's DID before reading the stored profile. Both paths retain the deadline,
-moderation checks and final ranking. Sparse matches can still exhaust the
-deadline. A file with a random key is shared
-read-only with the index for the duration of that search. A second check
-rejects an answer containing a DID outside the set. The lab rejects oversized
-groups (400 pages), slow graph reads and concurrent scoped requests above three.
-Scope pagination can overlap changes in the graph. This is the live
-implementation, separate from synthetic scale tests.
+The gateway resolves the account locally and checks Marco readiness and
+counts. Below 20,000 follows it reads up to 400 pages into a request-local
+file. The index intersects DID postings up to 1,024 members and checks a hash
+set during rank merge above that. For larger counts (20,000 and up), the
+gateway creates a request-local Unix socket in the same directory. The index
+asks it about up to 512 ranked candidates at a time before loading profiles.
+Only Marco Filter drops matching the requested follow direction qualify.
+Ranking continues until the pass fills its limit or exhausts the candidates.
+This path needs global merge. The 20,000 cutoff is provisional.
+
+Both paths recheck returned DIDs against the live graph and check freshness
+before responding. No membership persists across searches. Graph reads can
+span multiple revisions. The gateway admits three simultaneous scoped searches.
+Sparse matches can still exhaust the deadline. Deploy the patched index before
+the gateway and restart both when upgrading from the file-only version.
 
 ## Isolated install
 
@@ -77,8 +81,15 @@ A fixed 14.99M-profile restore tested four queries across eight scopes
 all 25 ordered responses, completed 31 under concurrent testing and 32 on
 repeat. A 2,000-member search timed out once. A 104,349-member follower search
 for `as` fell from a deadline error to 53 ms inside the restored index. The live
-preview still spent roughly 420 ms resolving and loading the group. Graph
-membership and results are rebuilt on each request.
+preview still spent roughly 420 ms resolving and loading the group. These measurements predate the socket path.
+
+With the socket path on January 1, 11 follower searches on the same restore
+returned the same ordered DIDs as the file path. The same `as` request now
+checked 1,024 candidates across two batches. Seven public probes returned eight
+matches each with a median 92 ms gateway time and 258 ms client time. A
+separate 913-member following test timed out for `as` on both implementations.
+The socket also timed out for `alex` in this small set where the file path
+succeeded. The preview uses files for that size.
 
 The gateway adds a Server-Timing entry with total handler duration in ms
 and receipt time in Unix milliseconds as the description. Compare changes

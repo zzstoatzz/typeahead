@@ -1,11 +1,10 @@
 --- a/services/tantivy/src/engine.rs
 +++ b/services/tantivy/src/engine.rs
-@@ -919,11 +919,24 @@
-         pds_first: bool,
+@@ -920,10 +920,24 @@
          boost: Option<f32>,
          deadline: Option<Instant>,
-+    ) -> Result<SearchResult> {
-+        self.scoped_until(q,limit,pds,preference,pds_first,boost,deadline,None)
+     ) -> Result<SearchResult> {
++        self.scoped_until(q,limit,pds,preference,pds_first,boost,deadline,None,None)
 +    }
 +    pub fn scoped_until(
 +        &self,
@@ -17,28 +16,33 @@
 +        boost: Option<f32>,
 +        deadline: Option<Instant>,
 +        members: Option<&[String]>,
-     ) -> Result<SearchResult> {
++        socket: Option<&str>,
++    ) -> Result<SearchResult> {
          // A relaxed key can visit more candidates than the range it stands
          // for; when that runs out of budget the ranges answer instead.
 -        match self.search_with(q, limit, pds, preference, pds_first, boost, Some(self.relax_after_terms), deadline) {
 -            Err(Error::Budget) => self.search_with(q, limit, pds, preference, pds_first, boost, None, deadline),
-+        match self.search_with(q, limit, pds, preference, pds_first, boost, Some(self.relax_after_terms), deadline, members) {
-+            Err(Error::Budget) => self.search_with(q, limit, pds, preference, pds_first, boost, None, deadline, members),
++        match self.search_with(q, limit, pds, preference, pds_first, boost, Some(self.relax_after_terms), deadline, members, socket) {
++            Err(Error::Budget) => self.search_with(q, limit, pds, preference, pds_first, boost, None, deadline, members, socket),
              result => result,
          }
      }
-@@ -938,6 +951,7 @@
+@@ -938,6 +952,8 @@
          boost: Option<f32>,
          relax_after: Option<usize>,
          deadline: Option<Instant>,
 +        members: Option<&[String]>,
++        socket: Option<&str>,
      ) -> Result<SearchResult> {
          let generation = self.snapshot();
          if !self.generation_ready(&generation) {
-@@ -984,6 +998,21 @@
+@@ -984,6 +1000,24 @@
                  segments: generation.searcher.segment_readers().len(),
              });
          }
++        if socket.is_some() && !matches!(self.retrieval, RetrievalStrategy::GlobalMerge) {
++            return Err(Error::Invalid("live scope requires global merge".into()));
++        }
 +        // Use the DID already in every rank key. Building a TermSetQuery for
 +        // every pass walks the DID dictionaries even for very narrow queries.
 +        // Small scopes can exhaust a broad prefix before finding even one
@@ -57,7 +61,7 @@
          let mut budget = Budget {
              remaining: self.max_candidates,
              visited: 0,
-@@ -1041,6 +1070,16 @@
+@@ -1041,6 +1075,16 @@
                          generation.policy.is_some(),
                          relax_after,
                      )?;
@@ -74,7 +78,7 @@
                      let weight =
                          query.weight(EnableScoring::disabled_from_searcher(&generation.searcher))?;
                      let hydrating = generation.policy.is_some()
-@@ -1125,11 +1164,16 @@
+@@ -1125,11 +1169,16 @@
                                  let mut accepted = 0;
                                  while scorer.doc() != TERMINATED && accepted < limit {
                                      let doc = scorer.doc();
@@ -92,19 +96,92 @@
                                          if consider(key, DocAddress::new(ordinal as u32, doc))? {
                                              accepted += 1;
                                          }
-@@ -1150,7 +1194,8 @@
-                                     // nothing is read that the loop would not reach
-                                     while ahead.len() < (limit - accepted).min(PREFETCH) {
-                                         match merge.next()? {
+@@ -1144,15 +1193,38 @@
+                             scorers_opened += generation.searcher.segment_readers().len();
+                             let mut accepted = 0;
+                             let mut ahead = std::collections::VecDeque::new();
++                            // Keep membership read-ahead separate from expensive hydration.
++                            // All passes retain rank order and continue past rejected batches.
++                            let mut matches = std::collections::VecDeque::new();
++                            let mut exhausted = false;
+                             while accepted < limit {
+                                 if ahead.is_empty() {
+-                                    // never more than could still be accepted, so
+-                                    // nothing is read that the loop would not reach
+-                                    while ahead.len() < (limit - accepted).min(PREFETCH) {
+-                                        match merge.next()? {
 -                                            Some(next) => ahead.push_back(next),
-+                                            Some(next) if in_scope(&next.0)? => ahead.push_back(next),
-+                                            Some(_) => continue,
-                                             None => break,
+-                                            None => break,
++                                    let needed = (limit - accepted).min(PREFETCH);
++                                    if let Some(path) = socket {
++                                        while matches.len() < needed && !exhausted {
++                                            let mut batch = Vec::with_capacity(512);
++                                            while batch.len() < 512 {
++                                                let Some(next) = merge.next()? else {
++                                                    exhausted = true;
++                                                    break;
++                                                };
++                                                batch.push(next);
++                                            }
++                                            if batch.is_empty() { break; }
++                                            let flags = check_follow_batch(path, &batch, deadline)?;
++                                            for (entry, flag) in batch.into_iter().zip(flags) {
++                                                if flag == 1 { matches.push_back(entry); }
++                                            }
                                          }
++                                        ahead.extend(matches.drain(..needed.min(matches.len())));
++                                    } else {
++                                        while ahead.len() < needed {
++                                            match merge.next()? {
++                                                Some(next) if in_scope(&next.0)? => ahead.push_back(next),
++                                                Some(_) => continue,
++                                                None => break,
++                                            }
++                                        }
                                      }
+                                     if hydrating {
+                                         let wanted = ahead
+@@ -1235,6 +1307,37 @@
+ /// its handle. Larger values buried the answer for longer queries
+ /// (docs/investigations/2026-11-22-handle-prefix-ranking.md).
+ const HANDLE_PREFIX_BONUS: f32 = 50.0;
++/// One private connection per batch. No membership survives the request.
++fn check_follow_batch(
++    path: &str,
++    batch: &[(String, DocAddress)],
++    deadline: Option<Instant>,
++) -> Result<Vec<u8>> {
++    use std::io::Write;
++    use std::os::unix::net::UnixStream;
++    let remaining = || {
++        deadline.and_then(|d| d.checked_duration_since(Instant::now()))
++            .filter(|d| !d.is_zero()).ok_or(Error::Deadline)
++    };
++    let ids = batch.iter().map(|(key, _)| {
++        key.split_once('|').map(|(_, did)| did)
++            .ok_or_else(|| Error::Storage("invalid rank encoding".into()))
++    }).collect::<Result<Vec<_>>>()?;
++    let mut body = serde_json::to_vec(&ids)?;
++    body.push(b'\n');
++    remaining()?;
++    let mut stream = UnixStream::connect(path)?;
++    stream.set_write_timeout(Some(remaining()?))?;
++    stream.write_all(&body)?;
++    stream.set_read_timeout(Some(remaining()?))?;
++    let mut flags = vec![0; batch.len()];
++    stream.read_exact(&mut flags)?;
++    if flags.iter().any(|&b| b > 1) {
++        return Err(Error::Storage("invalid membership reply".into()));
++    }
++    Ok(flags)
++}
++
+ /// How many candidates the global merge reads ahead, and on how many threads.
+ const PREFETCH: usize = 32;
+ const HYDRATE_THREADS: usize = 8;
 --- a/services/tantivy/src/server.rs
 +++ b/services/tantivy/src/server.rs
-@@ -277,16 +277,27 @@
+@@ -277,16 +277,40 @@
      let engine = app.engine.clone();
      let debug_q = q.clone();
      let start = Instant::now();
@@ -112,14 +189,27 @@
      let job = tokio::task::spawn_blocking(move || {
          let _permit = permit;
 -        engine.search_until(
++        let mut socket = None;
 +        let members = match scope {
 +            None => None,
 +            Some(key) => {
 +                if key.len()!=32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
 +                    return Err(Error::Invalid("invalid scope".into()));
 +                }
-+                let body = std::fs::read_to_string(format!("/run/ta66/{key}")).map_err(|_| Error::Storage("missing scope".into()))?;
-+                Some(body.lines().map(str::to_owned).collect::<Vec<_>>())
++                use std::os::unix::fs::FileTypeExt;
++                let path = format!("/run/ta66/{key}");
++                let kind = std::fs::symlink_metadata(&path)
++                    .map_err(|_| Error::Storage("missing scope".into()))?.file_type();
++                if kind.is_socket() {
++                    socket = Some(path);
++                    None
++                } else if kind.is_file() {
++                    let body = std::fs::read_to_string(path)
++                        .map_err(|_| Error::Storage("missing scope".into()))?;
++                    Some(body.lines().map(str::to_owned).collect::<Vec<_>>())
++                } else {
++                    return Err(Error::Invalid("invalid scope".into()));
++                }
 +            }
 +        };
 +        engine.scoped_until(
@@ -130,7 +220,17 @@
              pds_first,
              boost,
 -            Some(deadline),
-+            Some(deadline), members.as_deref(),
++            Some(deadline), members.as_deref(), socket.as_deref(),
          )
      });
      let result = match tokio::time::timeout_at((deadline + DEADLINE_GRACE).into(), job).await {
+--- a/services/tantivy/src/engine/rank_merge_tests.rs
++++ b/services/tantivy/src/engine/rank_merge_tests.rs
+@@ -205,6 +205,6 @@
+     assert!(ranges[16].is_empty());
+     // a relaxed key that runs out of candidates falls back to its range
+     engine.max_candidates = 30;
+-    assert!(matches!(engine.search_with("christop", 100, None, None, false, None, Some(0), None), Err(Error::Budget)));
++    assert!(matches!(engine.search_with("christop", 100, None, None, false, None, Some(0), None, None, None), Err(Error::Budget)));
+     assert_eq!(search(&engine, "christop"), ranges[3]);
+ }
