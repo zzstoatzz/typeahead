@@ -1,0 +1,23 @@
+[Unit]
+Description=Independent Typeahead Helsinki gateway
+After=docker.service network-online.target
+Wants=network-online.target
+[Service]
+User=ta66web
+WorkingDirectory=/opt/ta66-live
+EnvironmentFile=/root/live66slot/gateway.env
+ExecStart=/opt/ta66-live/bun gateway.js
+Restart=always
+RestartSec=4
+UMask=0027
+MemoryMax=800M
+CPUQuota=180%
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/ta66web
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+[Install]
+WantedBy=multi-user.target

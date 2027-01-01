@@ -1,0 +1,452 @@
+import { assess } from "./admission";
+import renderer from "../../src/image-renderer/image-renderer";
+import worker from "../../src/index";
+import { slotProfiles } from "../../src/handlers/profiles";
+import { controlDb, controlMeta } from "../../src/control/control-store";
+import {
+  handleSlotPolicy,
+  handleSlotIndexRequests,
+} from "../../src/handlers/slot-control";
+import { recordSnapshot, recordExclusions } from "../../src/stats/corpus";
+import { statsDb } from "../../src/stats/stats-store";
+import { materializeStats } from "../../src/stats/enrichment";
+import { database } from "./db";
+import site from "./site.json";
+import {
+  unlinkSync,
+  chmodSync,
+  existsSync,
+  renameSync,
+  readdirSync,
+} from "node:fs";
+const dir = process.env.STATE || "/var/lib/ta66web",
+  base = "http://127.0.0.1:18880",
+  graph = "http://127.0.0.1:17300";
+const host = new URL(site.origin).hostname;
+const html = await Bun.file(import.meta.dir + "/index.html").text();
+if (existsSync(dir + "/initial.used") && !existsSync(dir + "/control.db"))
+  throw Error("restore the control database before restarting");
+for (const file of readdirSync(dir + "/scope"))
+  if (/^[0-9a-f]{32}$/.test(file)) unlinkSync(dir + "/scope/" + file);
+const stats = database(dir, "stats"),
+  control = database(dir, "control");
+if (!process.env.ADMIN_SECRET || !process.env.SLOT_CONTROL_SECRET)
+  throw Error("missing credentials");
+if (!(await control.KV.get("seeded"))) {
+  const [meta, overrides, domains] = await Bun.file(
+    dir + "/initial.json",
+  ).json();
+  const revision = meta.find((m) => m.name === "policy_revision").value;
+  control.db.transaction(() => {
+    for (const o of overrides)
+      control.db.run(
+        "INSERT INTO mod_overrides(did,action,updated_at) VALUES(?,?,?)",
+        o.did,
+        o.action,
+        o.updated_at,
+      );
+    for (const o of domains)
+      control.db.run(
+        "INSERT INTO blocked_domains(domain,updated_at) VALUES(?,?)",
+        o.domain,
+        o.updated_at,
+      );
+    control.db.run(
+      "UPDATE control_meta SET value=? WHERE name='policy_revision'",
+      revision,
+    );
+    control.db.run("INSERT INTO kv VALUES('seeded','1')");
+  })();
+}
+// A restart must never re-import the original policy after local edits.
+if (existsSync(dir + "/initial.json"))
+  renameSync(dir + "/initial.json", dir + "/initial.used");
+const ctx = {
+  waitUntil(p: Promise<unknown>) {
+    p.catch((e) => console.error("background", e.message));
+  },
+};
+globalThis.caches = {
+  default: { match: async () => undefined, put: async () => {} },
+};
+function limiter(max: number) {
+  const map = new Map<string, number>();
+  setInterval(() => map.clear(), 60000);
+  return {
+    async limit({ key }) {
+      const n = (map.get(key) || 0) + 1;
+      if (map.size >= 50000) return { success: false };
+      map.set(key, n);
+      return { success: n <= max };
+    },
+  };
+}
+const env: any = {
+  STATS_DB: stats,
+  CONTROL_DB: control,
+  KV: stats.KV,
+  STATS_WINDOW_MS: "500",
+  ADMIN_SECRET: process.env.ADMIN_SECRET,
+  SLOT_CONTROL_SECRET: process.env.SLOT_CONTROL_SECRET,
+  SEARCH_BACKEND_URL: base,
+  RATE_LIMITER: limiter(120),
+  RATE_LIMITER_STRICT: limiter(5),
+  PDS_UI_ENABLED: "1",
+};
+env.IMAGE_RENDERER = { fetch: (r: Request) => renderer.fetch(r, env) };
+const admin = dir + "/admin.sock";
+try {
+  unlinkSync(admin);
+} catch (e) {
+  if (e.code !== "ENOENT") throw e;
+}
+Bun.serve({
+  unix: admin,
+  maxRequestBodySize: 16384,
+  async fetch(r) {
+    if (
+      !/^\/admin\/(?:mod-overrides?|domain-blocks?)$/.test(
+        new URL(r.url).pathname,
+      )
+    )
+      return fail("NotFound", 404);
+    if (r.method !== "GET") checked = 0;
+    const res = await worker.fetch(r, env, ctx);
+    if (r.method !== "GET") checked = 0;
+    return res;
+  },
+});
+chmodSync(admin, 0o600);
+const socket = dir + "/control/slot.sock";
+try {
+  unlinkSync(socket);
+} catch (e) {
+  if (e.code !== "ENOENT") throw e;
+}
+Bun.serve({
+  unix: socket,
+  fetch(r) {
+    const path = new URL(r.url).pathname;
+    if (path === "/slot/control/policy") return handleSlotPolicy(r, env);
+    if (path === "/slot/control/index-requests")
+      return handleSlotIndexRequests(r, env);
+    return new Response("", { status: 404 });
+  },
+});
+chmodSync(socket, 0o660);
+async function scopeFor(did: string, inbound: boolean, signal: AbortSignal) {
+  const metrics = await (
+    await fetch("http://127.0.0.1:17302/metrics", { signal })
+  ).text();
+  if (
+    !/^marco_ready 1$/m.test(metrics) ||
+    !/^marco_ingest_connected\{source="jetstreamv2:stream\.waow\.tech"\} 1$/m.test(
+      metrics,
+    )
+  )
+    throw Error("not ready");
+  const lag = metrics.match(
+    /^marco_ingest_behind_microseconds\{[^}]*\} (\S+)$/m,
+  );
+  if (!lag || !(Number(lag[1]) < 120000000)) throw Error("stale");
+  const ids = new Set<string>();
+  let cursor;
+  for (let i = 0; i < 400; i++) {
+    const args = inbound ? { subject: did } : { actor: did, distinct: true };
+    const res = await fetch(
+      graph + "/marco.v1.Graph/List" + (inbound ? "In" : "Out"),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...args, rel: "follow", limit: 1000, cursor }),
+        signal,
+      },
+    );
+    if (!res.ok) throw Error("graph");
+    const data = await res.json();
+    for (const id of inbound
+      ? (data.actors ?? [])
+      : (data.edges ?? []).map((e) => e.subject)) {
+      if (typeof id !== "string" || !/^did:[^\s]{1,2048}$/.test(id))
+        throw Error("id");
+      ids.add(id);
+    }
+    if (!data.cursor) return [...ids];
+    if (cursor === data.cursor) throw Error("cursor");
+    cursor = data.cursor;
+  }
+  throw Error("too large");
+}
+const fail = (error: string, status = 503) =>
+  Response.json({ error }, { status });
+const json = async (url: string) => {
+  const r = await fetch(url, { signal: AbortSignal.timeout(3000) });
+  if (!r.ok) throw Error("health");
+  return r.json();
+};
+let checked = 0,
+  details: any = {};
+async function poll() {
+  const [s, index, policy, meta, graphLag] = await Promise.all([
+    json("http://127.0.0.1:18882/health"),
+    json(base + "/health"),
+    controlMeta(controlDb(env)),
+    json(base + "/index/status"),
+    fetch("http://127.0.0.1:17302/metrics", {
+      signal: AbortSignal.timeout(1500),
+    })
+      .then((r) => r.text())
+      .then((m) => {
+        if (
+          !/^marco_ready 1$/m.test(m) ||
+          !/^marco_ingest_connected\{source="jetstreamv2:stream\.waow\.tech"\} 1$/m.test(
+            m,
+          )
+        )
+          return null;
+        const lag =
+          Number(
+            m.match(/^marco_ingest_behind_microseconds\{[^}]*\} (\S+)$/m)?.[1],
+          ) / 1e6;
+        return Number.isFinite(lag) ? lag : null;
+      })
+      .catch(() => null),
+  ]);
+  const now = Math.floor(Date.now() / 1000);
+  details = assess(s, index, policy, meta, graphLag, now);
+  checked = Date.now();
+}
+const tick = () =>
+  poll().catch(() => {
+    checked = 0;
+  });
+await tick();
+setInterval(tick, 5000);
+const ready = () => checked > Date.now() - 15000 && details.ok;
+async function refresh() {
+  if (!ready()) return;
+  await recordSnapshot(env);
+  await recordExclusions(env.KV, env);
+  await materializeStats(statsDb(env), env);
+}
+let last = 0;
+setInterval(async () => {
+  if (!ready() || Date.now() - last < 300000) return;
+  last = Date.now();
+  try {
+    await refresh();
+  } catch (e) {
+    last = 0;
+    console.error("refresh", e.message);
+  }
+}, 15000);
+setInterval(() => {
+  if (ready()) ctx.waitUntil(worker.scheduled({ cron: "0 * * * *" }, env, ctx));
+}, 3600000);
+const searchPaths = [
+  "/xrpc/tech.waow.typeahead.searchActors",
+  "/xrpc/app.bsky.actor.searchActorsTypeahead",
+];
+const paths = [
+  ...searchPaths,
+  "/xrpc/app.bsky.actor.getProfile",
+  "/xrpc/app.bsky.actor.getProfiles",
+];
+const allowed = new Set([
+  "/",
+  "/stats",
+  "/apple-touch-icon.png",
+  "/favicon.ico",
+  "/og-image",
+  "/og-image/first",
+  "/eval",
+  "/eval/data.json",
+  "/docs",
+  "/architecture",
+  "/llms.txt",
+  "/site.webmanifest",
+  "/favicon.svg",
+  "/health/freshness",
+  "/health/control",
+  "/health/search",
+  "/first",
+  "/request-indexing",
+  "/reputation",
+  "/debug/reputation",
+  "/wrapped",
+  "/robots.txt",
+  ...paths,
+]);
+const pricey = limiter(20),
+  limiterWrite = limiter(5),
+  all = limiter(300);
+let active = 0,
+  scoped = 0;
+async function run(r: Request) {
+  const u = new URL(r.url),
+    path = u.pathname,
+    p = u.searchParams;
+  if (r.headers.get("host") !== host) return fail("NotFound", 404);
+  if (r.headers.get("x-forwarded-proto") === "http")
+    return new Response(null, {
+      status: 308,
+      headers: { Location: site.origin + path + u.search },
+    });
+  if (!allowed.has(path) && !path.startsWith("/first/"))
+    return fail("NotFound", 404);
+  if (u.search.length > 4096 || p.has("shadow_scope"))
+    return fail("InvalidRequest", 400);
+  if (r.method === "OPTIONS") return new Response(null, { status: 204 });
+  if (
+    !["HEAD", "GET"].includes(r.method) &&
+    !(path === "/request-indexing" && r.method === "POST")
+  )
+    return fail("MethodNotAllowed", 405);
+  const ip = r.headers.get("cf-connecting-ip") || "local";
+  if (!(await all.limit({ key: ip })).success || active > 60)
+    return fail("RateLimitExceeded", 429);
+  if (
+    (path.startsWith("/og-image") ||
+      path === "/first" ||
+      path === "/stats" ||
+      path.includes("icon")) &&
+    !(await pricey.limit({ key: ip })).success
+  )
+    return fail("RateLimitExceeded", 429);
+  if (
+    r.method === "POST" &&
+    (!(await limiterWrite.limit({ key: ip })).success ||
+      (r.headers.get("origin") && r.headers.get("origin") !== site.origin))
+  )
+    return fail("RateLimitExceeded", 429);
+  if (path === "/health/freshness") {
+    if (!ready())
+      return Response.json(
+        { ...details, ok: false, stale: true },
+        { status: 503, headers: { "X-Freshness": "stale" } },
+      );
+    const res = await worker.fetch(r, env, ctx);
+    const f = await res.json();
+    const good = f.ok && !f.stale && f.probe_ok === true && details.graph_ready;
+    return Response.json(
+      { ...details, ...f, ok: good, stale: !good },
+      {
+        status: good ? 200 : 503,
+        headers: { "X-Freshness": good ? "fresh" : "stale" },
+      },
+    );
+  }
+  if (
+    !ready() &&
+    (paths.includes(path) ||
+      path.startsWith("/first") ||
+      path === "/request-indexing" ||
+      path === "/debug/reputation" ||
+      path === "/og-image/first")
+  )
+    return fail("StaleSlot");
+  const keys = ["followersOf", "followingOf"];
+  const scopes = keys.flatMap((k) => p.getAll(k));
+  active++;
+  try {
+    if (scopes.length && path !== "/") {
+      if (!details.graph_ready) return fail("StaleGraph");
+      if (
+        !searchPaths.includes(path) ||
+        scopes.length !== 1 ||
+        !scopes[0] ||
+        scopes[0].length > 512
+      )
+        return fail("InvalidScope", 400);
+      if (scoped >= 3) return fail("GraphBusy");
+      scoped++;
+      const key = crypto.randomUUID().replaceAll("-", ""),
+        file = dir + "/scope/" + key;
+      try {
+        const [target] = await slotProfiles(env, [scopes[0].replace(/^@/, "")]);
+        if (!target) return fail("ScopeActorNotFound", 404);
+        const ids = await scopeFor(
+          target.did,
+          p.has("followersOf"),
+          AbortSignal.timeout(4500),
+        );
+        if (!ready() || !details.graph_ready) return fail("StaleSlot");
+        await Bun.write(file, ids.join("\n"), { mode: 0o640 });
+        const backend = {
+          fetch: (url: string, init: RequestInit) =>
+            fetch(url + "&shadow_scope=" + key, init),
+        };
+        const response = await worker.fetch(
+          r,
+          { ...env, SEARCH_BACKEND: backend },
+          ctx,
+        );
+        if (response.ok) {
+          const allowed = new Set(ids);
+          const data = await response.clone().json();
+          if (data.actors.some((a) => !allowed.has(a.did)))
+            return fail("ScopeMismatch");
+        }
+        return response;
+      } finally {
+        scoped--;
+        try {
+          unlinkSync(file);
+        } catch {}
+      }
+    }
+    const response = await worker.fetch(r, env, ctx);
+    if (path === "/" && r.method === "GET")
+      return new Response(html, {
+        headers: { "content-type": "text/html;charset=UTF-8" },
+      });
+    if (
+      response.ok &&
+      response.headers.get("content-type")?.match(/text\/(html|plain)/)
+    ) {
+      let text = (await response.text()).replaceAll(
+        "https://typeahead.waow.tech",
+        site.origin,
+      );
+      if (path === "/stats")
+        text = text.replace(
+          " stats</h1>",
+          " stats</h1><p>This instance · local traffic only</p>",
+        );
+      return new Response(text, {
+        headers: { "content-type": response.headers.get("content-type")! },
+      });
+    }
+    return response;
+  } finally {
+    active--;
+  }
+}
+const headers = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
+  "Access-Control-Allow-Headers":
+    "Authorization, Content-Type, X-Client, Atproto-Proxy",
+  "Access-Control-Expose-Headers": "Server-Timing",
+  "Cache-Control": "private, no-store",
+  "Referrer-Policy": "same-origin",
+  "X-Robots-Tag": "noindex, nofollow",
+  "X-Content-Type-Options": "nosniff",
+  "Strict-Transport-Security": "max-age=3600",
+  "Content-Security-Policy":
+    "default-src 'none'; img-src https: data:; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+};
+Bun.serve({
+  hostname: "127.0.0.1",
+  port: Number(process.env.PUBLIC_PORT || 18690),
+  maxRequestBodySize: 16384,
+  idleTimeout: 30,
+  async fetch(r) {
+    const result = await run(r).catch((e) => {
+      console.error("handler", e.message);
+      return fail("Unavailable");
+    });
+    for (const [k, v] of Object.entries(headers)) result.headers.set(k, v);
+    return result;
+  },
+});

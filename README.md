@@ -40,6 +40,8 @@ just check           # check types, lint, tests and deployment builds
 
 [docs/](docs/) explains how the system works and how to operate it.
 
+The [single-host preview](deploy/preview/) runs the API with its own control and statistics databases. It is an experiment outside the production route.
+
 ## license
 
 [MIT](LICENSE)

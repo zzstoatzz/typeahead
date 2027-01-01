@@ -1,0 +1,80 @@
+--- a/services/tantivy/src/engine.rs
++++ b/services/tantivy/src/engine.rs
+@@ -920,10 +920,23 @@
+         boost: Option<f32>,
+         deadline: Option<Instant>,
+     ) -> Result<SearchResult> {
++        self.scoped_until(q,limit,pds,preference,pds_first,boost,deadline,None)
++    }
++    pub fn scoped_until(
++        &self,
++        q: &str,
++        limit: usize,
++        pds: Option<&str>,
++        preference: Option<&str>,
++        pds_first: bool,
++        boost: Option<f32>,
++        deadline: Option<Instant>,
++        members: Option<&[String]>,
++    ) -> Result<SearchResult> {
+         // A relaxed key can visit more candidates than the range it stands
+         // for; when that runs out of budget the ranges answer instead.
+-        match self.search_with(q, limit, pds, preference, pds_first, boost, Some(self.relax_after_terms), deadline) {
+-            Err(Error::Budget) => self.search_with(q, limit, pds, preference, pds_first, boost, None, deadline),
++        match self.search_with(q, limit, pds, preference, pds_first, boost, Some(self.relax_after_terms), deadline, members) {
++            Err(Error::Budget) => self.search_with(q, limit, pds, preference, pds_first, boost, None, deadline, members),
+             result => result,
+         }
+     }
+@@ -938,6 +951,7 @@
+         boost: Option<f32>,
+         relax_after: Option<usize>,
+         deadline: Option<Instant>,
++        members: Option<&[String]>,
+     ) -> Result<SearchResult> {
+         let generation = self.snapshot();
+         if !self.generation_ready(&generation) {
+@@ -1041,6 +1055,11 @@
+                         generation.policy.is_some(),
+                         relax_after,
+                     )?;
++                    let query = match members {
++                        None => query,
++                        Some([]) => Box::new(EmptyQuery) as Box<dyn Query>,
++                        Some(dids) => all(vec![query,Box::new(TermSetQuery::new(dids.iter().map(|d| Term::from_field_text(self.fields.did,d))))]),
++                    };
+                     let weight =
+                         query.weight(EnableScoring::disabled_from_searcher(&generation.searcher))?;
+                     let hydrating = generation.policy.is_some()
+--- a/services/tantivy/src/server.rs
++++ b/services/tantivy/src/server.rs
+@@ -277,16 +277,27 @@
+     let engine = app.engine.clone();
+     let debug_q = q.clone();
+     let start = Instant::now();
++    let scope = values.get("shadow_scope").cloned();
+     let job = tokio::task::spawn_blocking(move || {
+         let _permit = permit;
+-        engine.search_until(
++        let members = match scope {
++            None => None,
++            Some(key) => {
++                if key.len()!=32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
++                    return Err(Error::Invalid("invalid scope".into()));
++                }
++                let body = std::fs::read_to_string(format!("/run/ta66/{key}")).map_err(|_| Error::Storage("missing scope".into()))?;
++                Some(body.lines().map(str::to_owned).collect::<Vec<_>>())
++            }
++        };
++        engine.scoped_until(
+             &q,
+             limit,
+             pds.as_deref(),
+             preferred.as_deref(),
+             pds_first,
+             boost,
+-            Some(deadline),
++            Some(deadline), members.as_deref(),
+         )
+     });
+     let result = match tokio::time::timeout_at((deadline + DEADLINE_GRACE).into(), job).await {

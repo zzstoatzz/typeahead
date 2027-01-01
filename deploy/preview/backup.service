@@ -1,0 +1,11 @@
+[Unit]
+Description=Check and rotate preview control and statistics backups
+[Service]
+Type=oneshot
+User=ta66web
+ExecStart=/usr/bin/python3 /opt/ta66-live/backup.py
+NoNewPrivileges=true
+PrivateNetwork=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/ta66web

@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+cd /app
+/app/bun control.ts &
+pid=$!
+/app/supervise &
+sup=$!
+stop(){ kill -TERM "$sup" "$pid" 2>/dev/null || true; wait "$sup" || true; }
+trap 'stop; exit 0' TERM INT
+wait -n || true
+stop
+exit 1
