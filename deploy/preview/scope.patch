@@ -1,6 +1,58 @@
 --- a/services/tantivy/src/engine.rs
 +++ b/services/tantivy/src/engine.rs
-@@ -920,10 +920,24 @@
+@@ -226,6 +226,8 @@
+     /// per segment when a generation is built, never per query. `None` is a
+     /// segment without the column, which a query reports as it always has.
+     ranks: Vec<Option<StrColumn>>,
++    // Immutable, in segment order. Four bytes per document. No graph data.
++    fingerprints: Vec<Arc<[u32]>>,
+ }
+ impl Generation {
+     /// A segment's files never change, so a column the previous generation
+@@ -237,6 +239,7 @@
+         policy_sha256: Option<String>,
+         previous: Option<&Generation>,
+     ) -> Result<Self> {
++        let mut fingerprints = Vec::new();
+         let mut ranks = Vec::with_capacity(searcher.segment_readers().len());
+         for segment in searcher.segment_readers() {
+             let shared = previous.and_then(|old| {
+@@ -244,12 +247,21 @@
+                     .segment_readers()
+                     .iter()
+                     .position(|reader| reader.segment_id() == segment.segment_id())
+-                    .map(|ordinal| old.ranks[ordinal].clone())
++                    .map(|ordinal| (old.ranks[ordinal].clone(), old.fingerprints[ordinal].clone()))
+             });
+-            ranks.push(match shared {
+-                Some(column) => column,
+-                None => segment.fast_fields().str("rank")?,
+-            });
++            let (rank, hashes) = match shared {
++                Some(pair) => pair,
++                None => {
++                    let column = segment.fast_fields().str("rank")?;
++                    let hashes = match &column {
++                        Some(rank) => rank_merge::fingerprints(rank, segment.max_doc())?,
++                        None => Arc::from([]),
++                    };
++                    (column, hashes)
++                }
++            };
++            ranks.push(rank);
++            fingerprints.push(hashes);
+         }
+         Ok(Self {
+             searcher,
+@@ -257,6 +269,7 @@
+             policy,
+             policy_sha256,
+             ranks,
++            fingerprints,
+         })
+     }
+     fn load(searcher: Searcher, metadata: Metadata) -> Result<Self> {
+@@ -920,10 +933,24 @@
          boost: Option<f32>,
          deadline: Option<Instant>,
      ) -> Result<SearchResult> {
@@ -27,7 +79,7 @@
              result => result,
          }
      }
-@@ -938,6 +952,8 @@
+@@ -938,6 +965,8 @@
          boost: Option<f32>,
          relax_after: Option<usize>,
          deadline: Option<Instant>,
@@ -36,7 +88,7 @@
      ) -> Result<SearchResult> {
          let generation = self.snapshot();
          if !self.generation_ready(&generation) {
-@@ -984,6 +1000,24 @@
+@@ -984,6 +1013,23 @@
                  segments: generation.searcher.segment_readers().len(),
              });
          }
@@ -45,10 +97,9 @@
 +        }
 +        // Use the DID already in every rank key. Building a TermSetQuery for
 +        // every pass walks the DID dictionaries even for very narrow queries.
-+        // Small scopes can exhaust a broad prefix before finding even one
-+        // eligible actor. Keep the inverted index intersection for those.
-+        let scope = members.filter(|ids| ids.len() > 1024)
++        let scope = members.filter(|_| matches!(self.retrieval, RetrievalStrategy::GlobalMerge))
 +            .map(|ids| ids.iter().map(String::as_str).collect::<HashSet<_>>());
++        let filter = scope.as_ref().map(|ids| rank_merge::Filter::new(&generation.fingerprints, ids));
 +        let in_scope = |key: &str| -> Result<bool> {
 +            let Some(ids) = &scope else { return Ok(true) };
 +            if deadline.is_some_and(|end| Instant::now() >= end) {
@@ -61,7 +112,7 @@
          let mut budget = Budget {
              remaining: self.max_candidates,
              visited: 0,
-@@ -1041,6 +1075,16 @@
+@@ -1041,6 +1087,16 @@
                          generation.policy.is_some(),
                          relax_after,
                      )?;
@@ -78,25 +129,12 @@
                      let weight =
                          query.weight(EnableScoring::disabled_from_searcher(&generation.searcher))?;
                      let hydrating = generation.policy.is_some()
-@@ -1125,11 +1169,16 @@
-                                 let mut accepted = 0;
-                                 while scorer.doc() != TERMINATED && accepted < limit {
-                                     let doc = scorer.doc();
--                                    budget.visit()?;
-+                                    if scope.is_none() { budget.visit()?; }
-                                     segments_visited.insert(ordinal);
-                                     if !segment.is_deleted(doc) {
-                                         let key = rank_merge::rank_key(rank, doc)?;
-                                         rank_head_reads += 1;
-+                                        if !in_scope(&key)? {
-+                                            scorer.advance();
-+                                            continue;
-+                                        }
-+                                        if scope.is_some() { budget.visit()?; }
-                                         if consider(key, DocAddress::new(ordinal as u32, doc))? {
-                                             accepted += 1;
-                                         }
-@@ -1144,15 +1193,38 @@
+@@ -1140,18 +1196,41 @@
+                         }
+                         RetrievalStrategy::GlobalMerge => {
+                             let mut merge =
+-                                rank_merge::RankMerge::new(&generation.searcher, &generation.ranks, weight.as_ref(), deadline)?;
++                                rank_merge::RankMerge::new(&generation.searcher, &generation.ranks, weight.as_ref(), deadline, filter.as_ref())?;
                              scorers_opened += generation.searcher.segment_readers().len();
                              let mut accepted = 0;
                              let mut ahead = std::collections::VecDeque::new();
@@ -128,7 +166,7 @@
 +                                            for (entry, flag) in batch.into_iter().zip(flags) {
 +                                                if flag == 1 { matches.push_back(entry); }
 +                                            }
-                                         }
++                                        }
 +                                        ahead.extend(matches.drain(..needed.min(matches.len())));
 +                                    } else {
 +                                        while ahead.len() < needed {
@@ -137,11 +175,10 @@
 +                                                Some(_) => continue,
 +                                                None => break,
 +                                            }
-+                                        }
+                                         }
                                      }
                                      if hydrating {
-                                         let wanted = ahead
-@@ -1235,6 +1307,37 @@
+@@ -1235,6 +1314,37 @@
  /// its handle. Larger values buried the answer for longer queries
  /// (docs/investigations/2026-11-22-handle-prefix-ranking.md).
  const HANDLE_PREFIX_BONUS: f32 = 50.0;
@@ -224,6 +261,99 @@
          )
      });
      let result = match tokio::time::timeout_at((deadline + DEADLINE_GRACE).into(), job).await {
+--- a/services/tantivy/src/engine/rank_merge.rs
++++ b/services/tantivy/src/engine/rank_merge.rs
+@@ -16,6 +16,56 @@
+     Ok(value)
+ }
+
++use std::{collections::HashSet, hash::{DefaultHasher, Hasher}, sync::Arc};
++
++fn fingerprint(did: &[u8]) -> u32 {
++    let mut hash = DefaultHasher::new();
++    hash.write(did);
++    hash.finish() as u32
++}
++
++pub(super) fn fingerprints(rank: &StrColumn, docs: u32) -> Result<Arc<[u32]>> {
++    // Source enumeration also opens DID-only indexes. Leave those unfiltered
++    // so only a query that actually requests a missing rank reports an error.
++    if rank.num_terms() == 0 { return Ok(Arc::from([])); }
++    let mut stream = rank.dictionary().stream()?;
++    let mut terms = Vec::with_capacity(rank.num_terms());
++    while stream.advance() {
++        let did = stream.key().splitn(2, |&c| c == b'|').nth(1)
++            .ok_or_else(|| Error::Storage("invalid rank encoding".into()))?;
++        terms.push(fingerprint(did));
++    }
++    let mut hashes = Vec::with_capacity(docs as usize);
++    for doc in 0..docs {
++        let hash = rank.term_ords(doc).next().and_then(|i| terms.get(i as usize))
++            .ok_or_else(|| Error::Storage("rank value missing".into()))?;
++        hashes.push(*hash);
++    }
++    Ok(hashes.into())
++}
++
++// A collision can only cause an extra rank read. The merge consumer still
++// verifies the full DID before counting, hydrating or returning a candidate.
++pub(super) struct Filter<'a> {
++    hashes: &'a [Arc<[u32]>],
++    bits: Vec<u64>,
++}
++impl<'a> Filter<'a> {
++    pub(super) fn new(hashes: &'a [Arc<[u32]>], ids: &HashSet<&str>) -> Self {
++        let mut bits = vec![0u64; 1 << 15];
++        for id in ids {
++            let h = fingerprint(id.as_bytes()) as usize;
++            bits[(h >> 6) & 32767] |= 1 << (h & 63);
++        }
++        Self { hashes, bits }
++    }
++    fn possible(&self, ordinal: usize, doc: u32) -> bool {
++        let Some(&hash) = self.hashes[ordinal].get(doc as usize) else { return true };
++        let h = hash as usize;
++        self.bits[(h >> 6) & 32767] & (1 << (h & 63)) != 0
++    }
++}
++
+ /// Deleted documents passed between two looks at the clock.
+ const DEADLINE_STRIDE: usize = 1024;
+
+@@ -28,6 +78,7 @@
+     heads: BinaryHeap<Reverse<(String, usize, u32)>>,
+     advance: Option<usize>,
+     pub head_reads: usize,
++    filter: Option<&'a Filter<'a>>,
+ }
+ impl<'a> RankMerge<'a> {
+     /// `ranks` holds each segment's rank column in `segment_readers()` order.
+@@ -36,6 +87,7 @@
+         ranks: &'a [Option<StrColumn>],
+         weight: &dyn Weight,
+         deadline: Option<Instant>,
++        filter: Option<&'a Filter<'a>>,
+     ) -> Result<Self> {
+         let mut merge = Self {
+             segments: searcher.segment_readers(),
+@@ -45,6 +97,7 @@
+             heads: BinaryHeap::new(),
+             advance: None,
+             head_reads: 0,
++            filter,
+         };
+         for (ordinal, segment) in merge.segments.iter().enumerate() {
+             merge.streams.push(weight.scorer(segment, 1.0)?);
+@@ -62,7 +115,8 @@
+             .ok_or_else(|| Error::Storage("rank column missing".into()))?;
+         let scorer = &mut self.streams[ordinal];
+         let mut passed = 0;
+-        while scorer.doc() != TERMINATED && self.segments[ordinal].is_deleted(scorer.doc()) {
++        while scorer.doc() != TERMINATED && (self.segments[ordinal].is_deleted(scorer.doc())
++            || self.filter.is_some_and(|f| !f.possible(ordinal, scorer.doc()))) {
+             scorer.advance();
+             passed += 1;
+             if passed % DEADLINE_STRIDE == 0 && self.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
 --- a/services/tantivy/src/engine/rank_merge_tests.rs
 +++ b/services/tantivy/src/engine/rank_merge_tests.rs
 @@ -205,6 +205,6 @@

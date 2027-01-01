@@ -15,8 +15,11 @@ Global requests use the existing Worker handlers directly. Add exactly one of
 `followingOf` and `followersOf` to either search endpoint with a handle or DID.
 The gateway resolves the account locally and checks Marco readiness and
 counts. Below 20,000 follows it reads up to 400 pages into a request-local
-file. The index intersects DID postings up to 1,024 members and checks a hash
-set during rank merge above that. For larger counts (20,000 and up), the
+file. During global merge the index uses a 256 KiB bitmap per query to skip
+documents whose DID cannot match. Each segment supplies a four-byte fingerprint
+per document, built from its rank column and shared across generations until
+the segment changes. A positive bit always requires an exact DID comparison
+before hydration. No stored index format changes. For 20,000 and up, the
 gateway creates a request-local Unix socket in the same directory. The index
 asks it about up to 512 ranked candidates at a time before loading profiles.
 Only Marco Filter drops matching the requested follow direction qualify.
@@ -72,9 +75,9 @@ queries.
 ### Follow search and US latency, 2027-01-01 UTC
 
 Run `python3 scope-test.py` in the install directory as the gateway user on
-the isolated host. It puts the 41st global hit for `alex` in groups on both
-sides of the threshold and verifies the first scoped hit. It also checks
-empty groups and subsequent global results. Run outside a ranking refresh.
+the isolated host. It puts the 41st global hit for `alex` in groups at several
+sizes and verifies the first scoped hit. It also checks
+empty groups, sparse misses and subsequent global results. Run outside a ranking refresh.
 
 A fixed 14.99M-profile restore tested four queries across eight scopes
 (including global). The prior engine completed 25 of 32. The new one matched
@@ -90,6 +93,15 @@ matches each with a median 92 ms gateway time and 258 ms client time. A
 separate 913-member following test timed out for `as` on both implementations.
 The socket also timed out for `alex` in this small set where the file path
 succeeded. The preview uses files for that size.
+
+After adding the segment fingerprints, the same 913-member case returned
+seven results on all five public `as` probes. In an isolated 14.99M-profile
+restore, 12 queries across nine group sizes (0 to 19,999, padded with
+synthetic nonmembers above 913) completed 108/108 compared with 100/108
+before. The 100 shared results matched in DID order. Median index time for
+the 913-member group fell from 97 to 10 ms. The new trial started with the
+copied index's page cache evicted. Readiness took 25 seconds on two CPUs.
+Allow time and memory for rebuilding the table on restart and segment merges.
 
 The gateway adds a Server-Timing entry with total handler duration in ms
 and receipt time in Unix milliseconds as the description. Compare changes
