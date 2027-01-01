@@ -17,7 +17,7 @@ const ICONS = {
 };
 
 type Art = { logo: keyof typeof LOGOS } | { icon: keyof typeof ICONS };
-type Part = {
+export type Part = {
   id: string;
   /** which platform's color it takes */
   group: "app" | "cf" | "fly" | "net";
@@ -36,7 +36,7 @@ type Part = {
   paths: string[];
 };
 type Slot = "A" | "B";
-type Step = { words: string; lit: string[]; paths: string[]; serving?: Slot; standby?: string };
+export type Step = { words: string; lit: string[]; paths: string[]; serving?: Slot; standby?: string };
 
 const SOURCES = { relay: 47, plc: 129, bluesky: 211, labeler: 293 };
 const FEEDS = Object.keys(SOURCES);
@@ -125,7 +125,7 @@ const STORIES: { name: string; steps: Step[] }[] = [
 
 const glyph = (icon: keyof typeof ICONS) => `<g class="icon">${ICONS[icon]}</g>`;
 
-function node({ id, group, art, at: [x, y, w, h], name, sub, slot }: Part): string {
+export function node({ id, group, art, at: [x, y, w, h], name, sub, slot }: Part): string {
   const tile = w < 90, size = tile ? 20 : 22, middle = y + h / 2;
   const [left, top] = tile ? [x + w / 2 - 10, y + 6] : [x + 9, middle - size / 2];
   const picture = "logo" in art
@@ -168,14 +168,26 @@ function stepPanel(steps: Step[], at: number): string {
 const START = `<p class="say">${OVERVIEW}</p><div class="steps"><button type="button" class="go" data-do="next">follow a search</button></div>`;
 
 /** Everything the script shows is rendered here; it only picks what to show. */
-const DATA = JSON.stringify({
-  ask: ASK,
-  start: START,
-  parts: Object.fromEntries(PARTS.map((part) => [part.id, { group: part.group, near: part.near, paths: part.paths, html: card(part) }])),
-  stories: STORIES.map(({ steps }) => steps.map(({ lit, paths, serving = "A", standby = "standby" }, at) => ({ lit, paths, serving, standby, html: stepPanel(steps, at) }))),
-}).replace(/</g, "\\u003c");
+export function renderDiagram(parts: Part[], stories: typeof STORIES, map: string, description: string, slots = false): string {
+  const DATA = JSON.stringify({
+    ask: ASK,
+    start: START,
+    parts: Object.fromEntries(parts.map((part) => [part.id, { group: part.group, near: part.near, paths: part.paths, html: card(part) }])),
+    stories: stories.map(({ steps }) => steps.map(({ lit, paths, serving = "A", standby = "standby" }, at) => ({ lit, paths, serving, standby, html: stepPanel(steps, at) }))),
+  }).replace(/</g, "\\u003c");
 
-const SCRIPT = `
+  const linkSlot = `          // the Worker talks to the search engine of the serving slot only
+          var live = 'engine' + now.serving, link = picked === 'worker' ? live : picked === live ? 'worker' : null;
+          if (link) { lit = lit.concat(link); paths = paths.concat(DATA.ask[now.serving]); }
+`;
+  const labelSlots = `        ['A', 'B'].forEach(function(slot) {
+          var label = document.getElementById('slot' + slot), serves = slot === now.serving;
+          label.textContent = 'slot ' + slot + ': ' + (serves ? 'serving' : now.standby);
+          label.classList.toggle('serving', serves);
+        });
+        map.querySelector('[data-id="route"] .sub').textContent = 'R2, says slot ' + now.serving;
+`;
+  const SCRIPT = `
     (function() {
       var DATA = ${DATA};
       var map = document.getElementById('map'), box = document.getElementById('box'), flows = document.getElementById('flows');
@@ -186,10 +198,7 @@ const SCRIPT = `
         var part = picked && DATA.parts[picked], lit = now.lit, paths = now.paths;
         if (part) {
           lit = [picked].concat(part.near); paths = part.paths;
-          // the Worker talks to the search engine of the serving slot only
-          var live = 'engine' + now.serving, link = picked === 'worker' ? live : picked === live ? 'worker' : null;
-          if (link) { lit = lit.concat(link); paths = paths.concat(DATA.ask[now.serving]); }
-        }
+${slots ? linkSlot : ""}        }
         tabs.forEach(function(tab) { tab.setAttribute('aria-pressed', String(Number(tab.dataset.story) === story && story !== null)); });
         map.classList.toggle('quiet', lit.length > 0);
         nodes.forEach(function(node) {
@@ -199,13 +208,7 @@ const SCRIPT = `
         flows.setAttribute('class', part ? part.group : '');
         flows.style.setProperty('--f', part ? 'var(--c)' : 'var(--accent)');
         flows.innerHTML = paths.map(function(d) { return '<path class="flow" d="' + d + '"/><path class="beads" d="' + d + '"/>'; }).join('');
-        ['A', 'B'].forEach(function(slot) {
-          var label = document.getElementById('slot' + slot), serves = slot === now.serving;
-          label.textContent = 'slot ' + slot + ': ' + (serves ? 'serving' : now.standby);
-          label.classList.toggle('serving', serves);
-        });
-        map.querySelector('[data-id="route"] .sub').textContent = 'R2, says slot ' + now.serving;
-        box.className = part ? 'box part ' + part.group : 'box';
+${slots ? labelSlots : ""}        box.className = part ? 'box part ' + part.group : 'box';
         box.innerHTML = part ? part.html : now.html;
         reveal(picked ? [picked] : lit);
       }
@@ -241,13 +244,13 @@ const SCRIPT = `
       map.addEventListener('keydown', function(event) { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); pick(event); } });
     })();`;
 
-export function architecturePage(): string {
+
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  ${ogTags({ title: "typeahead — architecture", description: "An interactive map of how typeahead works: follow a search, a new account or an upgrade, or tap any part.", path: "/architecture" })}
+  ${ogTags({ title: "typeahead — architecture", description, path: "/architecture" })}
   ${FAVICON}
   ${THEME_HEAD}
   <style>${THEME_CSS}
@@ -311,8 +314,8 @@ export function architecturePage(): string {
       <h1><a href="/" class="wordmark">typeahead</a> / architecture</h1>
       <button class="theme-btn" id="theme-toggle" data-compact type="button" aria-label="Theme: system. Switch to dark.">◐</button>
     </header>
-    <div class="range-btns" role="group" aria-label="Follow">${STORIES.map(({ name }, index) => `<button type="button" data-story="${index}" aria-pressed="false">${name}</button>`).join("")}</div>
-    ${MAP}
+    <div class="range-btns" role="group" aria-label="Follow">${stories.map(({ name }, index) => `<button type="button" data-story="${index}" aria-pressed="false">${name}</button>`).join("")}</div>
+    ${map}
     <div class="panel"><div class="box" id="box" aria-live="polite">${START}</div></div>
     <footer><a href="/">home</a><a href="/stats">stats</a><a href="/docs">docs</a><a href="https://tangled.org/zzstoatzz.io/typeahead">source</a></footer>
   </main>
@@ -320,4 +323,11 @@ export function architecturePage(): string {
   </script>
 </body>
 </html>`;
+}
+
+
+const page = renderDiagram(PARTS, STORIES, MAP, "An interactive map of how typeahead works: follow a search, a new account or an upgrade, or tap any part.", true);
+
+export function architecturePage(): string {
+  return page;
 }

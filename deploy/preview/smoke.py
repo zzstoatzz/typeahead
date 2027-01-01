@@ -16,6 +16,11 @@ def get(path, expected=200):
 
 assert json.loads(get("/health/freshness"))["ok"]
 assert origin.encode() in get("/sitemap.xml")
+for path in ["/docs", "/llms.txt"]:
+    page = get(path)
+    assert all(key in page for key in (b"followingOf", b"followersOf", b"uncached", origin.encode()))
+    assert b"edge-cached" not in page
+assert b"Marco" in get("/architecture")
 assert get("/wrapped/") == get("/wrapped")
 assert get("/wrapped/og.png").startswith(b"\x89PNG")
 identity = json.loads(Path(__file__).with_name("site.json").read_text())["identity"]

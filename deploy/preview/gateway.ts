@@ -1,3 +1,4 @@
+import { reference } from "./reference";
 import { paths, searchPaths, validSecret } from "./edge";
 import { admittedRead } from "./ingress";
 import { sourceIcon } from "./icon";
@@ -420,6 +421,13 @@ async function run(r: Request) {
           unlinkSync(file);
         } catch {}
       }
+    }
+    const page = r.method === "GET" ? reference.get(path) : undefined;
+    if (page) {
+      const type = path === "/llms.txt" ? "text/plain" : "text/html";
+      return new Response(page.replaceAll("https://typeahead.waow.tech", site.origin), {
+        headers: { "content-type": type + ";charset=UTF-8" },
+      });
     }
     const response = await worker.fetch(r, admission ? { ...env, ...admission.permit } : env, ctx);
     if (path === "/" && r.method === "GET")
