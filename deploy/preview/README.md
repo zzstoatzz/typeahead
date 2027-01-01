@@ -48,9 +48,41 @@ the gateway and restart both when upgrading from the file-only version.
 
 1. On a clean checkout with dependencies installed, run `bash deploy/preview/package.sh`. Copy the contents of `dist` and a Linux Bun executable to `/opt/ta66-live`. Use Bun 1.4.0. Check `git apply --check deploy/preview/scope.patch` in a disposable checkout and apply it there before building the slot binaries. Keep those binaries off production. The container needs bash 5.2, sed, nice, CA certificates and the slot's system libraries.
 2. On a private host with systemd and Docker, restore a matched store and index under `/root/live66slot/data/{store,tantivy}`. Match the persisted index source ID to the environment in `provision.sh`. Put the built binaries and the slot supervisor in `/root/live66slot/app`. Verify the source cursor is still available. Run Marco with its own persistent graph and live ingest on loopback ports 17300 and 17302.
-3. Seed `/root/live66slot/initial.json` once with a JSON array of three arrays. Supply control metadata including the policy_revision row, override rows (did, action, updated_at) and domain rows (domain, updated_at). No operator notes, tokens or request history are needed. The new control database creates a distinct generation. Subsequent edits are local. Reconcile policy before a migration.
-4. Run `bash /opt/ta66-live/provision.sh` once as root on this separate host. Set SLOT_IMAGE to the local image and run `bash /opt/ta66-live/slot.sh`. The store pulls policy via its private loopback proxy. Only the gateway holds the local admin credential. Admin CRUD for overrides and blocked domains requires a bearer token on `/var/lib/ta66web/admin.sock`. Never expose this socket or the store and index ports through a tunnel.
-5. Verify `/health/freshness` with the configured Host header on 127.0.0.1 port 18690. Run `bun integration.js` from the install directory against the isolated index. It creates temporary databases. After verifying catch-up, configure PUBLIC_PORT for the preview tunnel in gateway.env and restart ta66-live.service. Roll back by removing the preview ingress and restoring the prior preview service. No production route operation is involved.
+3. For a new seed only, populate `/root/live66slot/initial.json` once with a JSON array of three arrays. Supply control metadata including the policy_revision row, override rows (did, action, updated_at) and domain rows (domain, updated_at). No operator notes, tokens or request history are needed. The new control database creates a distinct generation. Subsequent edits are local. Reconcile policy before a migration.
+4. For a new seed run `bash /opt/ta66-live/provision.sh` once as root on this separate host. To recover an existing service instead, use the restore command below. Set SLOT_IMAGE to the local image and run `bash /opt/ta66-live/slot.sh`. The store pulls policy via its private loopback proxy. Only the gateway holds the local admin credential. Admin CRUD for overrides and blocked domains requires a bearer token on `/var/lib/ta66web/admin.sock`. Never expose this socket or the store and index ports through a tunnel.
+5. Verify `/health/freshness` with the configured Host header on 127.0.0.1 port 18688. Run `bun integration.js` from the install directory against the isolated index. It creates temporary databases. Keep the gateway and monitor on the same loopback port. Connect the preview tunnel only after verifying catch-up. Roll back by removing the preview ingress and restoring the prior preview service. No production route operation is involved.
+
+### Provision from a portable backup
+
+On a clean replacement follow steps 1 and 2 first. Skip the initial JSON
+seed. Run the following from the trusted receiver using a previously
+verified encrypted archive. Keep the decryption key on the receiver.
+Use a pinned destination with no running instance or ingress. Do not
+run this against an existing deployment.
+
+```bash
+set -euo pipefail
+age -d -i "$BACKUP_IDENTITY" "$ARCHIVE" |
+  ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes "$REPLACEMENT" \
+    'bash /opt/ta66-live/provision.sh --restore'
+```
+
+The installer refuses an existing state directory. It restores the two
+SQLite databases, rotates the control generation and creates fresh
+credentials. A partial install requires inspection before retrying.
+Resume step 4 at slot startup. Verify the actual data mount before
+recreating any container. The default is `/root/live66slot/data`.
+The existing lab host uses `SLOT_DIRECTORY=fresh` instead. Never run
+two writers on the same data.
+
+A January 1, 2027 network-isolated container booted the gateway and
+control proxy from a decrypted off-host backup. The gateway served stats
+and evaluation history and returned 503 for searches with no slot.
+The proxy replayed four requests for a stale generation and none for
+the new generation at the end of the queue. The backup retained policy
+revision 190 and 50,987 searches. Docker and systemd provisioning calls
+were stubbed and slot files were placeholders. This covered the gateway
+and control state only. Restore the actor store, index and graph separately.
 
 ## Operation and recovery
 

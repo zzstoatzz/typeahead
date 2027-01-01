@@ -20,6 +20,7 @@ import { recordSnapshot, recordExclusions } from "../../src/stats/corpus";
 import { endpointLabel, trafficDomain } from "../../src/stats/metrics";
 import { recordStats, statsDb } from "../../src/stats/stats-store";
 import { materializeStats } from "../../src/stats/enrichment";
+import { checkState } from "./state";
 import { database } from "./db";
 import site from "./site.json";
 import {
@@ -34,8 +35,7 @@ const dir = process.env.STATE || "/var/lib/ta66web",
   graph = "http://127.0.0.1:17300";
 const host = new URL(site.origin).hostname;
 const html = await Bun.file(import.meta.dir + "/index.html").text();
-if (existsSync(dir + "/initial.used") && !existsSync(dir + "/control.db"))
-  throw Error("restore the control database before restarting");
+checkState(dir);
 for (const file of readdirSync(dir + "/scope"))
   if (/^[0-9a-f]{32}$/.test(file)) unlinkSync(dir + "/scope/" + file);
 const stats = database(dir, "stats"),

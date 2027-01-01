@@ -5,17 +5,31 @@ set -euo pipefail
 cd /root/live66slot
 test -s data/store/manifest
 test -s data/tantivy/index/meta.json
-test -s initial.json
+# Restore the verified control and stats bundle before any service can start.
+state=/var/lib/ta66web
+test ! -e "$state" && test ! -L "$state" || exit 1
+case "${1:-}" in
+  --restore) test "$#" -eq 1 && test ! -t 0 || exit 1 ;;
+  "") test "$#" -eq 0 && test -s initial.json || exit 1 ;;
+  *) exit 2 ;;
+esac
 test -x app/typeahead-tantivy
 test -x app/typeahead-store
 test -x app/supervise
 test -x /opt/ta66-live/bun
 test ! -e gateway.env && test ! -e slot.env || exit 1
 umask 077
+if [[ ${1:-} == --restore ]]; then
+ python3 /opt/ta66-live/recovery.py --restore "$state"
+fi
 useradd --system --no-create-home --shell /usr/sbin/nologin ta66web
-install -d -o ta66web -g ta66web -m700 /var/lib/ta66web
+if [[ ${1:-} == --restore ]]; then
+ chown ta66web:ta66web "$state" "$state"/{control.db,stats.db,initial.used}
+else
+ install -d -o ta66web -g ta66web -m700 "$state"
+ install -m400 -o ta66web initial.json "$state/initial.json"
+fi
 install -d -o ta66web -g root -m2750 /var/lib/ta66web/{scope,control}
-install -m400 -o ta66web initial.json /var/lib/ta66web/initial.json
 install -m755 /opt/ta66-live/bun app/bun
 install -m755 /opt/ta66-live/run app/run
 install -m644 /opt/ta66-live/control.ts app/control.ts
@@ -23,6 +37,7 @@ control=$(openssl rand -hex 32)
 admin=$(openssl rand -hex 32)
 index=$(openssl rand -hex 32)
 cat >gateway.env <<ENV
+PUBLIC_PORT=18688
 SLOT_CONTROL_SECRET=$control
 ADMIN_SECRET=$admin
 ENV
