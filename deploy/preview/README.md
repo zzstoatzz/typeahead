@@ -221,6 +221,51 @@ This rehearsal did not recover from host loss. Keep an independently
 restorable copy outside the host and repeat the checks on a clean
 machine before relying on this procedure.
 
+### Copy a running Marco graph
+
+Run on a clean, approved replacement host in Helsinki with a pinned
+SSH host key for the existing builder. Keep the public route disabled.
+Install the preview package and pinned Marco image first. Use a private
+/data with room for the graph plus at least 15 GiB free after restore.
+There must be no existing /data/snap or competing writer. Do not route
+the graph through a workstation.
+
+```bash
+set -euo pipefail
+umask 077
+ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$SOURCE" \
+  'python3 /opt/ta66-live/graph_copy.py --capture /data/snap' |
+  python3 /opt/ta66-live/graph_copy.py --restore /data/snap
+chown -R 10001:10001 /data/snap
+bash /opt/ta66-live/graph.sh
+```
+
+Capture pins the manifest, directory, base shards, patches and a
+contiguous prefix of committed replay segments. It targets 120 MiB/s.
+Retry if a checkpoint races the initial pin. Budget one file descriptor
+per pinned file on both hosts. Watch free space on the source because
+retired files remain allocated until capture finishes.
+
+Restore checks filenames, sizes against available space, SHA-256 digests
+and the replay chain before renaming the staging directory. The stream
+contains private data and its own checksums. Use authenticated transport
+between trusted endpoints. For a read-only rehearsal, replace
+`--restore /data/snap` with `--verify` and skip chown and startup.
+That checks the stream without exercising storage or startup.
+
+The new graph resumes from the saved cursor. Confirm Stream can replay
+from there, wait for catch-up and verify membership in both directions.
+Restore the actor store, index, controls and stats separately and run
+the recovery checks above. A live copy requires a working source host.
+
+On January 1, 2027 the on-host capture and verification pipeline
+checked 9,476 files (41,516,011,768 bytes through segment 9,410)
+in 334 seconds during a 36 requests/s gateway test. Separately,
+a restored 103-file graph with 123,040 DIDs and 37 replay segments
+reached readiness in a network-isolated container. The full-size
+stream was verified without writing a second copy or crossing a
+network. Its transfer time to another host remains unmeasured.
+
 ### Portable control and statistics backup
 
 Run from the repo root with a pinned SSH host and a trusted age recipient.
