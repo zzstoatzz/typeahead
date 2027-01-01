@@ -1,3 +1,5 @@
+import { localSlot } from "./local-slot";
+import { slotActors } from "../../src/slot-read";
 import { serviceDid } from "./identity";
 import { followCheck } from "./membership";
 import { test, expect } from "bun:test";
@@ -117,4 +119,76 @@ test("service identity is bound to the configured canonical host only", () => {
   expect(serviceDid("https://" + identity.host, identity)).toBe(identity.did);
   expect(serviceDid("https://preview." + identity.host, identity)).toBeUndefined();
   expect(serviceDid("https://" + identity.host + ".example", identity)).toBeUndefined();
+});
+
+test("profile reads retry a busy slot once, and only while fresh", async () => {
+  let count = 0, healthy = true, recover = true;
+  let reason = "search admission exhausted";
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch() {
+      if (++count === 2 && recover) return Response.json({ actors: [] });
+      return Response.json({ error: reason }, { status: 503 });
+    },
+  });
+  try {
+    const origin = server.url.origin;
+    const backend = localSlot(origin, () => healthy);
+    const read = () => slotActors({ SEARCH_BACKEND_URL: origin, SEARCH_BACKEND: backend as any }, ["test.invalid"]);
+    expect(await read()).toEqual([]);
+    expect(count).toBe(2);
+    count = 0;
+    recover = false;
+    await expect(read()).rejects.toThrow("503");
+    expect(count).toBe(2);
+    count = 0;
+    healthy = false;
+    await expect(read()).rejects.toThrow("503");
+    expect(count).toBe(1);
+    healthy = true;
+    count = 0;
+    const search = await backend.fetch(origin + "/search?q=a", { signal: AbortSignal.timeout(500) });
+    expect(search.status).toBe(503);
+    expect(count).toBe(1);
+    for (reason of ["not ready", "SearchDeadlineExceeded", "SearchBudgetExceeded"]) {
+      count = 0;
+      await expect(read()).rejects.toThrow("503");
+      expect(count).toBe(1);
+    }
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("only one profile retry can be in flight, bounded by the caller's timeout", async () => {
+  let entered!: () => void;
+  const blocked = new Promise<void>(resolve => { entered = resolve; });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let count = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch() {
+      if (++count === 2) {
+        entered();
+        await held;
+      }
+      return Response.json({ error: "search admission exhausted" }, { status: 503 });
+    },
+  });
+  try {
+    const origin = server.url.origin;
+    const backend = localSlot(origin, () => true);
+    const controller = new AbortController();
+    const a = backend.fetch(origin + "/actors?actor=a", { signal: controller.signal });
+    await blocked;
+    const b = await backend.fetch(origin + "/actors?actor=b", { signal: AbortSignal.timeout(1000) });
+    expect(b.status).toBe(503);
+    expect(count).toBe(3);
+    controller.abort();
+    await expect(a).rejects.toThrow();
+  } finally {
+    release();
+    server.stop(true);
+  }
 });

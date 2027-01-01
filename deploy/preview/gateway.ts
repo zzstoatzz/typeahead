@@ -1,3 +1,4 @@
+import { localSlot } from "./local-slot";
 import { serviceDid } from "./identity";
 import { followCheck, serveMembership } from "./membership";
 import { assess } from "./admission";
@@ -92,6 +93,7 @@ const env: any = {
   ADMIN_SECRET: process.env.ADMIN_SECRET,
   SLOT_CONTROL_SECRET: process.env.SLOT_CONTROL_SECRET,
   SEARCH_BACKEND_URL: base,
+  SEARCH_BACKEND: localSlot(base, () => ready()),
   RATE_LIMITER: limiter(120),
   RATE_LIMITER_STRICT: limiter(5),
   PDS_UI_ENABLED: "1",

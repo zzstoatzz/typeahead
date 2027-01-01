@@ -26,6 +26,12 @@ Only Marco Filter drops matching the requested follow direction qualify.
 Ranking continues until the pass fills its limit or exhausts the candidates.
 This path needs global merge. The 20,000 cutoff is provisional.
 
+Resolving a handle and reading profiles share the index admission queue
+with searches. If an actor read reports `search admission exhausted`, the
+gateway permits one retry within the original timeout while the slot is
+healthy. At most one such retry can be in flight across the process.
+Other errors propagate. Search keeps its own retry policy.
+
 Both paths recheck returned DIDs against the live graph and check freshness
 before responding. No membership persists across searches. Graph reads can
 span multiple revisions. The gateway admits three simultaneous scoped searches.
