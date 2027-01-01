@@ -1,3 +1,13 @@
+import { Database } from "bun:sqlite";
+import {
+  publishReports,
+  readSnapshot,
+  reportKey,
+} from "../../src/eval/archive";
+import { reportSchema } from "../../src/eval/model";
+import report from "../../data/eval/runs/2026-11-16T07-25-35.153Z.json";
+import site from "./site.json";
+import { importRuns } from "./import-eval";
 import { expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { paths } from "./edge";
@@ -111,3 +121,84 @@ test("workerd enforces the two quotas before dispatching the four XRPC reads", a
     await mf.dispose();
   }
 }, 20000);
+
+test("new collector snapshots reach both hostnames and Helsinki without reading the mirror", async () => {
+  const built = await Bun.build({
+    entrypoints: [import.meta.dir + "/edge-worker.ts"],
+    target: "browser",
+    external: ["cloudflare:workers"],
+  });
+  if (!built.success) throw Error(built.logs.join("\n"));
+  const mf = new Miniflare({
+    modules: true,
+    script: await built.outputs[0].text(),
+    compatibilityDate: "2024-12-01",
+    compatibilityFlags: ["nodejs_compat"],
+    kvNamespaces: ["KV"],
+    outboundService: () => {
+      throw Error("mirror loop");
+    },
+  });
+  const db = new Database(":memory:");
+  try {
+    db.exec("CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT)");
+    const kv = await mf.getKVNamespace("KV");
+    const store = {
+      get: async (k: string) => {
+        const value = await kv.get(k, "text");
+        if (value !== null && typeof value !== "string")
+          throw Error("Expected text");
+        return value;
+      },
+      put: (k: string, v: string) => kv.put(k, v),
+    };
+    const load = async (path: string) => {
+      const r = await mf.dispatchFetch(site.evaluationOrigin + "/eval" + path);
+      expect(r.status).toBe(200);
+      return r.text();
+    };
+    const first = reportSchema.parse(report);
+    const startedAt = first.startedAt + 86400000;
+    const run = new Date(startedAt).toISOString();
+    const next = {
+      ...first,
+      run,
+      startedAt,
+      observations: first.observations.map((o) => ({ ...o, run })),
+    };
+    for (const item of [first, next]) {
+      await publishReports(store, [item]);
+      const canonical = "https://" + site.identity.host + "/eval";
+      expect(
+        await (await mf.dispatchFetch(canonical + "/data.json")).json(),
+      ).toEqual(item);
+      expect(await (await mf.dispatchFetch(canonical)).text()).toContain(
+        "/eval/data.json?run=" + encodeURIComponent(item.run),
+      );
+      expect(await importRuns(db, load)).toEqual({
+        imported: 1,
+        verified: item === first ? 1 : 2,
+      });
+    }
+    expect(await importRuns(db, load)).toEqual({ imported: 0, verified: 2 });
+    const mirror = {
+      async get(k: string) {
+        return (
+          db.query<{ v: string }, [string]>("SELECT v FROM kv WHERE k=?").get(k)
+            ?.v ?? null
+        );
+      },
+    };
+    expect((await readSnapshot(mirror, null)).report).toEqual(next);
+    expect((await readSnapshot(mirror, first.run)).report).toEqual(first);
+    const latest = (await readSnapshot(store, null)).runs[0];
+    await kv.put(reportKey(latest.hash), "corrupt");
+    expect(
+      (await mf.dispatchFetch(site.evaluationOrigin + "/eval/data.json"))
+        .status,
+    ).toBe(503);
+  } finally {
+    db.close();
+    await mf.dispose();
+  }
+}, 15000);

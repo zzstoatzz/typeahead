@@ -1,16 +1,36 @@
 import json
 import os
+import sqlite3
 import unittest
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from monitor import check, graph_files, last_pair
+from monitor import check, evaluation_age, graph_files, last_pair
 
 HEALTH = {"ok": True, "probe_ok": True, "graph_ready": True, "checked_at": 9999}
 METRICS = "marco_store_bad_pages 0\nmarco_segment_errors_total 0\n"
 
 
 class Monitor(unittest.TestCase):
+    def test_evaluation_age_reads_published_time(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "stats.db"
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("create table kv(k text primary key, v text)")
+                self.assertIsNone(evaluation_age(path, 10))
+                db.execute(
+                    "insert into kv values(?,?)",
+                    (
+                        "evaluation:index:v1",
+                        json.dumps(
+                            {"runs": [{"startedAt": 9000}, {"startedAt": 1000}]}
+                        ),
+                    ),
+                )
+            self.assertEqual(evaluation_age(path, 10), 1)
+            self.assertEqual(evaluation_age(path, 111111), 111102)
+
     def test_health(self):
         self.assertEqual(
             check(10000, 20 * 1024**3, 9900, HEALTH, METRICS, 9000)["alerts"], []

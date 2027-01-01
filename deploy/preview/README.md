@@ -314,7 +314,14 @@ public hostname is checked independently of the incoming Host header.
 
 ### Evaluation reports
 
-The collection Worker publishes to a separate Cloudflare KV namespace.
+The collector and public Worker share a Cloudflare KV namespace.
+The alternate Worker serves GET requests to `/eval` and
+`/eval/data.json` directly from that namespace on both hostnames.
+This lets the collector verify publication immediately and keeps the
+Helsinki importer from fetching its own mirror after a route change.
+These requests do not hit the Helsinki stats database. Keep the KV
+binding when replacing the Fly slots. No Fly slot is needed to read
+the reports.
 The hourly `ta66-eval.timer` reads the published snapshots through the
 Worker's own public hostname configured as `evaluationOrigin` in
 `site.json`. Keep that reader and the collector deployed when moving the
@@ -331,8 +338,11 @@ report schema and verifies the stored hashes. The command reads every
 listed run back from local SQLite. Use a single importer at a time. Rerun
 it before changing the hostname. No collection or third-party searches
 are triggered. The gateway serves its local history during a reader outage.
-The monitor flags three hours without a successful import check. The
-timestamp verifies delivery checks, not the collector's own schedule.
+The monitor flags three hours without a successful import check.
+Separately it reads the local index and flags an absent, future or
+30-hour-old latest run. This allows six hours beyond the daily cadence
+for collection, publication and the hourly import. Check the collector
+and both public readbacks before retrying an import.
 Before retiring the original Worker, replace its evaluation reader and
 verify `evaluationOrigin` against the same archive.
 
@@ -438,7 +448,8 @@ moderation, stats and scope checks.
   using the public Worker's compatibility settings and both rate limit
   bindings. Keep production configuration unchanged during rehearsals.
   The Worker and gateway share the public path list in `edge.ts`.
-  The wrapper forwards site reads and indexing POSTs to Helsinki.
+  The wrapper forwards site reads except evaluation reports and sends
+  indexing POSTs to Helsinki.
   Indexing accepts the query string only. The Worker drops request bodies,
   cookies and inbound authorization. It permits the local 302s for
   `/first` and `/request-indexing` and returns 503 for other redirects

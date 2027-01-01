@@ -1,4 +1,5 @@
 // Alternate entry point for an isolated site rehearsal. No route changes.
+import { handleEval } from "../../src/handlers/eval";
 import original from "../../src/worker";
 import type { Env } from "../../src/types";
 import { json } from "../../src/utils";
@@ -13,6 +14,13 @@ export default {
     // The legacy admin handlers would silently change the wrong database.
     if (path.startsWith("/admin/")) return json({ error: "NotFound" }, 404);
     try {
+      // Both the collector and the Helsinki importer read this Worker.
+      // Forwarding to the mirror here would make it import its own history.
+      if (
+        request.method === "GET" &&
+        (path === "/eval" || path === "/eval/data.json")
+      )
+        return await handleEval(request, env);
       const response = await edgeRead(request, env);
       if (response) {
         if (response.status >= 300 && response.status < 400) {

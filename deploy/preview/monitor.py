@@ -5,8 +5,10 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import stat
 import time
+from contextlib import closing
 from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -139,6 +141,19 @@ def graph_files(root, now):
     raise RuntimeError("unstable graph snapshot")
 
 
+def evaluation_age(path, now):
+    with closing(
+        sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)
+    ) as db:
+        row = db.execute(
+            "SELECT v FROM kv WHERE k=?", ("evaluation:index:v1",)
+        ).fetchone()
+    runs = json.loads(row[0])["runs"] if row else []
+    if not runs:
+        return None
+    return math.floor(now - runs[0]["startedAt"] / 1000)
+
+
 def main():
     with urlopen(
         Request(
@@ -159,6 +174,10 @@ def main():
         metrics,
         marker.stat().st_mtime if marker.exists() else 0,
     )
+    age = evaluation_age(ROOT / "stats.db", time.time())
+    report["evaluation_age_s"] = age
+    if age is None or not 0 <= age < 30 * 3600:
+        report["alerts"].append("evaluation_publication")
     graph, alerts = graph_files(Path("/data/snap"), time.time())
     report.update(graph)
     report["alerts"].extend(alerts)
@@ -171,6 +190,7 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except (
         OSError,
+        sqlite3.Error,
         HTTPException,
         ValueError,
         KeyError,
