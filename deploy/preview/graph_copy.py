@@ -116,7 +116,7 @@ class Reader:
         return data
 
 
-def capture(root, output, mib=120):
+def capture(root, output, mib=120, *, pin_files=pin):
     begin = time.monotonic()
     total = 0
 
@@ -134,7 +134,7 @@ def capture(root, output, mib=120):
 
     checks = {}
     with (
-        pin(root) as files,
+        pin_files(root) as files,
         tarfile.open(
             fileobj=output, mode="w|", bufsize=BLOCK, copybufsize=BLOCK
         ) as archive,

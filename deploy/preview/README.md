@@ -253,6 +253,48 @@ This rehearsal did not recover from host loss. Keep an independently
 restorable copy outside the host and repeat the checks on a clean
 machine before relying on this procedure.
 
+### Copy a running actor slot
+
+From an approved empty replacement in Helsinki, confirm the source
+container's actual `/data` mount. The lab uses `/root/live66slot/fresh`.
+For a clean host the default mount source is `/root/live66slot/data`.
+Use a pinned SSH host and the same package on both ends, including
+`graph_copy.py`. The receiver needs the parent directory and enough space
+for the slot plus 15 GiB reserve. Never pipe this private stream through
+a workstation or save it unencrypted.
+
+```bash
+set -euo pipefail
+umask 077
+ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes "$SOURCE" \
+  'python3 /opt/ta66-live/slot_copy.py --capture /root/live66slot/fresh' |
+  python3 /opt/ta66-live/slot_copy.py --restore /root/live66slot/data
+```
+
+The sender opens the store manifest, log, SST files, Tantivy metadata
+and segment files, then checks names and file identities again. It holds
+the descriptors until the transfer finishes. A merge can temporarily
+increase source disk usage. A changed file, unstable listing or low
+space aborts the stream. Retry from scratch after resolving the cause.
+The receiver accepts only known paths, checks the stream's SHA-256
+digests, syncs files and validates the source ID and segment references
+before publishing the directory. Both endpoints must be trusted.
+The two engines commit independently. Only a successful boot and
+bridge convergence prove this particular pair can replay. Run the
+recovery checks above and verify upstream cursor availability before
+using it. The slot copy excludes binaries, credentials, gateway state
+and Marco. A running source is required for this transfer.
+
+On January 1, 2027 the packaged stream restored 1,669 files
+(16,848,492,655 bytes) on the same Helsinki host in 153 seconds
+during live ingestion. A network-isolated container opened all
+15,135,137 actors and served an exact handle, prefix and Unicode query
+at the snapshot clock. On the real clock the bridge advanced from
+63,090,689 to 63,090,765 without a resync. Index lag reached zero,
+the policy hash matched the copied policy, and the gateway admission
+check rejected the disconnected store. This did not test a remote disk
+or reconnection to external feeds.
+
 ### Copy a running Marco graph
 
 Run on a clean, approved replacement host in Helsinki with a pinned
