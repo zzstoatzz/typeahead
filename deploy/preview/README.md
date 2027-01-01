@@ -198,3 +198,31 @@ the final replay cursor or reconnect the copy to Stream.
 This rehearsal did not recover from host loss. Keep an independently
 restorable copy outside the host and repeat the checks on a clean
 machine before relying on this procedure.
+
+### Portable control and statistics backup
+
+Run from the repo root with a pinned SSH host and a trusted age recipient.
+Keep the identity key off the server. The stream includes private requests
+and moderation records. Never send it to a terminal or logs.
+
+```bash
+set -euo pipefail
+umask 077
+script=deploy/preview/recovery.py
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+ssh -o StrictHostKeyChecking=yes "$PREVIEW_HOST" \
+  'runuser -u ta66web -- python3 - --capture' < "$script" |
+  age -r "$BACKUP_RECIPIENT" -o "$scratch/state.age"
+age -d -i "$BACKUP_IDENTITY" -o "$scratch/state.zip" "$scratch/state.age"
+uv run --no-project python "$script" --verify < "$scratch/state.zip"
+mv "$scratch/state.age" "preview-$(date -u +%Y%m%dT%H%M%SZ).zip.age"
+```
+
+For recovery, decrypt a trusted copy to private scratch as above. Replace
+`--verify` with `--restore /path/to/new-directory`. The new directory must
+not exist. The output contains both databases and the original seed. The
+two SQLite backups are individually consistent and taken sequentially.
+Compare the restored policy and queued requests with the current authority
+before switching. This manual copy is separate from the local hourly timer.
+It excludes secrets, the store, the index and the graph.
