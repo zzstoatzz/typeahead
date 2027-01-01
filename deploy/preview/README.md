@@ -337,6 +337,36 @@ both quotas with synthetic addresses on an isolated listener. Before any
 switch verify the approved exception list or arrange for the existing
 edge check to stay authoritative without charging requests twice.
 
+#### Optional edge quota handoff
+
+This path is disabled on the public preview. It allows the existing
+Worker to keep both rate limit bindings and its private list. Only a
+dedicated ingress credential is shared. The gateway still does search,
+moderation, stats and scope checks.
+
+- For an isolated rehearsal, use a separate gateway on loopback and
+  a new random 32-byte secret encoded as 64 lowercase hex characters
+  in `API_INGRESS_SECRET` on each side. Never use the admin or slot key.
+  Do not put credentials in source, logs or browser code.
+- In the existing Worker's request handler call `edgeRead(request, env)`
+  from `edge.ts` before its ordinary limiter. Return its response directly
+  for the four supported GET methods. A null result leaves other routes
+  to the caller. Do not retry a failed handoff against another backend.
+- `API_INGRESS_ORIGIN` must be a dedicated HTTPS origin with no path or
+  trailing slash. Bind it to the isolated gateway through a trusted tunnel,
+  restrict it to those four reads, disable caching, and set the tunnel's
+  HTTP Host to the configured site hostname. Keep the API origin outside
+  the Worker route. Never redirect or log the authorization header.
+- With the secret configured the gateway denies direct API reads. It
+  consumes one request-local permit for an authenticated read. The Worker
+  discards inbound credentials and derives the client IP from Cloudflare.
+  Edge 429s stay at the edge and are absent from local gateway stats.
+- Test both quotas, aliases, scoped reads, direct rejection and latency
+  before considering a switch. Revert routing to the prior Worker before
+  disabling the gateway credential. No route or binding is provisioned
+  by the preview package. `bun test deploy/preview/edge.test.ts` uses a
+  synthetic list and an in-process transport.
+
 ### Rehearse writes during switch and rollback
 
 Use the same pinned host as the read-only policy comparison. Only the

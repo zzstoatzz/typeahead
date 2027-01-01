@@ -1,3 +1,5 @@
+import { paths, searchPaths, validSecret } from "./edge";
+import { admittedRead } from "./ingress";
 import { sourceIcon } from "./icon";
 import { limiter, apiLimits, reserveScope } from "./limits";
 import { rateLimited } from "../../src/utils";
@@ -242,15 +244,10 @@ setInterval(async () => {
 setInterval(() => {
   if (ready()) ctx.waitUntil(worker.scheduled({ cron: "0 * * * *" }, env, ctx));
 }, 3600000);
-const searchPaths = [
-  "/xrpc/tech.waow.typeahead.searchActors",
-  "/xrpc/app.bsky.actor.searchActorsTypeahead",
-];
-const paths = [
-  ...searchPaths,
-  "/xrpc/app.bsky.actor.getProfile",
-  "/xrpc/app.bsky.actor.getProfiles",
-];
+const edgeSecret = process.env.API_INGRESS_SECRET;
+if (edgeSecret !== undefined && (!validSecret(edgeSecret) ||
+    edgeSecret === env.ADMIN_SECRET || edgeSecret === env.SLOT_CONTROL_SECRET))
+  throw Error("invalid or reused API ingress secret");
 const allowed = new Set([
   "/",
   "/stats",
@@ -306,6 +303,12 @@ async function run(r: Request) {
     !(path === "/request-indexing" && r.method === "POST")
   )
     return fail("MethodNotAllowed", 405);
+  let admission: ReturnType<typeof admittedRead> = null;
+  if (edgeSecret && r.method === "GET" && paths.includes(path)) {
+    admission = admittedRead(r, edgeSecret);
+    if (!admission) return fail("Forbidden", 403);
+    r = admission.request;
+  }
   const ip = r.headers.get("cf-connecting-ip") || "local";
   if (active > 60 || (!(r.method === "GET" && paths.includes(path)) &&
       !(await all.limit({ key: ip })).success)) return rateLimited();
@@ -371,7 +374,7 @@ async function run(r: Request) {
       )
         return fail("InvalidScope", 400);
       if (r.method !== "GET") return fail("MethodNotAllowed", 405);
-      const permit = await reserveScope(r, env);
+      const permit = admission?.permit ?? await reserveScope(r, env);
       if (!permit) return rateLimited();
       if (scoped >= 3) return fail("GraphBusy");
       scoped++;
@@ -418,7 +421,7 @@ async function run(r: Request) {
         } catch {}
       }
     }
-    const response = await worker.fetch(r, env, ctx);
+    const response = await worker.fetch(r, admission ? { ...env, ...admission.permit } : env, ctx);
     if (path === "/" && r.method === "GET")
       return new Response(html, {
         headers: { "content-type": "text/html;charset=UTF-8" },

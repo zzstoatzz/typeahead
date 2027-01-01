@@ -34,6 +34,10 @@ export async function reserveScope(request: Request, env: ReturnType<typeof apiL
   const key = clientIP(request);
   const result = await apiLimiter(env, key).limit({ key });
   if (!result.success) return null;
+  return oneUsePermit(key);
+}
+
+export function oneUsePermit(key: string) {
   let unused = true;
   const permit = {
     async limit(arg: { key: string }) {
