@@ -1,0 +1,23 @@
+[Unit]
+Description=Encrypted Helsinki restore points on a dedicated volume
+RequiresMountsFor=/mnt/ta66-backup
+[Service]
+Type=oneshot
+RuntimeDirectory=ta66-vault
+RuntimeDirectoryPreserve=yes
+RuntimeDirectoryMode=0755
+EnvironmentFile=/etc/ta66-vault.env
+Environment=GOMAXPROCS=1
+ExecStart=/usr/bin/python3 /opt/ta66-live/vault.py
+UMask=0077
+Nice=15
+IOWeight=50
+CPUQuota=250%
+MemoryMax=900M
+LimitNOFILE=65536
+TimeoutStartSec=50min
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/mnt/ta66-backup
+PrivateTmp=true
+PrivateNetwork=true

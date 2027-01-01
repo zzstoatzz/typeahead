@@ -253,6 +253,30 @@ This rehearsal did not recover from host loss. Keep an independently
 restorable copy outside the host and repeat the checks on a clean
 machine before relying on this procedure.
 
+### Verify the saved relay cursor
+
+Before reconnecting the restored copy, read `relay.cursor` from the
+offline store's `/health` on port 8082. Use the committed position,
+never the handed cursor, the index position or the graph sequence.
+Run from a trusted operator machine with uv.
+
+```sh
+uv run deploy/preview/replay_check.py "$SAVED_RELAY_CURSOR"
+```
+
+The probe requests one event from the same bsky.network relay as the
+store and requires the exact inclusive sequence. A different sequence,
+timeout or unexpected frame requires investigation. Recheck against
+a newer copy if needed. Never advance the cursor to skip a gap. This
+check cannot establish continuity for PLC, labels or the graph.
+
+On January 1, 2027 an approximately 33-hour-old position replayed
+exactly. Requests for sequences 36961659024 and 36836659024 both
+returned a commit at 36967392516, about 72 hours old. The relay did
+not return an explicit error in either first frame. Retention can
+change. An expired snapshot can miss profile updates even if later
+health probes show the store caught up.
+
 ### Copy a running actor slot
 
 From an approved empty replacement in Helsinki, confirm the source
@@ -339,6 +363,81 @@ a restored 103-file graph with 123,040 DIDs and 37 replay segments
 reached readiness in a network-isolated container. The full-size
 stream was verified without writing a second copy or crossing a
 network. Its transfer time to another host remains unmeasured.
+
+### Optional encrypted backup volume
+
+This job is packaged but disabled. It requires a dedicated mounted
+filesystem on independent storage, with enough free space for the
+previous full set, the incoming full set, 24 small hourly copies,
+filesystem overhead and 2 GiB reserve. It will not create, format,
+attach or mount a device. Never use a production archive volume.
+Do not store the age identity on the builder.
+
+1. On an approved host with Linux, Python 3.11+, age, zstd and findmnt,
+   mount the dedicated volume at `/mnt/ta66-backup` with a root-owned
+   mode 0700 top directory. Configure persistent mounting by UUID.
+   Write the public age recipient alone to `recipient.txt` at its root.
+   Check it against the public key derived from the offline identity.
+2. Create a root-only `/etc/ta66-vault.env` with `BACKUP_UUID` set to
+   the filesystem UUID, `BACKUP_RECIPIENT` set to that public recipient,
+   and `SLOT_DIRECTORY` set to `data` or the verified lab mount `fresh`.
+   Confirm that the app data, graph and volume paths are correct.
+3. Install `vault.service` and `vault.timer` as `ta66-vault.service`
+   and `ta66-vault.timer` under `/etc/systemd/system`. Reload systemd.
+   Run the service once and verify a full restore on a private machine
+   before enabling the timer. The first full run can take many minutes.
+4. Inspect `journalctl -u ta66-vault.service`. The monitor checks
+   `/run/ta66-vault/status.json` when the environment file exists. It
+   flags missing status, gateway backups aged two hours and full sets
+   aged 26 hours. After reboot run the service before expecting green.
+   Inspect abandoned `.writing-*` directories after an interrupted run.
+
+The hourly job archives the gateway first. Once a day it also captures
+the graph, actor slot and another gateway snapshot in sequence. These
+are distinct checkpoints. The receiver verifies ciphertext checksums
+by reading each file back, then renames the staged set before expiring
+older sets. It keeps the latest full set and 24 hourly sets. A readback
+does not prove decryption or application recovery. A mounted volume
+can survive compute loss but is still writable by root on that host.
+It does not protect against a compromised operator or a region outage.
+
+On January 1 the Helsinki builder streamed the full actor slot in 190 s
+and the graph in 444 s. Compression and age encryption produced
+9,904,668,583 and 33,455,419,817 bytes respectively. Both streams
+decrypted and decompressed to matching SHA-256 digests. Two generations
+need about 86.72 GB plus gateway copies and filesystem overhead.
+This measured the pipeline in memory without a backup volume.
+
+During graph capture, the local gateway served 10,800 of 10,800
+synthetic requests at 36/s with live ingestion. Global p95/p99 were
+22/26 ms and scoped p95/p99 were 98/110 ms. Maximum sampled index
+lag was 5 s. This excludes network latency and volume I/O.
+
+On a private recovery host with a trusted temporary identity, mount the
+volume read-only. Choose the full directory and the latest verified
+gateway directory. Run the following only with empty destination paths
+and no writers. Keep the decryption key off long-lived hosts. For a
+clean replacement using the installer, pipe the gateway stream into
+`bash /opt/ta66-live/provision.sh --restore` instead of the final
+standalone restore command.
+
+```bash
+set -euo pipefail
+umask 077
+cd /opt/ta66-live
+python3 vault.py --verify "$FULL"
+python3 vault.py --verify "$GATEWAY"
+age -d -i "$IDENTITY" "$FULL/graph.zst.age" | zstd -dc |
+  python3 graph_copy.py --restore /data/snap
+age -d -i "$IDENTITY" "$FULL/slot.zst.age" | zstd -dc |
+  python3 slot_copy.py --restore /root/live66slot/data
+age -d -i "$IDENTITY" "$GATEWAY/gateway.zst.age" | zstd -dc |
+  python3 recovery.py --restore /path/to/new-directory
+```
+
+Check pipeline exit codes before starting services. Set ownership for
+Marco as described above, verify replay coverage and follow the recovery
+checks. Reconcile moderation and any indexing writes after the backup.
 
 ### Portable control and statistics backup
 

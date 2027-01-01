@@ -174,6 +174,17 @@ def publish(root, ok, now):
     temp.replace(root / "status.json")
 
 
+def vault_alerts(path, now):
+    if not path.is_file():
+        return ["vault_missing"]
+    times = json.loads(path.read_text())
+    return [
+        "vault_" + name
+        for name, hours in [("gateway", 2), ("full", 26)]
+        if not 0 <= now - times[name] < hours * 3600
+    ]
+
+
 def main():
     with probe("freshness") as r:
         health = json.load(r)
@@ -198,6 +209,10 @@ def main():
     report["evaluation_age_s"] = age
     if age is None or not 0 <= age < 30 * 3600:
         report["alerts"].append("evaluation_publication")
+    if Path("/etc/ta66-vault.env").is_file():
+        report["alerts"].extend(
+            vault_alerts(Path("/run/ta66-vault/status.json"), time.time())
+        )
     graph, alerts = graph_files(Path("/data/snap"), time.time())
     report.update(graph)
     report["alerts"].extend(alerts)

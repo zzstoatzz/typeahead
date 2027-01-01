@@ -1,0 +1,7 @@
+[Unit]
+Description=Check for due Helsinki backups each hour
+[Timer]
+OnCalendar=*-*-* *:30:00
+Persistent=true
+[Install]
+WantedBy=timers.target
