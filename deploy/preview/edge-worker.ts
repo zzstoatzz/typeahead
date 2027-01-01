@@ -3,7 +3,7 @@ import { handleEval } from "../../src/handlers/eval";
 import original from "../../src/worker";
 import type { Env } from "../../src/types";
 import { json } from "../../src/utils";
-import { edgeRead, type Edge } from "./edge";
+import { edgeRead, moderationRoute, type Edge } from "./edge";
 
 export { RouteAuthority } from "../../src/worker";
 
@@ -11,8 +11,17 @@ export default {
   ...original,
   async fetch(request: Request, env: Env & Edge, ctx: ExecutionContext) {
     const path = new URL(request.url).pathname;
+    if (path.startsWith("/admin/") && !env.ADMIN_SECRET)
+      return json({ error: "ServiceUnavailable" }, 503);
     // The legacy admin handlers would silently change the wrong database.
-    if (path.startsWith("/admin/")) return json({ error: "NotFound" }, 404);
+    if (
+      path.startsWith("/admin/") &&
+      request.method !== "OPTIONS" &&
+      path !== "/admin/cursor" &&
+      path !== "/admin/test-alert" &&
+      !moderationRoute(request.method, path)
+    )
+      return json({ error: "NotFound" }, 404);
     try {
       // Both the collector and the Helsinki importer read this Worker.
       // Forwarding to the mirror here would make it import its own history.

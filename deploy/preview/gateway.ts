@@ -1,5 +1,5 @@
 import { reference } from "./reference";
-import { publicPath, paths, searchPaths, validSecret } from "./edge";
+import { moderationRoute, publicPath, paths, searchPaths, validSecret } from "./edge";
 import { admittedRead } from "./ingress";
 import { sourceIcon } from "./icon";
 import { limiter, apiLimits, reserveScope } from "./limits";
@@ -101,19 +101,23 @@ try {
 } catch (e) {
   if (e.code !== "ENOENT") throw e;
 }
+function moderate(r: Request, privateSocket: boolean) {
+  if (!moderationRoute(r.method, new URL(r.url).pathname))
+    return fail("NotFound", 404);
+  // Do not invalidate live reads for a rejected credential.
+  if (r.headers.get("authorization") !== "Bearer " + env.ADMIN_SECRET)
+    return fail("unauthorized", 401);
+  const invoke = () => worker.fetch(
+    r,
+    privateSocket ? { ...env, GATEWAY_COUNTS_REQUESTS: undefined } : env,
+    ctx,
+  );
+  return r.method === "GET" ? invoke() : gate.write(invoke);
+}
 Bun.serve({
   unix: admin,
   maxRequestBodySize: 16384,
-  async fetch(r) {
-    if (
-      !/^\/admin\/(?:mod-overrides?|domain-blocks?)$/.test(
-        new URL(r.url).pathname,
-      )
-    )
-      return fail("NotFound", 404);
-    const invoke = () => worker.fetch(r, { ...env, GATEWAY_COUNTS_REQUESTS: undefined }, ctx);
-    return r.method === "GET" ? invoke() : gate.write(invoke);
-  },
+  fetch: (r) => moderate(r, true),
 });
 chmodSync(admin, 0o600);
 const socket = dir + "/control/slot.sock";
@@ -256,6 +260,10 @@ const edgeSecret = process.env.API_INGRESS_SECRET;
 if (edgeSecret !== undefined && (!validSecret(edgeSecret) ||
     edgeSecret === env.ADMIN_SECRET || edgeSecret === env.SLOT_CONTROL_SECRET))
   throw Error("invalid or reused API ingress secret");
+const moderationSecret = process.env.MODERATION_INGRESS_SECRET;
+if (moderationSecret !== undefined && (!edgeSecret || !validSecret(moderationSecret) ||
+    [edgeSecret, env.ADMIN_SECRET, env.SLOT_CONTROL_SECRET].includes(moderationSecret)))
+  throw Error("invalid or reused moderation ingress secret");
 const pricey = limiter(20),
   limiterWrite = limiter(5),
   all = limiter(300);
@@ -276,6 +284,13 @@ async function run(r: Request) {
       status: 308,
       headers: { Location: site.origin + path + u.search },
     });
+  if (moderationSecret && moderationRoute(r.method, path)) {
+    const verified = admittedRead(r, moderationSecret);
+    if (!verified) return fail("Forbidden", 403);
+    const request = verified.request;
+    request.headers.set("authorization", "Bearer " + env.ADMIN_SECRET);
+    return moderate(request, false);
+  }
   if (!publicPath(path))
     return fail("NotFound", 404);
   if (u.search.length > 4096 || p.has("shadow_scope"))

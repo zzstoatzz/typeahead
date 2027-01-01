@@ -82,3 +82,58 @@ test("reject forged proof, missing IP, wrong origin or insecure configuration", 
       ?.status,
   ).toBe(405);
 });
+
+test("moderation requires its own credential and strips operator headers", async () => {
+  const admin = "cd".repeat(32);
+  const moderation = "ef".repeat(32);
+  const env = {
+    ...environment(),
+    ADMIN_SECRET: admin,
+    MODERATION_INGRESS_SECRET: moderation,
+  };
+  const request = (token: string) =>
+    new Request(origin + "/admin/domain-block", {
+      method: "POST",
+      headers: {
+        "cf-connecting-ip": "192.0.2.42",
+        authorization: "Bearer " + token,
+        cookie: "private",
+        "x-typeahead-client-ip": "192.0.2.3",
+      },
+      body: JSON.stringify({ domain: "example.invalid" }),
+    });
+  const reject = () => {
+    throw Error("unexpected forward");
+  };
+  expect((await edgeRead(request(admin), environment(), reject))?.status).toBe(
+    404,
+  );
+  for (const forged of [secret, moderation, "undefined", "invalid"])
+    expect((await edgeRead(request(forged), env, reject))?.status).toBe(401);
+  for (const reused of [secret, admin])
+    await expect(
+      edgeRead(
+        request(admin),
+        { ...env, MODERATION_INGRESS_SECRET: reused },
+        reject,
+      ),
+    ).rejects.toThrow("invalid moderation");
+  let count = 0;
+  const result = await edgeRead(request(admin), env, async (r) => {
+    count++;
+    expect(r.url).toBe(ingress + "/admin/domain-block");
+    expect(r.redirect).toBe("manual");
+    expect(r.headers.has("cookie")).toBe(false);
+    expect(r.headers.get("authorization")).toBe("Bearer " + moderation);
+    expect(admittedRead(r, secret)).toBeNull();
+    const forwarded = admittedRead(r, moderation)!.request;
+    expect(forwarded.headers.has("authorization")).toBe(false);
+    expect(clientIP(forwarded)).toBe("192.0.2.42");
+    expect(await forwarded.text()).toBe(
+      JSON.stringify({ domain: "example.invalid" }),
+    );
+    return new Response(null, { status: 200 });
+  });
+  expect(result?.status).toBe(200);
+  expect(count).toBe(1);
+});

@@ -510,8 +510,8 @@ edge check to stay authoritative without charging requests twice.
 #### Optional edge routing for the entire public site
 
 This path is disabled on the public preview. It allows the existing
-Worker to keep both rate limit bindings and its private list. Only a
-dedicated ingress credential is shared. The gateway still does search,
+Worker to keep both rate limit bindings and its private list. Only dedicated
+ingress credentials are shared. The gateway still does search,
 moderation, stats and scope checks.
 
 - For an isolated rehearsal, use a separate gateway on loopback and
@@ -524,15 +524,15 @@ moderation, stats and scope checks.
   The Worker and gateway share the public path list in `edge.ts`.
   The wrapper forwards site reads except evaluation reports and sends
   indexing POSTs to Helsinki.
-  Indexing accepts the query string only. The Worker drops request bodies,
-  cookies and inbound authorization. It permits the local 302s for
+  Indexing accepts the query string only. The Worker drops public request
+  bodies, cookies and inbound authorization. It permits the local 302s for
   `/first` and `/request-indexing` and returns 503 for other redirects
   or transport failures. It never retries a failed search or write.
 - The original Worker still handles preflight, legacy slot reads and
   scheduled jobs. Those jobs monitor the original stack. Do not treat
-  them as evidence of Helsinki health. Public `/admin/*` is disabled
-  to prevent edits to the wrong database. Use the private moderation
-  socket on the new host. Reconcile changes before switching or rolling
+  them as evidence of Helsinki health. The existing cursor and alert test
+  handlers also stay on that Worker. Moderation uses the private socket
+  by default. Reconcile changes before switching or rolling
   back. Restore the original entry point to roll back. Removing credentials
   alone will make reads fail.
 - `API_INGRESS_ORIGIN` must be a dedicated HTTPS origin with no path or
@@ -566,6 +566,32 @@ The disposable databases gained four searches and one indexing request
 using a synthetic identity and mocked identity services. A direct
 unauthenticated search returned 403. This does not exercise
 distributed Cloudflare counters, deployed secrets or public tunnel timing.
+
+#### Optional moderation handoff
+
+The public preview does not accept moderation requests. To rehearse
+the existing operator API, configure a second independent random 32-byte
+hex secret as `MODERATION_INGRESS_SECRET` on both isolated processes.
+Keep the Worker admin credential at the edge and the gateway admin
+credential in Helsinki. The gateway rejects reuse of the local slot,
+admin or API ingress secret. Allow only the additional moderation
+routes on the private link. Never expose either Unix socket.
+
+The Worker authenticates the operator, replaces the incoming bearer
+with the dedicated moderation credential and forwards only the two
+list GETs and POST/DELETE for overrides and domain blocks. The gateway
+verifies that credential before using the same handler and policy checks
+as the private socket. Missing handoff configuration leaves the routes
+disabled. No request falls back to writing the old control database.
+After any change wait for slot adoption before relying on search. If a
+write times out, list the rules before retrying.
+
+On January 1, 2027 the local Worker runtime and a disposable Helsinki
+control database exercised show, hide, clear, domain block and unblock.
+The gateway rejected the public API credential on the moderation path.
+Search returned 200 before a synthetic override and 503 without actors
+while the copied policy differed from the live index. No production
+credentials or live policy changes were involved.
 
 ### Rehearse writes during switch and rollback
 

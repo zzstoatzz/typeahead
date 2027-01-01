@@ -35,6 +35,7 @@ test("workerd enforces the two quotas before dispatching the four XRPC reads", a
           RATE_LIMIT_ALLOWLIST: " 2001:db8::1 ",
           API_INGRESS_SECRET: secret,
           API_INGRESS_ORIGIN: "https://private.invalid",
+          ADMIN_SECRET: "fixture-operator",
           SERVICE_DID: "did:plc:fixture",
         },
         ratelimits: {

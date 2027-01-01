@@ -1,6 +1,6 @@
 // Optional adapter for the existing Worker. No Worker route is installed here.
 import type { Env } from "../../src/types";
-import { apiLimiter, clientIP, rateLimited } from "../../src/utils";
+import { apiLimiter, clientIP, json, rateLimited } from "../../src/utils";
 
 export const searchPaths = [
   "/xrpc/tech.waow.typeahead.searchActors",
@@ -47,11 +47,22 @@ export function publicPath(path: string) {
   return allowed.has(path) || path.startsWith("/first/");
 }
 
+export function moderationRoute(method: string, path: string) {
+  if (method === "GET")
+    return path === "/admin/mod-overrides" || path === "/admin/domain-blocks";
+  return (
+    (method === "POST" || method === "DELETE") &&
+    (path === "/admin/mod-override" || path === "/admin/domain-block")
+  );
+}
+
 export type Edge = Pick<
   Env,
   "RATE_LIMITER" | "RATE_LIMITER_ALLOWED" | "RATE_LIMIT_ALLOWLIST"
 > & {
   API_INGRESS_SECRET: string;
+  ADMIN_SECRET?: string;
+  MODERATION_INGRESS_SECRET?: string;
   API_INGRESS_ORIGIN: string;
 };
 
@@ -67,8 +78,25 @@ export async function edgeRead(
   send: (request: Request) => Promise<Response> = fetch,
 ) {
   const url = new URL(request.url);
-  if (!publicPath(url.pathname) || request.method === "OPTIONS") return null;
+  const moderation = moderationRoute(request.method, url.pathname);
+  if (request.method === "OPTIONS") return null;
+  if (!moderation && !publicPath(url.pathname)) return null;
+  let credential = env.API_INGRESS_SECRET;
+  if (moderation) {
+    if (!env.MODERATION_INGRESS_SECRET) return json({ error: "NotFound" }, 404);
+    if (
+      !validSecret(env.MODERATION_INGRESS_SECRET) ||
+      !env.ADMIN_SECRET ||
+      env.ADMIN_SECRET === credential ||
+      [credential, env.ADMIN_SECRET].includes(env.MODERATION_INGRESS_SECRET)
+    )
+      throw Error("invalid moderation ingress configuration");
+    if (request.headers.get("authorization") !== "Bearer " + env.ADMIN_SECRET)
+      return json({ error: "unauthorized" }, 401);
+    credential = env.MODERATION_INGRESS_SECRET;
+  }
   if (
+    !moderation &&
     !["GET", "HEAD"].includes(request.method) &&
     !(request.method === "POST" && url.pathname === "/request-indexing")
   )
@@ -91,22 +119,25 @@ export async function edgeRead(
   )
     return rateLimited();
   const headers = new Headers({
-    authorization: "Bearer " + env.API_INGRESS_SECRET,
+    authorization: "Bearer " + credential,
     "x-typeahead-client-ip": ip,
   });
-  for (const name of [
-    "x-client",
-    "origin",
-    "referer",
-    "accept",
-    "user-agent",
-  ]) {
-    const value = request.headers.get(name);
-    if (value) headers.set(name, value);
-  }
+  if (moderation) headers.set("content-type", "application/json");
+  else
+    for (const name of [
+      "x-client",
+      "origin",
+      "referer",
+      "accept",
+      "user-agent",
+    ]) {
+      const value = request.headers.get(name);
+      if (value) headers.set(name, value);
+    }
   return send(
     new Request(origin.origin + url.pathname + url.search, {
-      // request-indexing uses only its query string. Never relay a body.
+      // Only authenticated moderation POSTs take a body.
+      body: moderation && request.method === "POST" ? request.body : null,
       method: request.method,
       headers,
       redirect: "manual",
