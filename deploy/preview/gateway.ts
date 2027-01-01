@@ -1,3 +1,5 @@
+import { limiter, apiLimits, reserveScope } from "./limits";
+import { rateLimited } from "../../src/utils";
 import { localSlot } from "./local-slot";
 import { serviceDid } from "./identity";
 import { followCheck, serveMembership } from "./membership";
@@ -72,18 +74,6 @@ const ctx = {
 globalThis.caches = {
   default: { match: async () => undefined, put: async () => {} },
 };
-function limiter(max: number) {
-  const map = new Map<string, number>();
-  setInterval(() => map.clear(), 60000);
-  return {
-    async limit({ key }) {
-      const n = (map.get(key) || 0) + 1;
-      if (map.size >= 50000) return { success: false };
-      map.set(key, n);
-      return { success: n <= max };
-    },
-  };
-}
 const env: any = {
   SERVICE_DID: serviceDid(site.origin, site.identity),
   STATS_DB: stats,
@@ -94,8 +84,7 @@ const env: any = {
   SLOT_CONTROL_SECRET: process.env.SLOT_CONTROL_SECRET,
   SEARCH_BACKEND_URL: base,
   SEARCH_BACKEND: localSlot(base, () => ready()),
-  RATE_LIMITER: limiter(120),
-  RATE_LIMITER_STRICT: limiter(5),
+  ...apiLimits(process.env.RATE_LIMIT_ALLOWLIST),
   PDS_UI_ENABLED: "1",
 };
 env.IMAGE_RENDERER = { fetch: (r: Request) => renderer.fetch(r, env) };
@@ -314,8 +303,8 @@ async function run(r: Request) {
   )
     return fail("MethodNotAllowed", 405);
   const ip = r.headers.get("cf-connecting-ip") || "local";
-  if (!(await all.limit({ key: ip })).success || active > 60)
-    return fail("RateLimitExceeded", 429);
+  if (active > 60 || (!(r.method === "GET" && paths.includes(path)) &&
+      !(await all.limit({ key: ip })).success)) return rateLimited();
   if (
     (path.startsWith("/og-image") ||
       path === "/first" ||
@@ -369,6 +358,9 @@ async function run(r: Request) {
         scopes[0].length > 512
       )
         return fail("InvalidScope", 400);
+      if (r.method !== "GET") return fail("MethodNotAllowed", 405);
+      const permit = await reserveScope(r, env);
+      if (!permit) return rateLimited();
       if (scoped >= 3) return fail("GraphBusy");
       scoped++;
       const key = crypto.randomUUID().replaceAll("-", ""),
@@ -394,7 +386,7 @@ async function run(r: Request) {
         };
         const response = await worker.fetch(
           r,
-          { ...env, SEARCH_BACKEND: backend },
+          { ...env, ...permit, SEARCH_BACKEND: backend },
           ctx,
         );
         if (response.ok) {

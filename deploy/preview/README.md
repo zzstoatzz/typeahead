@@ -302,3 +302,20 @@ separately before merges, imports or copies. A matching nonempty pair of
 local backups must be younger than 90 minutes. This checks file age only.
 Rehearse a restore separately. The probe records local results without
 sending messages. An external check is still needed to detect host loss.
+
+### Search and profile quotas
+
+The four XRPC methods share a local limit of 60 requests per minute per
+client IP. A server configured in the gateway's private
+`RATE_LIMIT_ALLOWLIST` gets 1,200 instead. The Worker and gateway use the
+same exact, comma-separated IP matching. Keep the listener on loopback
+behind the trusted tunnel because it supplies `CF-Connecting-IP`. Never
+trust a direct client to supply that header. The gateway uses fixed
+one-minute windows per process, so counts reset on restart and differ
+from distributed edge counters.
+
+The scoped path reserves its request before looking up a profile or
+reading the graph. The nested search handler uses that same permit. Test
+both quotas with synthetic addresses on an isolated listener. Before any
+switch verify the approved exception list or arrange for the existing
+edge check to stay authoritative without charging requests twice.
