@@ -244,26 +244,29 @@ the preview on its own hostname with no identity claim and no indexing.
 The sitemap, manifest and Wrapped links use the configured origin. The
 public hostname is checked independently of the incoming Host header.
 
-### Historical evaluation reports
+### Evaluation reports
 
 The collection Worker publishes to a separate Cloudflare KV namespace.
-A 200 response with a null body from `/eval/data.json` means this gateway
-has no snapshots yet. Before a switch, run the packaged importer on the
-preview host from the directory containing the gateway.
+The hourly `ta66-eval.timer` reads the published snapshots through the
+Worker's own public hostname configured as `evaluationOrigin` in
+`site.json`. Keep that reader and the collector deployed when moving the
+custom domain. No Cloudflare credentials are installed here. For a first
+import or manual retry, run from the gateway installation directory.
 
 ```sh
 runuser -u ta66web -- ./bun import-eval.js
 ```
 
-This reads the public run selector on typeahead.waow.tech and downloads
+This reads the upstream public run selector and downloads
 only missing reports, serially. The repository archive code checks the
 report schema and verifies the stored hashes. The command reads every
 listed run back from local SQLite. Use a single importer at a time. Rerun
 it before changing the hostname. No collection or third-party searches
-are triggered. These historical observations describe the original
-service. The preview serves them from its own database. Future publication
-from the separate collector needs a delivery path to the new origin before
-retiring access to the old KV reader.
+are triggered. The gateway serves its local history during a reader outage.
+The monitor flags three hours without a successful import check. The
+timestamp verifies delivery checks, not the collector's own schedule.
+Before retiring the original Worker, replace its evaluation reader and
+verify `evaluationOrigin` against the same archive.
 
 ### Mixed traffic and follow changes
 

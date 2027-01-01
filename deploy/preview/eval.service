@@ -1,0 +1,21 @@
+[Unit]
+Description=Import published evaluation snapshots from the collector's public reader
+After=network-online.target ta66-live.service
+Wants=network-online.target
+[Service]
+Type=oneshot
+User=ta66web
+WorkingDirectory=/opt/ta66-live
+ExecStart=/opt/ta66-live/bun import-eval.js
+TimeoutStartSec=10min
+Nice=15
+MemoryMax=320M
+CPUQuota=50%
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=yes
+ReadWritePaths=/var/lib/ta66web
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

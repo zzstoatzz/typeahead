@@ -1,6 +1,7 @@
 {
   "name": "typeahead",
   "origin": "https://new-typeahead.waow.tech",
+  "evaluationOrigin": "https://typeahead.n8-3e9.workers.dev",
   "identity": {
     "host": "typeahead.waow.tech",
     "did": "did:plc:y6kywgnb7xletjpa5hhxmd4k"

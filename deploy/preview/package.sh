@@ -9,4 +9,4 @@ bun build import-eval.ts --target=bun --outfile dist/import-eval.js
 bun build integration.ts --target=bun --outfile dist/integration.js
 cp ../../node_modules/workers-og/dist/*.wasm dist/
 cp -R ../../migrations/{control,stats}-d1 dist/
-cp backup.{py,service,timer} monitor.{py,service,timer} site.json smoke.py recovery.py scope-test.py reconcile.py run control.ts unit provision.sh slot.sh dist/
+cp backup.{py,service,timer} monitor.{py,service,timer} eval.{service,timer} site.json smoke.py recovery.py scope-test.py reconcile.py run control.ts unit provision.sh slot.sh dist/

@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for new published evaluation reports hourly
+[Timer]
+OnCalendar=*-*-* *:12:00
+OnBootSec=3min
+Persistent=true
+RandomizedDelaySec=90s
+[Install]
+WantedBy=timers.target

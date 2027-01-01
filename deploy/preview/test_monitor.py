@@ -12,7 +12,7 @@ METRICS = "marco_store_bad_pages 0\nmarco_segment_errors_total 0\n"
 class Monitor(unittest.TestCase):
     def test_health(self):
         self.assertEqual(
-            check(10000, 20 * 1024**3, 9900, HEALTH, METRICS)["alerts"], []
+            check(10000, 20 * 1024**3, 9900, HEALTH, METRICS, 9000)["alerts"], []
         )
         bad = check(
             10000,
@@ -20,12 +20,14 @@ class Monitor(unittest.TestCase):
             4500,
             dict(HEALTH, checked_at=9970, probe_ok=False, graph_ready=False),
             METRICS + 'marco_checkpoint_errors_total{stage="compaction"} 1\n',
+            0,
         )
         self.assertEqual(
             bad["alerts"],
             [
                 "disk",
                 "backup",
+                "evaluation_import",
                 "search",
                 "graph",
                 "poll",
@@ -33,7 +35,7 @@ class Monitor(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            check(10000, 20 * 1024**3, 9900, HEALTH, "")["alerts"],
+            check(10000, 20 * 1024**3, 9900, HEALTH, "", 9000)["alerts"],
             ["marco_store_bad_pages", "marco_segment_errors_total"],
         )
 

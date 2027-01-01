@@ -1,18 +1,22 @@
-// One-off historical import. Only published reports, never launch a collector.
+// Read the collector's published history even if the public hostname moves.
+import site from "./site.json";
 import { Database } from "bun:sqlite";
-import { INDEX_KEY, indexSchema, publishReports, readSnapshot } from "../../src/eval/archive";
+import { HISTORY_LIMIT, INDEX_KEY, indexSchema, publishReports, readSnapshot } from "../../src/eval/archive";
 import { reportSchema } from "../../src/eval/model";
 
 export function publishedRuns(page: string) {
   const selector = page.match(/<select\b[^>]*aria-label="run"[^>]*>([\s\S]*?)<\/select>/)?.[1] ?? "";
   const ids = [...selector.matchAll(/<option value="(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)"/g)]
     .map(match => match[1]!);
-  if (!ids.length || ids.length !== selector.split("<option").length - 1 || new Set(ids).size !== ids.length) throw Error("Check the evaluation run selector");
+  if (!ids.length || ids.length > HISTORY_LIMIT || ids.length !== selector.split("<option").length - 1 || new Set(ids).size !== ids.length) throw Error("Check the evaluation run selector");
   return ids;
 }
 
 async function read(path: string) {
-  const response = await fetch("https://typeahead.waow.tech/eval" + path, {
+  const source = new URL(site.evaluationOrigin);
+  if (source.protocol !== "https:" || source.origin !== site.evaluationOrigin ||
+      source.origin === site.origin) throw Error("Invalid evaluation source");
+  const response = await fetch(source.origin + "/eval" + path, {
     headers: { "X-Client": "typeahead-ops" },
     redirect: "error",
     signal: AbortSignal.timeout(15000),
@@ -53,6 +57,10 @@ export async function importRuns(db: Database, load = read) {
 
 if (import.meta.main) {
   const db = new Database("/var/lib/ta66web/stats.db", { readwrite: true, create: false });
-  try { console.log(JSON.stringify(await importRuns(db))); }
+  try {
+    const result = await importRuns(db);
+    await Bun.write("/var/lib/ta66web/eval.checked", JSON.stringify(result));
+    console.log(JSON.stringify(result));
+  }
   finally { db.close(); }
 }

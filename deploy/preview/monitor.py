@@ -28,12 +28,14 @@ def last_pair(backups):
     return max(times, default=0)
 
 
-def check(now, free, pair, health, metrics):
+def check(now, free, pair, health, metrics, eval_check):
     alerts = []
     if free < 15 * 1024**3:
         alerts.append("disk")
     if not 0 <= now - pair < 90 * 60:
         alerts.append("backup")
+    if not eval_check or not 0 <= now - eval_check < 3 * 3600:
+        alerts.append("evaluation_import")
     if health.get("ok") is not True or health.get("probe_ok") is not True:
         alerts.append("search")
     if health.get("graph_ready") is not True:
@@ -83,12 +85,14 @@ def main():
         health = json.load(r)
     with urlopen("http://127.0.0.1:17302/metrics", timeout=4) as r:
         metrics = r.read(2**20).decode()
+    marker = ROOT / "eval.checked"
     report = check(
         time.time(),
         min(shutil.disk_usage(p).free for p in [ROOT, Path("/data/snap")]),
         last_pair(ROOT / "backups"),
         health,
         metrics,
+        marker.stat().st_mtime if marker.exists() else 0,
     )
     print(json.dumps(report))
     return bool(report["alerts"])
