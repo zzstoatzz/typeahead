@@ -52,7 +52,10 @@ The slot supervisor restarts either child. Docker restarts the slot on boot. The
 
 Keep at least 15 GiB free for merges and growth on this test host. Inspect free space before restoring, keep the original backfill and sealed graph, and retire temporary seed copies only after validation. Seven hourly SQLite backups are checked locally. To restore, stop ingress and the gateway, retain all current database files including WALs, restore the selected copies with the service account as owner and rotate the control generation after a rollback. Check slot adoption and replay before readmission. These copies do not protect against loss of the disk.
 
-This preview is a single failure domain. It still needs an independent restore rehearsal, sustained traffic and regional latency comparisons, policy reconciliation and a costed redundancy plan before production routing. The evaluation collector and separate production service identity are not provisioned here.
+This preview is a single failure domain. Before any switch, confirm the
+recovery and operating costs, reconcile policy and queued writes again,
+and account for the separate evaluation publisher. The qualification
+results below describe individual rehearsals.
 
 ## Qualification on 2027-01-01 UTC
 
@@ -240,3 +243,42 @@ DID only when the origin exactly matches the HTTPS identity host. Keep
 the preview on its own hostname with no identity claim and no indexing.
 The sitemap, manifest and Wrapped links use the configured origin. The
 public hostname is checked independently of the incoming Host header.
+
+### Historical evaluation reports
+
+The collection Worker publishes to a separate Cloudflare KV namespace.
+A 200 response with a null body from `/eval/data.json` means this gateway
+has no snapshots yet. Before a switch, run the packaged importer on the
+preview host from the directory containing the gateway.
+
+```sh
+runuser -u ta66web -- ./bun import-eval.js
+```
+
+This reads the public run selector on typeahead.waow.tech and downloads
+only missing reports, serially. The repository archive code checks the
+report schema and verifies the stored hashes. The command reads every
+listed run back from local SQLite. Use a single importer at a time. Rerun
+it before changing the hostname. No collection or third-party searches
+are triggered. These historical observations describe the original
+service. The preview serves them from its own database. Future publication
+from the separate collector needs a delivery path to the new origin before
+retiring access to the old KV reader.
+
+### Mixed traffic and follow changes
+
+On January 1 the preview gateway handled 10,800 requests in five minutes
+on loopback during 2,631 index change positions. Generated global requests
+used production term length, dot and limit distributions. The 1,028
+scoped requests were a synthetic addition using two accounts. Global p95
+was 23.3 ms and scoped p95 was 96.5 ms. An earlier run stopped after a
+burst of busy refusals and one failed actor lookup. The successful repeat
+preceded the retry change. The isolated gateway then passed an injected
+busy response, a stale response and repeated overload.
+
+A separate read-only check compared recent sealed Marco events and live
+membership with both public search methods through the preview gateway.
+Ten active pairs and ten removed pairs matched in both directions for
+80 checks. Each actor had to be globally searchable by its full handle.
+Three other pairs lacked two visible profiles and were excluded. This
+sample checked state after ingestion. It did not measure transition delay.
