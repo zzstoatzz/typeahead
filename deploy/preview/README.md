@@ -215,21 +215,27 @@ Keep the identity key off the server. The stream includes private requests
 and moderation records. Never send it to a terminal or logs.
 
 ```bash
-set -euo pipefail
-umask 077
-script=deploy/preview/recovery.py
-scratch=$(mktemp -d)
-trap 'rm -rf -- "$scratch"' EXIT
-ssh -o StrictHostKeyChecking=yes "$PREVIEW_HOST" \
-  'runuser -u ta66web -- python3 - --capture' < "$script" |
-  age -r "$BACKUP_RECIPIENT" -o "$scratch/state.age"
-age -d -i "$BACKUP_IDENTITY" -o "$scratch/state.zip" "$scratch/state.age"
-uv run --no-project python "$script" --verify < "$scratch/state.zip"
-mv "$scratch/state.age" "preview-$(date -u +%Y%m%dT%H%M%SZ).zip.age"
+export BACKUP_IDENTITY="$HOME/.config/age/preview.key"
+export BACKUP_DIR="$HOME/.local/share/typeahead-preview"
+deploy/preview/pull-backup.sh ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$PREVIEW_HOST"
 ```
 
-For recovery, decrypt a trusted copy to private scratch as above. Replace
-`--verify` with `--restore /path/to/new-directory`. The new directory must
+The receiver derives the public recipient from the local age key file.
+Each pull tests a complete restore in private scratch before publishing
+the encrypted file. A failed transfer exits nonzero and leaves previous
+copies intact. Run on an independent receiver and monitor the last
+successful pull. The script does not schedule transfers or prune archives.
+
+For recovery, use a trusted copy on a private filesystem.
+
+```bash
+set -euo pipefail
+umask 077
+age -d -i "$BACKUP_IDENTITY" "$ARCHIVE" |
+  uv run --no-project python deploy/preview/recovery.py --restore /path/to/new-directory
+```
+
+The new directory must
 not exist. The output contains both databases and the original seed. Restore rotates
 the local control generation before publishing the directory. A store
 that has seen a later sequence will then replay retained requests and
