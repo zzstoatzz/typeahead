@@ -302,6 +302,34 @@ Ten active pairs and ten removed pairs matched in both directions for
 Three other pairs lacked two visible profiles and were excluded. This
 sample checked state after ingestion. It did not measure transition delay.
 
+### Follow replay and interruption drill
+
+A second Marco process opened the sealed 39.36M-DID base read-only,
+with a private manifest, writable change directory and loopback-only
+Jetstream v2 fixture. The fixture used a separate source cursor and
+reconstructed events from local follow records with fresh timestamps.
+An isolated gateway used the fixture source name and ports, its own
+control and stats copies and the running actor index for reads.
+
+- For four recorded pairs, compare absence, creation and deletion through
+  both API names in both directions. All 48 searches returned the expected
+  membership. The two graph directions converged within 13–14 ms of
+  enqueuing the event, including a 10 ms polling interval. The four
+  sequential API checks finished within 80–128 ms of each event. These
+  times exclude upstream delivery.
+- A 48,110-follower group also passed 16 checks, including a second
+  record key for the same pair. Removing the first key kept membership.
+  Removing the last key cleared it.
+- After forcibly restarting the disposable process, it requested cursor
+  80 with the fixture at 84. It recovered one retained follow and applied
+  a deletion queued during the interruption. Eight API checks passed.
+  The warm restart was already serving when first probed. Separately
+  pausing the process for 5.5 seconds produced global 200 and scoped 503.
+  Scoped search returned 200 with the deletion still applied on resume.
+
+This tests replay on the same host. It does not measure end-to-end
+delivery from the public network or recovery from losing the host.
+
 ### Local monitoring
 
 The enabled `ta66-monitor.timer` runs every minute, including after a
