@@ -78,6 +78,7 @@ test("reject forged proof, missing IP, wrong origin or insecure configuration", 
   expect((await edgeRead(direct, env, fail))?.status).toBe(403);
   expect(await edgeRead(read("192.0.2.1", "/admin"), env, fail)).toBeNull();
   expect(
-    await edgeRead(new Request(direct.url, { method: "POST" }), env, fail),
-  ).toBeNull();
+    (await edgeRead(new Request(direct.url, { method: "POST" }), env, fail))
+      ?.status,
+  ).toBe(405);
 });

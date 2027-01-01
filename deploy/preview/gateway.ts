@@ -1,5 +1,5 @@
 import { reference } from "./reference";
-import { paths, searchPaths, validSecret } from "./edge";
+import { publicPath, paths, searchPaths, validSecret } from "./edge";
 import { admittedRead } from "./ingress";
 import { sourceIcon } from "./icon";
 import { limiter, apiLimits, reserveScope } from "./limits";
@@ -256,36 +256,6 @@ const edgeSecret = process.env.API_INGRESS_SECRET;
 if (edgeSecret !== undefined && (!validSecret(edgeSecret) ||
     edgeSecret === env.ADMIN_SECRET || edgeSecret === env.SLOT_CONTROL_SECRET))
   throw Error("invalid or reused API ingress secret");
-const allowed = new Set([
-  "/",
-  "/stats",
-  "/source-icon",
-  "/apple-touch-icon.png",
-  "/favicon.ico",
-  "/og-image",
-  "/og-image/first",
-  "/eval",
-  "/eval/data.json",
-  "/docs",
-  "/architecture",
-  "/llms.txt",
-  "/site.webmanifest",
-  "/favicon.svg",
-  "/health/freshness",
-  "/health/control",
-  "/health/search",
-  "/first",
-  "/request-indexing",
-  "/reputation",
-  "/debug/reputation",
-  "/wrapped",
-  "/wrapped/",
-  "/wrapped/og.png",
-  "/sitemap.xml",
-  "/.well-known/atproto-did",
-  "/robots.txt",
-  ...paths,
-]);
 const pricey = limiter(20),
   limiterWrite = limiter(5),
   all = limiter(300);
@@ -306,7 +276,7 @@ async function run(r: Request) {
       status: 308,
       headers: { Location: site.origin + path + u.search },
     });
-  if (!allowed.has(path) && !path.startsWith("/first/"))
+  if (!publicPath(path))
     return fail("NotFound", 404);
   if (u.search.length > 4096 || p.has("shadow_scope"))
     return fail("InvalidRequest", 400);
@@ -317,10 +287,16 @@ async function run(r: Request) {
   )
     return fail("MethodNotAllowed", 405);
   let admission: ReturnType<typeof admittedRead> = null;
-  if (edgeSecret && r.method === "GET" && paths.includes(path)) {
-    admission = admittedRead(r, edgeSecret);
-    if (!admission) return fail("Forbidden", 403);
-    r = admission.request;
+  // The local monitor uses loopback without tunnel headers.
+  const localProbe = path === "/health/freshness" && r.method === "GET" &&
+    !r.headers.has("cf-connecting-ip") && !r.headers.has("authorization");
+  if (edgeSecret && !localProbe) {
+    const verified = admittedRead(r, edgeSecret);
+    if (!verified) return fail("Forbidden", 403);
+    r = verified.request;
+    // Only XRPC GETs were debited at the edge. Indexing retains its
+    // own gateway quota, and no caller can forward an admin credential.
+    if (r.method === "GET" && paths.includes(path)) admission = verified;
   }
   const ip = r.headers.get("cf-connecting-ip") || "local";
   if (active > 60 || (!(r.method === "GET" && paths.includes(path)) &&

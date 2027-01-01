@@ -12,6 +12,41 @@ export const paths = [
   "/xrpc/app.bsky.actor.getProfiles",
 ];
 
+const allowed = new Set([
+  "/",
+  "/stats",
+  "/source-icon",
+  "/apple-touch-icon.png",
+  "/favicon.ico",
+  "/og-image",
+  "/og-image/first",
+  "/eval",
+  "/eval/data.json",
+  "/docs",
+  "/architecture",
+  "/llms.txt",
+  "/site.webmanifest",
+  "/favicon.svg",
+  "/health/freshness",
+  "/health/control",
+  "/health/search",
+  "/first",
+  "/request-indexing",
+  "/reputation",
+  "/debug/reputation",
+  "/wrapped",
+  "/wrapped/",
+  "/wrapped/og.png",
+  "/sitemap.xml",
+  "/.well-known/atproto-did",
+  "/robots.txt",
+  ...paths,
+]);
+
+export function publicPath(path: string) {
+  return allowed.has(path) || path.startsWith("/first/");
+}
+
 export type Edge = Pick<
   Env,
   "RATE_LIMITER" | "RATE_LIMITER_ALLOWED" | "RATE_LIMIT_ALLOWLIST"
@@ -32,7 +67,12 @@ export async function edgeRead(
   send: (request: Request) => Promise<Response> = fetch,
 ) {
   const url = new URL(request.url);
-  if (request.method !== "GET" || !paths.includes(url.pathname)) return null;
+  if (!publicPath(url.pathname) || request.method === "OPTIONS") return null;
+  if (
+    !["GET", "HEAD"].includes(request.method) &&
+    !(request.method === "POST" && url.pathname === "/request-indexing")
+  )
+    return new Response(null, { status: 405 });
   const origin = new URL(env.API_INGRESS_ORIGIN);
   if (
     origin.protocol !== "https:" ||
@@ -44,7 +84,11 @@ export async function edgeRead(
   }
   const ip = clientIP(request);
   if (ip === "unknown") return new Response(null, { status: 403 });
-  if (!(await apiLimiter(env, ip).limit({ key: ip })).success)
+  if (
+    request.method === "GET" &&
+    paths.includes(url.pathname) &&
+    !(await apiLimiter(env, ip).limit({ key: ip })).success
+  )
     return rateLimited();
   const headers = new Headers({
     authorization: "Bearer " + env.API_INGRESS_SECRET,
@@ -62,6 +106,8 @@ export async function edgeRead(
   }
   return send(
     new Request(origin.origin + url.pathname + url.search, {
+      // request-indexing uses only its query string. Never relay a body.
+      method: request.method,
       headers,
       redirect: "manual",
       signal: request.signal,

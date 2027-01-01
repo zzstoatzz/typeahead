@@ -37,11 +37,14 @@ test("workerd enforces the two quotas before dispatching the four XRPC reads", a
         name: "origin",
         modules: true,
         script: `let n=0;
-      export default { fetch(r) {
+      export default { async fetch(r) {
         const u=new URL(r.url);
         if(u.origin!=="https://private.invalid" ||
           r.headers.get("authorization")!=="Bearer ${secret}" ||
           r.headers.has("cookie")) return new Response(null,{status:403});
+        if(u.pathname==="/.well-known/atproto-did") return new Response("did:plc:helsinki");
+        if(u.pathname==="/first") return new Response(null,{status:302,headers:{location:"/first/a"}});
+        if(u.pathname==="/request-indexing") return Response.json([r.method,u.search,await r.text()]);
         if(u.searchParams.has("redirect")) return Response.redirect("https://example.invalid");
         return Response.json([++n,u.pathname,u.search,r.headers.get("x-typeahead-client-ip")]);
       }}`,
@@ -64,8 +67,24 @@ test("workerd enforces the two quotas before dispatching the four XRPC reads", a
     expect(options.status).toBe(204);
     expect(options.headers.get("Access-Control-Allow-Origin")).toBe("*");
     expect(await (await get("/.well-known/atproto-did", normal)).text()).toBe(
-      "did:plc:fixture",
+      "did:plc:helsinki",
     );
+    expect((await get("/admin/domain-block", normal, "POST")).status).toBe(404);
+    const write = await mf.dispatchFetch(
+      "https://public.invalid/request-indexing?handle=example.test",
+      {
+        method: "POST",
+        headers: { "cf-connecting-ip": normal, authorization: "Bearer fake" },
+        body: "discard",
+      },
+    );
+    expect(await write.json()).toEqual(["POST", "?handle=example.test", ""]);
+    const first = await mf.dispatchFetch("https://public.invalid/first?q=a", {
+      redirect: "manual",
+      headers: { "cf-connecting-ip": normal },
+    });
+    expect(first.status).toBe(302);
+    expect(first.headers.get("location")).toBe("/first/a");
     let total = 0;
     for (const [ip, limit] of [
       [normal, 60],

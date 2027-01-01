@@ -423,7 +423,7 @@ both quotas with synthetic addresses on an isolated listener. Before any
 switch verify the approved exception list or arrange for the existing
 edge check to stay authoritative without charging requests twice.
 
-#### Optional edge quota handoff
+#### Optional edge routing for the entire public site
 
 This path is disabled on the public preview. It allows the existing
 Worker to keep both rate limit bindings and its private list. Only a
@@ -437,23 +437,28 @@ moderation, stats and scope checks.
 - Build `deploy/preview/edge-worker.ts` as the alternate entry point
   using the public Worker's compatibility settings and both rate limit
   bindings. Keep production configuration unchanged during rehearsals.
-  The wrapper forwards the four GET methods, preserves the original
-  scheduled handler, RouteAuthority and other routes, and returns 503
-  for transport errors or redirects. It never retries a failed scoped
-  search against a backend that might ignore the scope. Restore the
-  original entry point to roll back. Removing credentials alone will
-  make reads fail.
-- This is an API rehearsal only. The original handler still owns pages,
-  control writes, stats reads and scheduled jobs. Do not split writes
-  and reads across databases during a real switch. Arrange a consistent
-  route for the rest of the site and reconcile controls first.
+  The Worker and gateway share the public path list in `edge.ts`.
+  The wrapper forwards site reads and indexing POSTs to Helsinki.
+  Indexing accepts the query string only. The Worker drops request bodies,
+  cookies and inbound authorization. It permits the local 302s for
+  `/first` and `/request-indexing` and returns 503 for other redirects
+  or transport failures. It never retries a failed search or write.
+- The original Worker still handles preflight, legacy slot reads and
+  scheduled jobs. Those jobs monitor the original stack. Do not treat
+  them as evidence of Helsinki health. Public `/admin/*` is disabled
+  to prevent edits to the wrong database. Use the private moderation
+  socket on the new host. Reconcile changes before switching or rolling
+  back. Restore the original entry point to roll back. Removing credentials
+  alone will make reads fail.
 - `API_INGRESS_ORIGIN` must be a dedicated HTTPS origin with no path or
   trailing slash. Bind it to the isolated gateway through a trusted tunnel,
-  restrict it to those four reads, disable caching, and set the tunnel's
+  restrict it to the public paths, disable caching, and set the tunnel's
   HTTP Host to the configured site hostname. Keep the API origin outside
   the Worker route. Never redirect or log the authorization header.
-- With the secret configured the gateway denies direct API reads. It
-  consumes one request-local permit for an authenticated read. The Worker
+- With the secret configured the gateway requires proof for site and
+  API requests except OPTIONS and the headerless loopback freshness
+  probe. Only the four XRPC GETs consume a permit from the edge.
+  Page and indexing limits remain local. The Worker
   discards inbound credentials and derives the client IP from Cloudflare.
   Edge 429s stay at the edge and are absent from local gateway stats.
 - Test both quotas, aliases, scoped reads, direct rejection and latency
@@ -470,7 +475,11 @@ four methods, plus preflight, service identity and redirect handling.
 On January 1, 2027 an isolated workerd run used SSH to reach a disposable
 Helsinki gateway with separate databases. Both test tiers returned 200
 for all four reads, with identical ordered DIDs on the two scoped aliases.
-A direct unauthenticated search returned 403. This does not exercise
+The canonical host build returned the service DID, homepage, docs,
+architecture, stats, eval and freshness. The two local redirects passed.
+The disposable databases gained four searches and one indexing request
+using a synthetic identity and mocked identity services. A direct
+unauthenticated search returned 403. This does not exercise
 distributed Cloudflare counters, deployed secrets or public tunnel timing.
 
 ### Rehearse writes during switch and rollback
