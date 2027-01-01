@@ -117,3 +117,41 @@ misses, or 12.0% total coverage. The sample omits most requests. This is a
 projection for that strategy only. Keeping 1,000 entries current every minute
 would require 16.7 refreshes/s even with one shared producer. Graph filters
 must never reuse a global response. The preview has no edge result cache.
+
+### Compare production controls before a rehearsal
+
+The preview keeps its own authority. From the repository root on a trusted
+operator workstation with read access to production D1, pipe a single
+snapshot to a verified preview SSH host. Keep the payload out of logs.
+The export includes private indexing requests and excludes operator notes.
+
+```sh
+set -o pipefail
+uv run --no-project python deploy/preview/reconcile.py --export |
+  ssh -o StrictHostKeyChecking=yes "$PREVIEW_HOST" \
+    'runuser -u ta66web -- python3 /opt/ta66-live/reconcile.py'
+```
+
+The receiver compares actual overrides and domains. Each database has
+independent revision and sequence numbers. Preserve the original
+`initial.used` with the control database to identify the source generation.
+A generation mismatch, older source revision than the seed, snapshot older
+than a minute, differing rules or more than 500 retained requests stops the
+import. Resolve policy differences with the preview's local admin interface.
+Never install a production secret on the preview host.
+
+Exit 2 means the preview lacks a recent enough indexing request. Append
+`--apply` to the **receiver** command to queue the latest outstanding
+refresh per DID in one local transaction. It preserves existing rows and
+uses local sequence numbers. Repeat the read-only check after a poll.
+Exit 3 means the store has yet to acknowledge the checked local position
+or its observations are stale. The cursor proves queue consumption, not
+successful remote profile fetches. Check freshness and profile behavior
+separately.
+
+On January 1, 2027 UTC, one override and three blocked domains matched.
+Thirteen requests in the seven-day window covered four identities. One
+already had a newer preview request. The preview consumed the remaining
+three, and a repeat check found zero pending. This is a point-in-time
+check. Any future switch must account for writes during the transition
+and repeat the check at the boundary.

@@ -8,4 +8,4 @@ bun build.ts
 bun build integration.ts --target=bun --outfile dist/integration.js
 cp ../../node_modules/workers-og/dist/*.wasm dist/
 cp -R ../../migrations/{control,stats}-d1 dist/
-cp backup.{py,service,timer} scope-test.py run control.ts unit provision.sh slot.sh dist/
+cp backup.{py,service,timer} scope-test.py reconcile.py run control.ts unit provision.sh slot.sh dist/
