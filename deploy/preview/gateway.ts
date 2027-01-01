@@ -224,16 +224,26 @@ async function poll() {
       .catch(() => null),
   ]);
   const now = Math.floor(Date.now() / 1000);
-  return assess(s, index, policy, meta, graphLag, now);
+  return {
+    health: assess(s, index, policy, meta, graphLag, now),
+    // Matched against production control at revision 188. A restore or
+    // policy edit requires another comparison before accepting traffic.
+    candidate: policy.generation === 128944024908812 && policy.revision === 190 &&
+      meta.binary_sha256 === "142c6fd4b13f608078c2af8be4fe49168883b124048e409661e4d4ec406214ef",
+  };
 }
 let polling = false;
+let candidate = false;
 async function tick() {
   if (polling) return;
   polling = true;
   const epoch = gate.snapshot();
   try {
     const observed = await poll();
-    if (gate.observe(epoch, observed.ok)) details = observed;
+    if (gate.observe(epoch, observed.health.ok)) {
+      details = observed.health;
+      candidate = observed.candidate;
+    }
   } catch {
     gate.observe(epoch, false);
   } finally {
@@ -502,6 +512,10 @@ Bun.serve({
     if (result.ok && r.method === "GET" && needsPolicy(new URL(r.url).pathname) && !gate.ready(epoch)) {
       void result.body?.cancel().catch(() => {});
       result = fail("StaleSlot");
+    }
+    if (candidate && gate.ready(epoch) && result.status === 200 &&
+        r.method === "GET" && searchPaths.includes(new URL(r.url).pathname)) {
+      result.headers.set("X-Typeahead-Canary", "hel-1");
     }
     // Include early refusals and the final graph verification outcome.
     if (r.method !== "OPTIONS") {

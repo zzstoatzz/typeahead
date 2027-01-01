@@ -1,5 +1,11 @@
 # Independent typeahead preview
 
+The production Worker can use this host for a 5% search canary. Only
+successful searches from the approved reader and control generation at
+the compared policy revision get the hel-1 response marker. Keep scope
+acknowledgements intact. A new reader, policy change or restore requires
+another comparison with production before updating the pins.
+
 The preview has no access to production routing or the production control and statistics databases. Use its own hostname for API requests, profiles, indexing, stats and health. The `site.json` settings apply to the home page and canonical origin. Other pages still carry typeahead branding.
 
 ```

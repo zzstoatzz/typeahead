@@ -246,7 +246,7 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
     const backendTiming = retainedBackendTiming(timing);
     if (backendTiming) response.headers.append("Server-Timing", backendTiming);
     response.headers.set("X-Typeahead-Cache-Generation", cacheGeneration);
-    for (const header of ["X-Typeahead-Engine", "X-Typeahead-Format", "X-Typeahead-Build", "X-Typeahead-Binary-Sha256", "X-Typeahead-Retrieval-Strategy", "X-Typeahead-Machine-Id", "X-Typeahead-Machine-Version"]) {
+    for (const header of ["X-Typeahead-Pds", "X-Typeahead-Prefer-Pds", "X-Typeahead-Preference", "X-Typeahead-Boost", "X-Typeahead-Engine", "X-Typeahead-Format", "X-Typeahead-Build", "X-Typeahead-Binary-Sha256", "X-Typeahead-Retrieval-Strategy", "X-Typeahead-Machine-Id", "X-Typeahead-Machine-Version"]) {
       const value = backendRes.headers.get(header);
       if (value !== null) response.headers.set(header, value);
     }
