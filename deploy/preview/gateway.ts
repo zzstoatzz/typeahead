@@ -442,11 +442,18 @@ Bun.serve({
   maxRequestBodySize: 16384,
   idleTimeout: 30,
   async fetch(r) {
+    const received = Date.now();
+    const start = performance.now();
     const result = await run(r).catch((e) => {
       console.error("handler", e.message);
       return fail("Unavailable");
     });
     for (const [k, v] of Object.entries(headers)) result.headers.set(k, v);
+    // Worker time excludes graph traversal and membership checks.
+    result.headers.append(
+      "Server-Timing",
+      `gateway;dur=${(performance.now() - start).toFixed(2)};desc="${received}"`,
+    );
     return result;
   },
 });

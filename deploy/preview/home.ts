@@ -163,7 +163,7 @@ export function render(config = site) {
   );
   change(
     "saveUrl(false); search(200);",
-    "if (!picking) saveUrl(false); search(150);",
+    "if (!picking) saveUrl(false); search(direction && !picking ? 150 : 55);",
   );
   change(
     "if (!results.classList.contains('show')",

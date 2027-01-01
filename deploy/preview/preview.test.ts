@@ -70,6 +70,7 @@ test("account selection uses global suggestions and preserves an existing search
     expect(page).toContain('data-mode="' + key + '"');
   expect(page).not.toContain(">Apply</button>");
   expect(page).toContain("if (!picking) includeScope(params)");
+  expect(page).toContain("search(direction && !picking ? 150 : 55)");
   expect(page).toContain("switchScope(picking,actor.handle)");
   expect(page).toContain("if (picking) q.value = savedQuery");
 });

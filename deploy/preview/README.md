@@ -14,7 +14,11 @@ On the homepage choose Following or Followers, then type a name, handle or DID. 
 Global requests use the existing Worker handlers directly. Add exactly one of
 `followingOf` and `followersOf` to either search endpoint with a handle or DID.
 The gateway resolves the subject locally, reads a bounded set of follows, then
-intersects DID postings during ranking. A file with a random key is shared
+checks membership during ranking. For up to 1,024 members the query intersects
+DID postings. Larger groups use a request-local hash set to check each rank
+key's DID before reading the stored profile. Both paths retain the deadline,
+moderation checks and final ranking. Sparse matches can still exhaust the
+deadline. A file with a random key is shared
 read-only with the index for the duration of that search. A second check
 rejects an answer containing a DID outside the set. The lab rejects oversized
 groups (400 pages), slow graph reads and concurrent scoped requests above three.
@@ -60,3 +64,33 @@ second during ingestion for one minute. All 2,160 generated requests completed
 successfully. Median was 16.6 ms, p95 23.1 ms and p99 27.7 ms. The distribution
 used measured term lengths and limits. It excludes TLS, the gateway and scoped
 queries.
+
+### Follow search and US latency, 2027-01-01 UTC
+
+Run `python3 scope-test.py` in the install directory as the gateway user on
+the isolated host. It puts the 41st global hit for `alex` in groups on both
+sides of the threshold and verifies the first scoped hit. It also checks
+empty groups and subsequent global results. Run outside a ranking refresh.
+
+A fixed 14.99M-profile restore tested four queries across eight scopes
+(including global). The prior engine completed 25 of 32. The new one matched
+all 25 ordered responses, completed 31 under concurrent testing and 32 on
+repeat. A 2,000-member search timed out once. A 104,349-member follower search
+for `as` fell from a deadline error to 53 ms inside the restored index. The live
+preview still spent roughly 420 ms resolving and loading the group. Graph
+membership and results are rebuilt on each request.
+
+The gateway adds a Server-Timing entry with total handler duration in ms
+and receipt time in Unix milliseconds as the description. Compare changes
+in transit time from the same client. Clock offset prevents accurate one-way
+measurements. The preview input waits 55 ms after typing for global searches
+and account suggestions and 150 ms for graph searches.
+
+A North American replay used sampled production alias-route traces from
+December 18–24 UTC to rank plain alphanumeric query and limit pairs (8, 10
+or 35). In December 25–31, 116 of 2,277 sampled requests were hits. Assuming
+the top 1,000 pairs were always fresh everywhere would cover 158 additional
+misses, or 12.0% total coverage. The sample omits most requests. This is a
+projection for that strategy only. Keeping 1,000 entries current every minute
+would require 16.7 refreshes/s even with one shared producer. Graph filters
+must never reuse a global response. The preview has no edge result cache.

@@ -1,9 +1,10 @@
 --- a/services/tantivy/src/engine.rs
 +++ b/services/tantivy/src/engine.rs
-@@ -920,10 +920,23 @@
+@@ -919,11 +919,24 @@
+         pds_first: bool,
          boost: Option<f32>,
          deadline: Option<Instant>,
-     ) -> Result<SearchResult> {
++    ) -> Result<SearchResult> {
 +        self.scoped_until(q,limit,pds,preference,pds_first,boost,deadline,None)
 +    }
 +    pub fn scoped_until(
@@ -16,7 +17,7 @@
 +        boost: Option<f32>,
 +        deadline: Option<Instant>,
 +        members: Option<&[String]>,
-+    ) -> Result<SearchResult> {
+     ) -> Result<SearchResult> {
          // A relaxed key can visit more candidates than the range it stands
          // for; when that runs out of budget the ranges answer instead.
 -        match self.search_with(q, limit, pds, preference, pds_first, boost, Some(self.relax_after_terms), deadline) {
@@ -34,18 +35,73 @@
      ) -> Result<SearchResult> {
          let generation = self.snapshot();
          if !self.generation_ready(&generation) {
-@@ -1041,6 +1055,11 @@
+@@ -984,6 +998,21 @@
+                 segments: generation.searcher.segment_readers().len(),
+             });
+         }
++        // Use the DID already in every rank key. Building a TermSetQuery for
++        // every pass walks the DID dictionaries even for very narrow queries.
++        // Small scopes can exhaust a broad prefix before finding even one
++        // eligible actor. Keep the inverted index intersection for those.
++        let scope = members.filter(|ids| ids.len() > 1024)
++            .map(|ids| ids.iter().map(String::as_str).collect::<HashSet<_>>());
++        let in_scope = |key: &str| -> Result<bool> {
++            let Some(ids) = &scope else { return Ok(true) };
++            if deadline.is_some_and(|end| Instant::now() >= end) {
++                return Err(Error::Deadline);
++            }
++            let (_, did) = key.split_once('|')
++                .ok_or_else(|| Error::Storage("invalid rank encoding".into()))?;
++            Ok(ids.contains(did))
++        };
+         let mut budget = Budget {
+             remaining: self.max_candidates,
+             visited: 0,
+@@ -1041,6 +1070,16 @@
                          generation.policy.is_some(),
                          relax_after,
                      )?;
 +                    let query = match members {
-+                        None => query,
-+                        Some([]) => Box::new(EmptyQuery) as Box<dyn Query>,
-+                        Some(dids) => all(vec![query,Box::new(TermSetQuery::new(dids.iter().map(|d| Term::from_field_text(self.fields.did,d))))]),
++                        Some([]) => continue,
++                        Some(ids) if scope.is_none() => all(vec![
++                            query,
++                            Box::new(TermSetQuery::new(ids.iter().map(|id| {
++                                Term::from_field_text(self.fields.did, id)
++                            }))),
++                        ]),
++                        _ => query,
 +                    };
                      let weight =
                          query.weight(EnableScoring::disabled_from_searcher(&generation.searcher))?;
                      let hydrating = generation.policy.is_some()
+@@ -1125,11 +1164,16 @@
+                                 let mut accepted = 0;
+                                 while scorer.doc() != TERMINATED && accepted < limit {
+                                     let doc = scorer.doc();
+-                                    budget.visit()?;
++                                    if scope.is_none() { budget.visit()?; }
+                                     segments_visited.insert(ordinal);
+                                     if !segment.is_deleted(doc) {
+                                         let key = rank_merge::rank_key(rank, doc)?;
+                                         rank_head_reads += 1;
++                                        if !in_scope(&key)? {
++                                            scorer.advance();
++                                            continue;
++                                        }
++                                        if scope.is_some() { budget.visit()?; }
+                                         if consider(key, DocAddress::new(ordinal as u32, doc))? {
+                                             accepted += 1;
+                                         }
+@@ -1150,7 +1194,8 @@
+                                     // nothing is read that the loop would not reach
+                                     while ahead.len() < (limit - accepted).min(PREFETCH) {
+                                         match merge.next()? {
+-                                            Some(next) => ahead.push_back(next),
++                                            Some(next) if in_scope(&next.0)? => ahead.push_back(next),
++                                            Some(_) => continue,
+                                             None => break,
+                                         }
+                                     }
 --- a/services/tantivy/src/server.rs
 +++ b/services/tantivy/src/server.rs
 @@ -277,16 +277,27 @@
