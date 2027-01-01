@@ -1,6 +1,28 @@
 import { test, expect } from "bun:test";
-import { apiLimits, reserveScope } from "./limits";
+import { apiLimits, reserveScope, scopeSlots } from "./limits";
 import { apiLimiter } from "../../src/utils";
+
+test("a fourth scope can take the next slot without increasing concurrency", async () => {
+  const slots = scopeSlots();
+  for (let i = 0; i < 3; i++) expect(await slots.acquire()).toBe(true);
+  const fourth = slots.acquire();
+  expect(await slots.acquire()).toBe(false);
+  slots.release();
+  expect(await fourth).toBe(true);
+  const next = slots.acquire();
+  expect(await slots.acquire()).toBe(false);
+  slots.release();
+  expect(await next).toBe(true);
+});
+
+test("an expired scope cannot take a released slot", async () => {
+  const slots = scopeSlots(1);
+  for (let i = 0; i < 3; i++) expect(await slots.acquire()).toBe(true);
+  expect(await slots.acquire()).toBe(false);
+  slots.release();
+  expect(await slots.acquire()).toBe(true);
+  expect(await slots.acquire()).toBe(false);
+});
 
 test("scoped requests share a minute with ordinary reads and consume one token", async () => {
   let clock = 100;

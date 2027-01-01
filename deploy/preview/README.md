@@ -47,6 +47,8 @@ Other errors propagate. Search keeps its own retry policy.
 Both paths recheck returned DIDs against the live graph and check freshness
 before responding. No membership persists across searches. Graph reads can
 span multiple revisions. The gateway admits three simultaneous scoped searches.
+One additional request can wait up to 100 ms for a slot. Further requests
+and expired waits receive a 503 GraphBusy response.
 Sparse matches can still exhaust the deadline. Deploy the patched index before
 the gateway and restart both when upgrading from the file-only version.
 
@@ -882,3 +884,28 @@ credentials are passed to the helper. It accepts images up to 256 KiB and
 has a 4.5 second process timeout. IPv6-only sources and unavailable icons
 use the stats page fallback. Responses are sandboxed. The process cache
 holds at most 128 entries and allows four concurrent external fetches.
+
+### January 1, 2027, 23:44 UTC · 8 GiB preview
+
+Two five-minute loopback runs used 36 searches/s through the live gateway
+with ingestion enabled, including 1,028 scoped requests per run. During
+a 51.4 s Marco checkpoint (278 MB of patches), one fourth concurrent
+scope received GraphBusy. Four simultaneous requests reproduced that
+failure and all four succeeded after adding the bounded wait.
+
+The second run peaked at three concurrent requests and returned 10,800
+valid responses. Its checkpoint was smaller (12 MB in 7.3 s). Global
+p95/p99 was 8/19 ms and scoped p95/p99 was 44/67 ms. Ten-second samples
+showed at most 5 s of index lag and 7 ms of graph lag. Public warm
+median times over 39 requests per service were 100 ms on Fly and 172 ms
+on preview via ORD, 159 ms and 69 ms via WAW. All 80 pairs including
+cold requests had identical actor DID order.
+
+An isolated workerd instance loaded the original, alternate and original
+entry points in sequence. Both search aliases reached the serving Fly
+slot, the public preview via a read-only adapter, then Fly again. Local
+D1 search totals were 2, 2 and 4. This did not deploy a Cloudflare route
+or test live credential provisioning. A separate in-memory rehearsal
+with current control snapshots replayed one preview-only request and
+four simulated writes with none pending, and refused policy drift.
+Repeat reconciliation at the actual switch with policy edits paused.

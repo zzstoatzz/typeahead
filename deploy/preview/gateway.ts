@@ -3,7 +3,7 @@ import { reference } from "./reference";
 import { operatorRoute, publicPath, paths, searchPaths, validSecret } from "./edge";
 import { admittedRead } from "./ingress";
 import { sourceIcon } from "./icon";
-import { limiter, apiLimits, reserveScope } from "./limits";
+import { limiter, apiLimits, reserveScope, scopeSlots } from "./limits";
 import { rateLimited } from "../../src/utils";
 import { localSlot } from "./local-slot";
 import { serviceDid } from "./identity";
@@ -281,8 +281,8 @@ if (moderationSecret !== undefined && (!edgeSecret || !validSecret(moderationSec
 const pricey = limiter(20),
   limiterWrite = limiter(5),
   all = limiter(300);
-let active = 0,
-  scoped = 0;
+let active = 0;
+const scoped = scopeSlots();
 function needsPolicy(path: string) {
   return paths.includes(path) || path.startsWith("/first") ||
     path === "/request-indexing" || path === "/debug/reputation" ||
@@ -391,12 +391,12 @@ async function run(r: Request) {
       if (r.method !== "GET") return fail("MethodNotAllowed", 405);
       const permit = admission?.permit ?? await reserveScope(r, env);
       if (!permit) return rateLimited();
-      if (scoped >= 3) return fail("GraphBusy");
-      scoped++;
       const key = crypto.randomUUID().replaceAll("-", ""),
         file = dir + "/scope/" + key;
       let close: (() => void) | undefined;
+      if (!(await scoped.acquire())) return fail("GraphBusy");
       try {
+        if (!ready() || !details.graph_ready) return fail("StaleSlot");
         const [target] = await slotProfiles(env, [scopes[0].replace(/^@/, "")]);
         if (!target) return fail("ScopeActorNotFound", 404);
         const inbound = p.has("followersOf");
@@ -429,7 +429,7 @@ async function run(r: Request) {
         }
         return response;
       } finally {
-        scoped--;
+        scoped.release();
         close?.();
         try {
           unlinkSync(file);

@@ -1,5 +1,36 @@
 import { apiLimiter, clientIP } from "../../src/utils";
 
+// Keep the graph work bounded even when several lookups finish together.
+// Hand the next free slot directly to the sole waiter.
+export function scopeSlots(waitMs = 100) {
+  let active = 0;
+  let waiting: (() => void) | undefined;
+  return {
+    async acquire(): Promise<boolean> {
+      if (active < 3) {
+        active++;
+        return true;
+      }
+      if (waiting) return false;
+      return new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => {
+          waiting = undefined;
+          resolve(false);
+        }, waitMs);
+        waiting = () => {
+          clearTimeout(timer);
+          waiting = undefined;
+          resolve(true);
+        };
+      });
+    },
+    release() {
+      if (waiting) waiting();
+      else active--;
+    },
+  };
+}
+
 // Local fixed windows, shared by the two search and two profile routes.
 export function limiter(max: number, now = Date.now) {
   const counts = new Map<string, number>();
