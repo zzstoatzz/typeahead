@@ -5,6 +5,20 @@ parts; read it first.
 
 ## Search canary
 
+For an operator-only comparison while the public switch is off, use a
+short-lived random 32-byte token encoded in lowercase hex. Write only
+the SHA-256 hex digest of its ASCII encoding to the separate KV key
+`search-probe-v1` with an expiration. Send `X-Client: typeahead-ops` and
+`Authorization: TypeaheadProbe <token>` only to the canonical search API.
+Use a private pipe for the header. Never log it. Delete the key after the
+run and allow for propagation. A stale or absent credential cannot opt in.
+The trial still requires the normal quota, cache miss, policy match, origin
+acknowledgements and deadline. Its event is `search_probe_v1`.
+The response's Server-Timing gives the KV lookup, concurrent D1 and
+origin header waits, gateway work and body read in milliseconds. The gateway
+duration is part of the header wait. Missing stages at timeout are incomplete,
+not zero. Compare total client time including Fly fallback.
+
 The public Worker samples each origin search independently after cache lookup.
 Both aliases qualify. Only the value `hel-1` at KV key `search-canary-v1`
 enables the trial. The fraction is fixed at 5%. To stop, put `off` at that

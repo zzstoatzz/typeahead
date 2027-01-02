@@ -1,4 +1,4 @@
-import { selected, tryHelsinki, type Trial } from "./search-canary";
+import { probeCredential, probeTiming, selected, tryHelsinki, type Trial } from "./search-canary";
 import { filterIdentityBody, filterIdentityResponse } from "../identity-policy";
 import { parseSearchScope, scopeAcknowledged, scopeParams, searchCacheGeneration, searchCacheUrl, validateBackendBody, type SearchScope } from "./search-contract";
 export { normalizePds } from "../pds";
@@ -139,9 +139,10 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
     logUnavailable("SearchConfigurationUnavailable");
     return json({ error: "SearchConfigurationUnavailable" }, 503);
   }
+  const probe = probeCredential(request);
   const cacheKey = new Request(
     searchCacheUrl(host, term, limit, scope, cacheGeneration),
-    request
+    probe ? { method: "GET" } : request
   );
   const cache = caches.default;
   const cached = await trace(ctx.tracing, "search.cache.lookup", () => cache.match(cacheKey));
@@ -174,8 +175,8 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
   try {
     const extra = scopeParams(scope).toString();
     const path = `/search?q=${encodeURIComponent(term)}&limit=${limit}${extra ? `&${extra}` : ""}`;
-    if (experiment && selected(Math.random())) {
-      trial = await tryHelsinki(env, path, limit, scope);
+    if (experiment && (probe || selected(Math.random()))) {
+      trial = await tryHelsinki(env, path, limit, scope, probe);
       if (trial.body !== undefined) {
         finalStatus = 200;
         const ms = Date.now() - t0;
@@ -183,7 +184,7 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
           backend_route_class: "helsinki", ingress_colo: ingressColo, search_ms: ms, cache_ms: cacheMs, backend_ms: trial.ms }));
         return new Response(trial.body, { headers: { ...CORS_HEADERS, "Content-Type": "application/json",
           "Cache-Control": "no-store", "X-Typeahead-Cache-Generation": cacheGeneration,
-          "Server-Timing": `cache;desc="miss";dur=${cacheMs}, origin;dur=${trial.ms}, search;dur=${ms}` } });
+          "Server-Timing": `cache;desc="miss";dur=${cacheMs}, origin;dur=${trial.ms}, search;dur=${ms}${probe ? ", " + probeTiming(trial) : ""}` } });
       }
     }
     const { SEARCH_CONTROL, ROUTE_AUTHORITY, SEARCH_BACKEND, SEARCH_BACKEND_URL } = env;
@@ -272,11 +273,12 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
     cacheable.headers.set("Cache-Control", "public, max-age=60");
     ctx.waitUntil(cache.put(cacheKey, cacheable));
 
+    if (probe && trial) response.headers.append("Server-Timing", probeTiming(trial));
     finalStatus = 200;
     return response;
   } finally {
     if (experiment) console.log(JSON.stringify({
-      event: "search_canary_v1", arm: trial && trial.reason !== "off" ? "hel" : "fly",
+      event: probe ? "search_probe_v1" : "search_canary_v1", arm: trial && trial.reason !== "off" ? "hel" : "fly",
       result: trial?.reason ?? "control", status: finalStatus, colo: ingressColo,
       region: request.cf?.continent ?? "unknown", length_group: term.length <= 2 ? "short" : "long",
       scoped, search_ms: Date.now() - t0, attempt_ms: trial?.ms,

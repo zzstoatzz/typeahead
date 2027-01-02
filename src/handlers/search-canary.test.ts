@@ -18,7 +18,7 @@ test("origin canary isolates the cache, enforces policy and falls back to the ro
   export default {fetch(r,env,ctx){
     Math.random=()=>r.headers.has('control')?0.9:0.01;
     const results=[{name:'generation',value:4720771491211528},{name:'policy_revision',value:r.headers.has('drift')?189:188}];
-    return handleSearch(r,{...env,SEARCH_CANARY:'hel-1',KV:{get:async()=>r.headers.has('off')?null:'hel-1'},
+    return handleSearch(r,{...env,SEARCH_CANARY:'hel-1',KV:{get:async key=>key==='search-probe-v1'?'3138bb9bc78df27c473ecfd1410f7bd45ebac1f59cf3ff9cfe4db77aab7aedd3':r.headers.has('off')?null:'hel-1'},
       CONTROL_DB:{prepare:()=>({all:async()=>({results})})},SEARCH_CONTROL:{},ROUTE_AUTHORITY:{idFromName:n=>n,get:()=>source}},ctx)
   }}`);
   const build = await Bun.build({ entrypoints: [entry], target: "browser" });
@@ -44,6 +44,18 @@ test("origin canary isolates the cache, enforces policy and falls back to the ro
       expect(r.status).toBe(200);
       expect(await r.json()).toEqual({actors:[{did:"did:plc:fixture",handle:expected+".test"}]});
     };
+    const probe = { control: "1", off: "1", "X-Client": "typeahead-ops", Authorization: "TypeaheadProbe " + "1".repeat(64) };
+    await check("unauthorized", "fly", { ...probe, Authorization: "TypeaheadProbe " + "2".repeat(64) });
+    await check("normal", "fly", { ...probe, "X-Client": "ordinary" });
+    const trial = await mf.dispatchFetch("https://public.test/xrpc/tech.waow.typeahead.searchActors?q=trial", { headers: probe });
+    expect(trial.headers.get("Server-Timing")).toContain('probe;desc="ok"');
+    expect(trial.headers.get("Server-Timing")).toContain('probe_d1;dur=');
+    expect(trial.headers.get("Server-Timing")).toContain('probe_headers;dur=');
+    expect(await trial.json()).toEqual({actors:[{did:"did:plc:fixture",handle:"hel.test"}]});
+    await check("trial", "fly", {off:"1"});
+    const refusal = await mf.dispatchFetch("https://public.test/xrpc/tech.waow.typeahead.searchActors?q=busy", {headers:probe});
+    expect(refusal.headers.get("Server-Timing")).toContain('probe;desc="http_503"');
+    expect(await refusal.json()).toEqual({actors:[{did:"did:plc:fixture",handle:"fly.test"}]});
     await check("hello&followersOf=ignored", "hel");
     await check("hello", "fly", {control:"1"});
     await check("disabled", "fly", {off:"1"});
