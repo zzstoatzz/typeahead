@@ -33,7 +33,6 @@ export default defineConfig(({ mode }): CloudflareConfig => {
             SERVICE_DID: bindings.text("did:plc:y6kywgnb7xletjpa5hhxmd4k"),
             PDS_UI_ENABLED: bindings.text("1"),
             SEARCH_CACHE_GENERATION: bindings.text("slots-20261114"),
-            SEARCH_CANARY: bindings.text("hel-1"),
             SEARCH_CONTROL: bindings.r2({ name: "typeahead-index" }),
             ROUTE_AUTHORITY: bindings.durableObject({ worker: publicName, exportName: "RouteAuthority" }),
             IMAGE_RENDERER: bindings.worker({ worker: rendererName }),

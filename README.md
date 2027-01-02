@@ -9,8 +9,6 @@ firehose itself and answers from its own index, and it also serves Bluesky's
 
 **live:** [typeahead.waow.tech](https://typeahead.waow.tech) · [stats](https://typeahead.waow.tech/stats)
 
-The public Worker supports a [5% search canary](docs/operating.md#search-canary) with automatic fallback to Fly.
-
 ## use
 
 ```sh

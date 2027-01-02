@@ -1,4 +1,3 @@
-import { probeCredential, probeTiming, selected, tryHelsinki, type Trial } from "./search-canary";
 import { filterIdentityBody, filterIdentityResponse } from "../identity-policy";
 import { parseSearchScope, scopeAcknowledged, scopeParams, searchCacheGeneration, searchCacheUrl, validateBackendBody, type SearchScope } from "./search-contract";
 export { normalizePds } from "../pds";
@@ -139,10 +138,9 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
     logUnavailable("SearchConfigurationUnavailable");
     return json({ error: "SearchConfigurationUnavailable" }, 503);
   }
-  const probe = probeCredential(request);
   const cacheKey = new Request(
     searchCacheUrl(host, term, limit, scope, cacheGeneration),
-    probe ? { method: "GET" } : request
+    request
   );
   const cache = caches.default;
   const cached = await trace(ctx.tracing, "search.cache.lookup", () => cache.match(cacheKey));
@@ -169,24 +167,9 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
     return json({ error: "SearchUnavailable", message: "Search is unavailable", cause: error }, 503, { "Cache-Control": "no-store" });
   });
 
-  let trial: Trial | undefined;
-  let finalStatus = 503;
-  const experiment = env.SEARCH_CANARY === "hel-1" && !!env.SEARCH_CONTROL && !!env.ROUTE_AUTHORITY;
   try {
     const extra = scopeParams(scope).toString();
     const path = `/search?q=${encodeURIComponent(term)}&limit=${limit}${extra ? `&${extra}` : ""}`;
-    if (experiment && (probe || selected(Math.random()))) {
-      trial = await tryHelsinki(env, path, limit, scope, probe);
-      if (trial.body !== undefined) {
-        finalStatus = 200;
-        const ms = Date.now() - t0;
-        console.log(JSON.stringify({ event: "search_response_timing", outcome: "ok", status: 200, attempts: 1,
-          backend_route_class: "helsinki", ingress_colo: ingressColo, search_ms: ms, cache_ms: cacheMs, backend_ms: trial.ms }));
-        return new Response(trial.body, { headers: { ...CORS_HEADERS, "Content-Type": "application/json",
-          "Cache-Control": "no-store", "X-Typeahead-Cache-Generation": cacheGeneration,
-          "Server-Timing": `cache;desc="miss";dur=${cacheMs}, origin;dur=${trial.ms}, search;dur=${ms}${probe ? ", " + probeTiming(trial) : ""}` } });
-      }
-    }
     const { SEARCH_CONTROL, ROUTE_AUTHORITY, SEARCH_BACKEND, SEARCH_BACKEND_URL } = env;
     const routed = SEARCH_CONTROL && ROUTE_AUTHORITY;
     backendRouteClass = routed ? "routed" : "direct";
@@ -218,7 +201,6 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
     span?.setAttribute("typeahead.backend_attempts", tries.length);
     backendStrategy = backendRes.headers.get("X-Typeahead-Route-Strategy") === "proof" ? "proof" : "retained";
     if (backendRes.status === 400) {
-      finalStatus = 400;
       await backendRes.body?.cancel().catch(() => {});
       return json({ error: "InvalidRequest", message: "Search engine rejected the query or parameters" }, 400);
     }
@@ -273,16 +255,8 @@ async function search(request: Request, env: Env, ctx: ExecutionContext, span?: 
     cacheable.headers.set("Cache-Control", "public, max-age=60");
     ctx.waitUntil(cache.put(cacheKey, cacheable));
 
-    if (probe && trial) response.headers.append("Server-Timing", probeTiming(trial));
-    finalStatus = 200;
     return response;
   } finally {
-    if (experiment) console.log(JSON.stringify({
-      event: probe ? "search_probe_v1" : "search_canary_v1", arm: trial && trial.reason !== "off" ? "hel" : "fly",
-      result: trial?.reason ?? "control", status: finalStatus, colo: ingressColo,
-      region: request.cf?.continent ?? "unknown", length_group: term.length <= 2 ? "short" : "long",
-      scoped, search_ms: Date.now() - t0, attempt_ms: trial?.ms,
-    }));
     counted("engine");
   }
 }

@@ -149,10 +149,10 @@ def search():
         "Ranks them, an exact handle first, and returns profiles.",
     ])
     b += icon("slot", 50, 674, size=22) + text("name", 82, 691, "The serving slot")
-    b += text("note", 20, 740, "Fly fills the cache. The optional 5% Helsinki canary skips cache writes.")
+    b += text("note", 20, 740, "The answer returns the same way, and the Worker caches it for 60 seconds.")
     write("search", 762, "A search request",
           "An app sends a search to the public Worker, which checks parameters and rate limits and answers "
-          "from its cache when it can. An optional 5% canary tries Helsinki first. Otherwise it reads the route record to learn "
+          "from its cache when it can. On a cache miss it reads the route record to learn "
           "which slot is serving and sends the query to that slot's search engine, which matches handles and "
           "names by prefix, ranks them and returns profiles.", b)
 

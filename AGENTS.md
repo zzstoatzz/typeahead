@@ -67,7 +67,7 @@ and correct the docs rather than assuming one automatically describes production
 
 ## the serving invariant
 
-The target is predictable, bounded request work. The optional [search canary](docs/operating.md#search-canary) can sample 5% of origin searches on Helsinki. Leave it off unless explicitly authorized. Otherwise search is answered by one of
+The target is predictable, bounded request work. Search is answered by one of
 two store slots on Fly (`typeahead-slot-a`, `typeahead-slot-b`): each
 follows the network itself, keeps every account in a store on its own disk and
 feeds a Tantivy index on the same machine with complete postings, global ranked
