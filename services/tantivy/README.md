@@ -427,6 +427,21 @@ comparison. Debug fields distinguish scorer setup, rank-head reads, document
 visits, hydrated profiles and unique segments; they are not disk/posting counters.
 No full-corpus speed claim follows from those fixtures.
 
+The Fly reader experiment caches rank keys and serialized profile fields by
+immutable segment UUID and document ID. It keeps at most 65,536 rank keys of
+128 bytes and 16,384 stored profiles of 1,024 bytes (24 MiB of payload plus
+keys, locks and allocation overhead). Larger values bypass storage. A cache
+collision costs a read. Live masks, moderation and query-specific checks
+still run on every search. The global merge skips static quarantine and
+invalid-handle postings before reading rank keys. A new segment recomputes
+those IDs, while unchanged segments share them across generations.
+
+For a longer prefix, the reader retains posting locations from the bounded
+term walk. A completed segment with at most 4,096 posting entries uses a
+sorted, deduplicated document list. Dense ranges, incomplete walks and
+unrelaxed retries without a plan use Tantivy's ordinary range scorer.
+There is no change to the index format, stored scores or wire response.
+
 Successful public responses include `X-Typeahead-Engine`, `X-Typeahead-Build`,
 `X-Typeahead-Format`, `X-Typeahead-Binary-Sha256` and
 `X-Typeahead-Retrieval-Strategy`. The binary digest is computed from the actual

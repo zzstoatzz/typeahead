@@ -715,3 +715,29 @@ fn a_fallback_that_runs_out_of_budget_leaves_the_accounts_that_match_every_word(
     let answer = engine.search("paul frazee", 10, None, None, false, None).unwrap();
     assert_eq!(answer.actors[0].handle, "a49.test");
 }
+
+#[test]
+fn warm_global_merge_respects_rewrites_and_quarantine() {
+    let (_directory, mut engine) = small_index(&[
+        ("did:fixture:good", "alexander.test", "Alexander", 42.0),
+        ("did:fixture:bad", "donald.trump.com", "Alexander", 500.0),
+        ("did:fixture:invalid", "handle.invalid", "Alexander", 300.0),
+    ]);
+    let handles = |engine: &Engine, q: &str| {
+        engine.search(q, 10, None, None, false, None).unwrap()
+            .actors.into_iter().map(|a| a.handle).collect::<Vec<_>>()
+    };
+    assert_eq!(handles(&engine, "alexand"), ["alexander.test"]);
+    engine.retrieval = RetrievalStrategy::GlobalMerge;
+    for _ in 0..2 {
+        assert_eq!(handles(&engine, "alexand"), ["alexander.test"]);
+        assert!(handles(&engine, "donald.trump.com").is_empty());
+    }
+    let edited = serde_json::from_value(json!({
+        "did":"did:fixture:good", "handle":"renamed.test", "display_name":"Renamed",
+        "quality_score":10.0, "version":200
+    })).unwrap();
+    apply(&engine, vec![edited], None);
+    assert!(handles(&engine, "alexand").is_empty());
+    assert_eq!(handles(&engine, "renamed"), ["renamed.test"]);
+}

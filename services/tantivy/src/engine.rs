@@ -1,3 +1,5 @@
+mod sparse;
+mod immutable;
 use crate::{Error, Result, actor::Actor, moderation::ModerationPolicy, normalizer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -202,6 +204,17 @@ impl Fields {
             .ok_or_else(|| Error::Storage("committed profile missing".into()))?;
         serde_json::from_str(raw).map_err(Error::from)
     }
+    fn cached_actor(&self, searcher: &Searcher, address: DocAddress) -> Result<Actor> {
+        static ACTORS: std::sync::LazyLock<immutable::Cache> =
+            std::sync::LazyLock::new(|| immutable::Cache::new(16384));
+        let segment = searcher.segment_reader(address.segment_ord);
+        let raw = ACTORS.read((segment.segment_id(), address.doc_id), 1024, || {
+            let doc = searcher.doc::<TantivyDocument>(address)?;
+            doc.get_first(self.actor).and_then(|v| v.as_str()).map(str::to_owned)
+                .ok_or_else(|| Error::Storage("committed profile missing".into()))
+        })?;
+        serde_json::from_str(&raw).map_err(Error::from)
+    }
     fn find(&self, searcher: &Searcher, did: &str) -> Result<Option<Actor>> {
         let q = TermQuery::new(
             Term::from_field_text(self.did, did),
@@ -226,6 +239,7 @@ pub struct Generation {
     /// per segment when a generation is built, never per query. `None` is a
     /// segment without the column, which a query reports as it always has.
     ranks: Vec<Option<StrColumn>>,
+    excluded: Vec<Arc<[u32]>>,
 }
 impl Generation {
     /// A segment's files never change, so a column the previous generation
@@ -237,6 +251,8 @@ impl Generation {
         policy_sha256: Option<String>,
         previous: Option<&Generation>,
     ) -> Result<Self> {
+        let field = searcher.schema().get_field("key")?;
+        let mut excluded = Vec::new();
         let mut ranks = Vec::with_capacity(searcher.segment_readers().len());
         for segment in searcher.segment_readers() {
             let shared = previous.and_then(|old| {
@@ -244,12 +260,14 @@ impl Generation {
                     .segment_readers()
                     .iter()
                     .position(|reader| reader.segment_id() == segment.segment_id())
-                    .map(|ordinal| old.ranks[ordinal].clone())
+                    .map(|ordinal| (old.ranks[ordinal].clone(), old.excluded[ordinal].clone()))
             });
-            ranks.push(match shared {
+            let (rank, blocked) = match shared {
                 Some(column) => column,
-                None => segment.fast_fields().str("rank")?,
-            });
+                None => (segment.fast_fields().str("rank")?, immutable::exclusions(segment, field)?),
+            };
+            ranks.push(rank);
+            excluded.push(blocked);
         }
         Ok(Self {
             searcher,
@@ -257,6 +275,7 @@ impl Generation {
             policy,
             policy_sha256,
             ranks,
+            excluded,
         })
     }
     fn load(searcher: Searcher, metadata: Metadata) -> Result<Self> {
@@ -881,7 +900,7 @@ impl Engine {
             if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 return Err(Error::Deadline);
             }
-            Ok((*address, self.fields.hydrate(searcher, *address)?))
+            Ok((*address, self.fields.cached_actor(searcher, *address)?))
         };
         if addresses.len() < 2 {
             return addresses.iter().map(read).collect();
@@ -1008,7 +1027,7 @@ impl Engine {
             let cached = prefetched.borrow().get(&address).cloned();
             let actor = match cached {
                 Some(actor) => actor,
-                None => self.fields.hydrate(&generation.searcher, address)?,
+                None => self.fields.cached_actor(&generation.searcher, address)?,
             };
             hydration_ns += start.elapsed().as_nanos();
             hydrated_candidates += 1;
@@ -1039,6 +1058,7 @@ impl Engine {
                         preference.as_deref(),
                         *bucket,
                         generation.policy.is_some(),
+                        matches!(self.retrieval, RetrievalStrategy::PerSegment),
                         relax_after,
                     )?;
                     let weight =
@@ -1140,7 +1160,7 @@ impl Engine {
                         }
                         RetrievalStrategy::GlobalMerge => {
                             let mut merge =
-                                rank_merge::RankMerge::new(&generation.searcher, &generation.ranks, weight.as_ref(), deadline)?;
+                                rank_merge::RankMerge::new(&generation.searcher, &generation.ranks, &generation.excluded, weight.as_ref(), deadline)?;
                             scorers_opened += generation.searcher.segment_readers().len();
                             let mut accepted = 0;
                             let mut ahead = std::collections::VecDeque::new();
@@ -1385,18 +1405,21 @@ fn key_held(keys: &HashSet<String>, value: &str, prefix_chars: usize) -> bool {
 /// "m-w-t-d7" (a few hundred handles under a key millions of spam handles
 /// hold) stays a range; "chris" (thousands of handles, each one document)
 /// is relaxed once a few thousand have been counted.
-fn relax_pays(searcher: &Searcher, field: Field, start: &str, short: &str, limit: usize) -> Result<bool> {
+fn relax_pays(searcher: &Searcher, field: Field, start: &str, short: &str, limit: usize, ranges: &mut sparse::Ranges) -> Result<bool> {
     let mut under = 0u64;
-    for segment in searcher.segment_readers() {
-        under += u64::from(segment.inverted_index(field)?.doc_freq(&Term::from_field_text(field, short))?);
-    }
     let (mut terms_seen, mut inside) = (0u64, 0u64);
     for segment in searcher.segment_readers() {
         let index = segment.inverted_index(field)?;
         let mut terms = index.terms().range().ge(start.as_bytes()).lt(range_end(start)).into_stream()?;
+        let mut postings = Vec::new();
         while terms.advance() {
+            postings.push(terms.value().clone());
             terms_seen += 1;
             inside += u64::from(terms.value().doc_freq);
+            if terms_seen == (limit as u64).saturating_add(1) {
+                let term = Term::from_field_text(field, short);
+                under = searcher.doc_freq(&term)?;
+            }
             if terms_seen > limit as u64 && terms_seen.saturating_mul(inside) >= RELAX_COST_RATIO.saturating_mul(under) {
                 return Ok(true);
             }
@@ -1404,6 +1427,7 @@ fn relax_pays(searcher: &Searcher, field: Field, start: &str, short: &str, limit
                 return Ok(terms_seen > limit as u64);
             }
         }
+        ranges.push((segment.segment_id(), postings));
     }
     Ok(false)
 }
@@ -1423,18 +1447,16 @@ fn plan_key(
     let Some(start) = range_start(value, prefix_chars) else {
         return Ok((key_term(field, value), false));
     };
+    let mut ranges = Vec::new();
     if let Some(limit) = relax_after {
         let colon = value.find(':').unwrap() + 1;
         let short = &value[..value[colon..].char_indices().nth(prefix_chars).map_or(value.len(), |(i, _)| colon + i)];
-        if limit == 0 || relax_pays(searcher, field, &start, short, limit)? {
+        if limit == 0 || relax_pays(searcher, field, &start, short, limit, &mut ranges)? {
             return Ok((key_term(field, short), true));
         }
     }
     Ok((
-        Box::new(RangeQuery::new(
-            Bound::Included(Term::from_field_text(field, &start)),
-            Bound::Excluded(Term::from_field_bytes(field, &range_end(&start))),
-        )),
+        Box::new(sparse::Prefix(field, start, Arc::new(ranges))),
         false,
     ))
 }
@@ -1553,6 +1575,7 @@ fn make_query(
     preferred: Option<&str>,
     bucket: Option<bool>,
     policy_enabled: bool,
+    exclude_in_query: bool,
     relax_after: Option<usize>,
 ) -> Result<(Box<dyn Query>, bool)> {
     let (lexical, relaxed) = lexical(fields, searcher, plan, pass, relax_after)?;
@@ -1571,9 +1594,12 @@ fn make_query(
             clauses.push((Occur::MustNot, key_term(fields.key, value)));
         }
     }
-    clauses.push((Occur::MustNot, key_term(fields.key, "e:handle.invalid")));
-    for handle in QUARANTINED_HANDLES.iter() {
-        clauses.push((Occur::MustNot, key_term(fields.key, &format!("e:{handle}"))));
+    // The global merge skips these IDs before reading rank keys.
+    if exclude_in_query {
+        clauses.push((Occur::MustNot, key_term(fields.key, "e:handle.invalid")));
+        for handle in QUARANTINED_HANDLES.iter() {
+            clauses.push((Occur::MustNot, key_term(fields.key, &format!("e:{handle}"))));
+        }
     }
     if let Some(pds) = pds {
         clauses.push((Occur::Must, key_term(fields.pds, pds)));
