@@ -40,7 +40,7 @@ just check           # check types, lint, tests and deployment builds
 
 [docs/](docs/) explains how the system works and how to operate it.
 
-The [single-host preview](deploy/preview/) runs the API with its own control and statistics databases. It is an experiment outside the production route.
+The [single-host preview](deploy/preview/) is offline. The [Helsinki trial](docs/investigations/2027-01-02-helsinki.md) explains why production search remains on Fly.
 
 ## license
 

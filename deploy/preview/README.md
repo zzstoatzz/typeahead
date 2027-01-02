@@ -1,6 +1,11 @@
 # Independent typeahead preview
 
-The production Worker can use this host for a 5% search canary. Only
+The preview is offline and the production canary is disabled. See the
+[Helsinki trial](../../docs/investigations/2027-01-02-helsinki.md) for the results.
+Treat the setup below as a reproduction guide. Keep a restored host isolated
+until ingestion, deletion handling and policy freshness have been verified.
+
+The production Worker supported a 5% search canary. Only
 successful searches from the approved reader and control generation at
 the compared policy revision get the hel-1 response marker. Keep scope
 acknowledgements intact. A new reader, policy change or restore requires
